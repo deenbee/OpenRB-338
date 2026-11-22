@@ -340,9 +340,7 @@ impl App {
                             .suffix(" bars"),
                     );
                     ui.separator();
-                    ui.label(
-                        RichText::new(format!("Bars {start_bar_1}–{end_bar_1}")).color(AMBER),
-                    );
+                    ui.label(RichText::new(format!("Bars {start_bar_1}–{end_bar_1}")).color(AMBER));
                     ui.separator();
                     ui.label(RichText::new(format!("{} active lanes", lanes.len())).color(INK_DIM));
                 });
@@ -430,7 +428,10 @@ impl App {
                             editor.scroll_bar = (bar_1 - 1).clamp(0, max_start_bar);
                         }
                         let right_btn = egui::Button::new("▶");
-                        if ui.add_enabled(editor.scroll_bar < max_start_bar, right_btn).clicked() {
+                        if ui
+                            .add_enabled(editor.scroll_bar < max_start_bar, right_btn)
+                            .clicked()
+                        {
                             editor.scroll_bar = (editor.scroll_bar + 1).min(max_start_bar);
                         }
                     });

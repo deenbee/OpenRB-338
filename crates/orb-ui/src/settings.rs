@@ -8,9 +8,9 @@
 //! `preferred_mods` (an INFO name to the file name preferred among mods that share it,
 //! task-151), the UI variant (`ui_variant`), the classic skin's grainy panel tone
 //! (`grain_color`, with the free hue `grain_hue` in degrees when it is `custom`), the desk's
-//! texture pattern (`desk_texture`) and the audio output (`audio_host`, `audio_device`,
-//! `audio_sample_rate`), so it can be edited by hand. Where it lives: `$ORB_UI_CONFIG` if set;
-//! else
+//! texture pattern (`desk_texture`), the wood border (`wood_border`) and the audio output
+//! (`audio_host`, `audio_device`, `audio_sample_rate`), so it can be edited by hand. Where it
+//! lives: `$ORB_UI_CONFIG` if set; else
 //! `OpenRB-338/ui.toml` in the platform's configuration folder (`$XDG_CONFIG_HOME`, or
 //! `~/.config` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows).
 //! Reading never fails: a missing or damaged file gives the defaults (a damaged file stays as
@@ -117,6 +117,10 @@ impl std::fmt::Display for GrainColor {
 /// other render state, re-exported here for the settings file.
 pub type DeskTexture = crate::art::DeskTexture;
 
+/// The wood border (the cheek panels around the display); the type itself lives in
+/// [`crate::art`] with the other render state, re-exported here for the settings file.
+pub type WoodBorder = crate::art::WoodBorder;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// The original's preference "Play Mod Startup Sound" (on by default: the preferences'
@@ -149,6 +153,8 @@ pub struct Settings {
     pub grain_hue: f32,
     /// The desk (around the panel) texture pattern.
     pub desk_texture: DeskTexture,
+    /// The wood border style.
+    pub wood_border: WoodBorder,
     /// The audio output host (backend), lowercase, e.g. `alsa`; `None` is the default host.
     pub audio_host: Option<String>,
     /// The audio output device id (`host:device`); `None` is the default device.
@@ -174,6 +180,7 @@ impl Default for Settings {
             grain_color: GrainColor::default(),
             grain_hue: 0.0,
             desk_texture: DeskTexture::default(),
+            wood_border: WoodBorder::default(),
             audio_host: None,
             audio_device: None,
             audio_sample_rate: None,
@@ -245,6 +252,7 @@ struct Stored<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     grain_hue: Option<f32>,
     desk_texture: DeskTexture,
+    wood_border: WoodBorder,
     #[serde(skip_serializing_if = "Option::is_none")]
     audio_host: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -346,6 +354,15 @@ impl Settings {
                 _ => DeskTexture::Fine,
             };
         }
+        if let Some(v) = table.get("wood_border").and_then(|v| v.as_str()) {
+            s.wood_border = match v {
+                "oak" => WoodBorder::Oak,
+                "walnut" => WoodBorder::Walnut,
+                "cherry" => WoodBorder::Cherry,
+                "ebony" => WoodBorder::Ebony,
+                _ => WoodBorder::Original,
+            };
+        }
         s.audio_host = table
             .get("audio_host")
             .and_then(|v| v.as_str())
@@ -420,6 +437,7 @@ impl Settings {
             grain_color: self.grain_color,
             grain_hue: (self.grain_color == GrainColor::Custom).then_some(self.grain_hue),
             desk_texture: self.desk_texture,
+            wood_border: self.wood_border,
             audio_host: self.audio_host.as_deref(),
             audio_device: self.audio_device.as_deref(),
             audio_sample_rate: self.audio_sample_rate,
@@ -498,6 +516,25 @@ mod tests {
         assert_eq!(loaded.grain_color, GrainColor::Custom);
         assert_eq!(loaded.grain_hue, 60.0);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wood_border_round_trips_through_the_toml_file() {
+        for border in WoodBorder::ALL {
+            let dir =
+                std::env::temp_dir().join(format!("orb-ui-settings-wood-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("ui.toml");
+            let mut s = Settings {
+                wood_border: border,
+                ..Settings::default()
+            };
+            s.file = Some(file.clone());
+            s.save().unwrap();
+            let loaded = Settings::load_from(&file);
+            assert_eq!(loaded.wood_border, border);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

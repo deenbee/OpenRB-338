@@ -107,6 +107,8 @@ pub enum Cmd {
     SetGrainHue(f32),
     /// Set the desk (around the panel) texture pattern (Options menu).
     SetDeskTexture(crate::settings::DeskTexture),
+    /// Set the wood border style (Options menu).
+    SetWoodBorder(crate::settings::WoodBorder),
     /// Set the audio output host (`None`: the default host; Options menu).
     SetAudioHost(Option<String>),
     /// Set the audio output device (`None`: the default device; Options menu).
@@ -979,6 +981,13 @@ impl App {
                     self.fail(e);
                 }
             }
+            Cmd::SetWoodBorder(border) => {
+                self.settings.wood_border = border;
+                crate::art::set_wood_border(border);
+                if let Err(e) = self.settings.save() {
+                    self.fail(e);
+                }
+            }
             Cmd::SetAudioHost(host) => {
                 self.settings.audio_host = host;
                 self.audio_changed();
@@ -1482,6 +1491,15 @@ impl App {
                                     if ui.selectable_label(selected, texture.to_string()).clicked()
                                     {
                                         cmd = Some(Cmd::SetDeskTexture(texture));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                            ui.menu_button("Wood Border", |ui| {
+                                for border in crate::settings::WoodBorder::ALL {
+                                    let selected = self.settings.wood_border == border;
+                                    if ui.selectable_label(selected, border.to_string()).clicked() {
+                                        cmd = Some(Cmd::SetWoodBorder(border));
                                         ui.close();
                                     }
                                 }

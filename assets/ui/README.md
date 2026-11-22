@@ -98,6 +98,10 @@ display wells and the frames of the arrow keys; no control. Place each at its se
 | Part | Size | Origin in the panel | Used for |
 |---|---|---|---|
 | `wood_left`, `wood_right` | 16 x 510 | (0, 0), (608, 0) | the side cheeks |
+| `wood_left_oak`, `wood_right_oak` | 16 x 510 | (0, 0), (608, 0) | the Oak wood border (selected via Options) |
+| `wood_left_walnut`, `wood_right_walnut` | 16 x 510 | (0, 0), (608, 0) | the Walnut wood border |
+| `wood_left_cherry`, `wood_right_cherry` | 16 x 510 | (0, 0), (608, 0) | the Cherry wood border |
+| `wood_left_ebony`, `wood_right_ebony` | 16 x 510 | (0, 0), (608, 0) | the Ebony wood border |
 | `bg_transport` | 592 x 50 | (16, 0) | transport (with the dark Sync and MIDI LEDs; no logo) |
 | `logo` | 134 x 48 | (474, 1) | the wordmark, over `bg_transport`; the click area of the logo |
 | `logo_open`, `logo_rb338`, `logo_line_0` .. `logo_line_3`, `logo_sub` | 134 x 48 | (474, 1) | the pieces of `logo` |

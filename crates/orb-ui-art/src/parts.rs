@@ -861,37 +861,143 @@ fn gray_plate(s: &mut Svg, w: f32, h: f32, ox: f32, oy: f32) {
 
 // ---------------------------------------------------------------- the wood and the transport
 
+/// The selectable wood border styles: the default (empty slug, the original appearance) and
+/// four new styles (see `defs()` for their gradient/grain parameters).
+#[derive(Clone, Copy)]
+struct WoodStyle {
+    /// The classic part names.
+    left: &'static str,
+    right: &'static str,
+    /// The modern part name (the modern skin draws a single tile on both sides).
+    modern: &'static str,
+    /// The defs the style's SVG references.
+    gradient: &'static str,
+    dark: &'static str,
+    light: &'static str,
+}
+
+fn wood_styles() -> [WoodStyle; 5] {
+    [
+        WoodStyle {
+            left: "wood_left",
+            right: "wood_right",
+            modern: "wood",
+            gradient: "gWood",
+            dark: "woodD",
+            light: "woodL",
+        },
+        WoodStyle {
+            left: "wood_left_oak",
+            right: "wood_right_oak",
+            modern: "wood_oak",
+            gradient: "gWood_oak",
+            dark: "woodD_oak",
+            light: "woodL_oak",
+        },
+        WoodStyle {
+            left: "wood_left_walnut",
+            right: "wood_right_walnut",
+            modern: "wood_walnut",
+            gradient: "gWood_walnut",
+            dark: "woodD_walnut",
+            light: "woodL_walnut",
+        },
+        WoodStyle {
+            left: "wood_left_cherry",
+            right: "wood_right_cherry",
+            modern: "wood_cherry",
+            gradient: "gWood_cherry",
+            dark: "woodD_cherry",
+            light: "woodL_cherry",
+        },
+        WoodStyle {
+            left: "wood_left_ebony",
+            right: "wood_right_ebony",
+            modern: "wood_ebony",
+            gradient: "gWood_ebony",
+            dark: "woodD_ebony",
+            light: "woodL_ebony",
+        },
+    ]
+}
+
+/// The classic (assets/ui) wood border of one style: the original pair plus one variant pair.
 fn wood(out: &mut Vec<Part>) {
-    for (name, ox) in [("wood_left", 0.0), ("wood_right", 608.0)] {
-        out.push(Part::new(name, 16.0, 510.0, |s| {
-            rect(s, 0.0, 0.0, 16.0, 510.0, 0.0, "url(#gWood)", "");
-            let clip = s.uid("wood");
-            s.raw(&format!(
-                r#"<clipPath id="{clip}"><rect x="0" y="0" width="16" height="510"/></clipPath>"#
-            ));
-            s.g("", &format!(r#"clip-path="url(#{clip})""#));
-            s.g(&format!("translate({} 0)", n(-ox)), "");
+    for style in wood_styles() {
+        for (name, ox) in [(style.left, 0.0), (style.right, 608.0)] {
+            out.push(Part::new(name, 16.0, 510.0, |s| {
+                rect(s, 0.0, 0.0, 16.0, 510.0, 0.0, &format!("url(#{})", style.gradient), "");
+                let clip = s.uid("wood");
+                s.raw(&format!(
+                    r#"<clipPath id="{clip}"><rect x="0" y="0" width="16" height="510"/></clipPath>"#
+                ));
+                s.g("", &format!(r#"clip-path="url(#{clip})""#));
+                s.g(&format!("translate({} 0)", n(-ox)), "");
+                rect(
+                    s,
+                    ox,
+                    0.0,
+                    16.0,
+                    510.0,
+                    0.0,
+                    "#000",
+                    &format!(r#"filter="url(#{})" opacity="0.55""#, style.dark),
+                );
+                rect(
+                    s,
+                    ox,
+                    0.0,
+                    16.0,
+                    510.0,
+                    0.0,
+                    "#000",
+                    &format!(r#"filter="url(#{})" opacity="0.28""#, style.light),
+                );
+                s.end_g().end_g();
+                rect(s, 0.0, 0.0, 1.0, 510.0, 0.0, "#000", r#"opacity="0.45""#);
+                rect(s, 15.0, 0.0, 1.0, 510.0, 0.0, "#000", r#"opacity="0.55""#);
+                rect(s, 1.0, 0.0, 0.6, 510.0, 0.0, "#fff", r#"opacity="0.12""#);
+            }));
+        }
+    }
+}
+
+/// The modern (assets/modern_ui) wood border of one style: a single tile covering the frame.
+pub fn wood_modern(out: &mut Vec<Part>) {
+    for style in wood_styles() {
+        out.push(Part::new(style.modern, 16.0, 510.0, |s| {
             rect(
                 s,
-                ox,
+                0.0,
+                0.0,
+                16.0,
+                510.0,
+                0.0,
+                &format!("url(#{})", style.gradient),
+                "",
+            );
+            s.g("", "");
+            rect(
+                s,
+                0.0,
                 0.0,
                 16.0,
                 510.0,
                 0.0,
                 "#000",
-                r#"filter="url(#woodD)" opacity="0.55""#,
+                &format!(r#"filter="url(#{})" opacity="0.55""#, style.dark),
             );
             rect(
                 s,
-                ox,
+                0.0,
                 0.0,
                 16.0,
                 510.0,
                 0.0,
                 "#000",
-                r#"filter="url(#woodL)" opacity="0.28""#,
+                &format!(r#"filter="url(#{})" opacity="0.28""#, style.light),
             );
-            s.end_g().end_g();
+            s.end_g();
             rect(s, 0.0, 0.0, 1.0, 510.0, 0.0, "#000", r#"opacity="0.45""#);
             rect(s, 15.0, 0.0, 1.0, 510.0, 0.0, "#000", r#"opacity="0.55""#);
             rect(s, 1.0, 0.0, 0.6, 510.0, 0.0, "#fff", r#"opacity="0.12""#);

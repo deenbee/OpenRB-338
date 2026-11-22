@@ -29,6 +29,16 @@ pub fn generate() -> Vec<(String, String)> {
     files
 }
 
+/// The wood border files of `assets/modern_ui` of every selectable style
+/// (`parts::wood_modern`). Overwrite-only; it never removes other modern files.
+pub fn modern_wood_files() -> Vec<(String, String)> {
+    let mut v = Vec::new();
+    parts::wood_modern(&mut v);
+    v.iter()
+        .map(|p| (format!("{}.svg", p.name), p.to_svg()))
+        .collect()
+}
+
 /// Renders an SVG document at `scale` times its native size.
 pub fn render(svg: &str, scale: u32) -> Result<tiny_skia::Pixmap, String> {
     let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).map_err(|e| e.to_string())?;

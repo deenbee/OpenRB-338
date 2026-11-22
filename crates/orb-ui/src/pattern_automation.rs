@@ -339,7 +339,7 @@ impl App {
             let mut open = true;
             let win_id = Id::unique(("orb_pattern_automation", editor.row, editor.serial));
 
-            let default_size = Vec2::new(780.0, 600.0);
+            let default_size = Vec2::new(780.0, 460.0);
             let min_size = Vec2::new(600.0, 460.0);
 
             Window::new(&editor.title)
@@ -537,17 +537,15 @@ impl App {
                 let slot = block_plot(rect).width() / editor.zoom_bars as f32;
                 let delta = ((pos.x - drag.anchor_x) / slot).round() as i32;
                 let target_end = (drag.initial_end_bar + delta).clamp(drag.start_bar, 998);
-                let default_pat =
-                    self.panel.pattern_automation[row].get(&1).copied().unwrap_or(1);
-                let current_end = pattern_runs(
-                    &self.panel.pattern_automation[row],
-                    default_pat,
-                    1.0,
-                    999,
-                )
-                .into_iter()
-                .find(|(start, _, _)| *start == drag.start_bar)
-                .map(|(_, end, _)| end);
+                let default_pat = self.panel.pattern_automation[row]
+                    .get(&1)
+                    .copied()
+                    .unwrap_or(1);
+                let current_end =
+                    pattern_runs(&self.panel.pattern_automation[row], default_pat, 1.0, 999)
+                        .into_iter()
+                        .find(|(start, _, _)| *start == drag.start_bar)
+                        .map(|(_, end, _)| end);
                 if let Some(current_end) = current_end {
                     resize_consumed =
                         self.resize_pattern_automation_run(row, current_end, target_end);
@@ -688,6 +686,10 @@ impl App {
                         RichText::new(format!("Bars {start_bar_1}–{end_bar_1}"))
                             .color(crate::palette::AMBER),
                     );
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Song position:").color(crate::palette::INK_DIM));
+                    self.transport_bar_control(ui, ("all_patterns", overview.serial));
                 });
                 ui.add_space(4.0);
                 let start_bar = (tick_start / BAR + 1) as f32;
@@ -844,10 +846,7 @@ fn paint_pattern_blocks(
         let color = pattern_color(pattern);
         let left = x0(run_start).max(plot.min.x);
         let right = x0(run_end + 1).min(plot.max.x);
-        let block = Rect::from_min_max(
-            Pos2::new(left, plot.min.y),
-            Pos2::new(right, plot.max.y),
-        );
+        let block = Rect::from_min_max(Pos2::new(left, plot.min.y), Pos2::new(right, plot.max.y));
         painter.rect_filled(block, 3.0, color);
         painter.rect_stroke(
             block,

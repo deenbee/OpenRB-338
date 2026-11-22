@@ -292,6 +292,7 @@ impl App {
         art::set_ui_variant(this.settings.ui_variant);
         art::set_grain(this.settings.grain_color.transform(this.settings.grain_hue));
         art::set_desk_texture(this.settings.desk_texture);
+        art::set_wood_border(this.settings.wood_border);
         this
     }
 
@@ -1528,7 +1529,9 @@ impl App {
             let global = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
             if global {
                 self.open_all_automation();
-            } else if id.starts_with("pattern") && id.contains(".pattern") {
+            } else if id.starts_with("pattern")
+                && (id.contains(".pattern") || id.contains(".bank"))
+            {
                 self.open_pattern_automation(id);
             } else if !(id.starts_with("pattern") && id.ends_with(".shuffle")) {
                 self.open_automation_editor(id);

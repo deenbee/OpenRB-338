@@ -61,7 +61,11 @@ Place each at its section origin (panel pixels).
 
 | Part | Size | Origin in the panel | Used for |
 |---|---|---|---|
-| `wood` | 16 x 510 | (0, 0) and (608, 0) | left and right side wood |
+| `wood` | 16 x 510 | (0, 0) and (608, 0) | left and right side wood (Original border) |
+| `wood_oak` | 16 x 510 | (0, 0) and (608, 0) | Oak wood border |
+| `wood_walnut` | 16 x 510 | (0, 0) and (608, 0) | Walnut wood border |
+| `wood_cherry` | 16 x 510 | (0, 0) and (608, 0) | Cherry wood border |
+| `wood_ebony` | 16 x 510 | (0, 0) and (608, 0) | Ebony wood border |
 | `bg_transport` | 592 x 50 | (16, 0) | transport (no logo: it is its own part) |
 | `logo` | 134 x 48 | (474, 1) | the wordmark, over `bg_transport`; the click area of the logo |
 | `logo_open`, `logo_rb338`, `logo_line_0` .. `logo_line_3`, `logo_sub` | 134 x 48 | (474, 1) | the pieces of `logo` |

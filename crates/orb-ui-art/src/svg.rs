@@ -319,6 +319,79 @@ pub fn defs() -> Vec<(String, String)> {
     v.push(grain("blotL", "0.07", 3, 21, 2, 2.2, -1.05, true, s));
     v.push(grain("woodD", "0.9 0.012", 3, 4, 0, 2.4, -0.95, false, s));
     v.push(grain("woodL", "1.4 0.02", 2, 9, 1, 2.4, -1.15, true, s));
+    // The four selectable wood border styles (Options -> Wood Border). The original keeps the
+    // shared `gWood`/`woodD`/`woodL` defs above.
+    for (slug, grad, d, l) in [
+        (
+            "oak",
+            [
+                (0.0, "#7d5b35"),
+                (0.25, "#a87850"),
+                (0.6, "#996941"),
+                (1.0, "#5c3a27"),
+            ],
+            ("0.7 0.014", 2, 5, 0, 2.0, -1.0),
+            ("1.8 0.03", 2, 15, 1, 1.9, -1.1),
+        ),
+        (
+            "walnut",
+            [
+                (0.0, "#3e2a20"),
+                (0.25, "#6a4430"),
+                (0.6, "#5d3422"),
+                (1.0, "#2c1912"),
+            ],
+            ("0.9 0.012", 3, 11, 0, 2.6, -1.1),
+            ("1.4 0.02", 2, 21, 1, 2.2, -0.9),
+        ),
+        (
+            "cherry",
+            [
+                (0.0, "#6a2e2a"),
+                (0.25, "#a04038"),
+                (0.6, "#8f3028"),
+                (1.0, "#4a1a18"),
+            ],
+            ("0.8 0.012", 2, 7, 0, 2.3, -0.9),
+            ("1.6 0.02", 2, 19, 1, 2.2, -1.0),
+        ),
+        (
+            "ebony",
+            [
+                (0.0, "#1f1209"),
+                (0.25, "#3a1f0f"),
+                (0.6, "#301408"),
+                (1.0, "#120a05"),
+            ],
+            ("0.6 0.008", 3, 2, 0, 2.8, -1.0),
+            ("1.2 0.015", 2, 25, 1, 2.0, -1.0),
+        ),
+    ] {
+        let st: Vec<(f32, &str, f32)> = grad.into_iter().map(|(o, c)| (o, c, O)).collect();
+        v.push(lg(&format!("gWood_{slug}"), &st, [0.0, 0.0, 1.0, 0.0]));
+        v.push(grain(
+            &format!("woodD_{slug}"),
+            d.0,
+            d.1,
+            d.2,
+            d.3,
+            d.4,
+            d.5,
+            false,
+            s,
+        ));
+        v.push(grain(
+            &format!("woodL_{slug}"),
+            l.0,
+            l.1,
+            l.2,
+            l.3,
+            l.4,
+            l.5,
+            true,
+            s,
+        ));
+    }
     v.push(grain("marble", "0.035 0.05", 4, 8, 0, 2.6, -1.2, false, s));
     // the desk's tile (the window's backdrop): the same speckle, stitched so the tile repeats
     // without a seam, and the faint horizontal brushing

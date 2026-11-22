@@ -123,6 +123,68 @@ pub fn desk_tile_part() -> Option<&'static str> {
     }
 }
 
+/// The wood border (the cheek panels around the display) style of the classic skin; the modern
+/// skin draws a single tile for every style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WoodBorder {
+    /// The original wood border.
+    #[default]
+    Original,
+    Oak,
+    Walnut,
+    Cherry,
+    Ebony,
+}
+
+impl WoodBorder {
+    /// Every selectable wood border style, in menu order.
+    pub const ALL: [WoodBorder; 5] = [
+        WoodBorder::Original,
+        WoodBorder::Oak,
+        WoodBorder::Walnut,
+        WoodBorder::Cherry,
+        WoodBorder::Ebony,
+    ];
+}
+
+impl std::fmt::Display for WoodBorder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            WoodBorder::Original => "Original",
+            WoodBorder::Oak => "Oak",
+            WoodBorder::Walnut => "Walnut",
+            WoodBorder::Cherry => "Cherry",
+            WoodBorder::Ebony => "Ebony",
+        })
+    }
+}
+
+/// The classic part names of the selected wood border: (left, right).
+pub fn wood_part_names() -> (&'static str, &'static str) {
+    match wood_border() {
+        WoodBorder::Original => ("wood_left", "wood_right"),
+        WoodBorder::Oak => ("wood_left_oak", "wood_right_oak"),
+        WoodBorder::Walnut => ("wood_left_walnut", "wood_right_walnut"),
+        WoodBorder::Cherry => ("wood_left_cherry", "wood_right_cherry"),
+        WoodBorder::Ebony => ("wood_left_ebony", "wood_right_ebony"),
+    }
+}
+
+/// The active wood border. Changed by [`App`] from the settings.
+static WOOD_BORDER: std::sync::LazyLock<std::sync::Mutex<WoodBorder>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(WoodBorder::Original));
+
+/// Sets the active wood border.
+pub fn set_wood_border(border: WoodBorder) {
+    *WOOD_BORDER.lock().unwrap_or_else(|e| e.into_inner()) = border;
+}
+
+/// Returns the active wood border.
+pub fn wood_border() -> WoodBorder {
+    *WOOD_BORDER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The part table for the active variant.
 fn parts_table() -> &'static [PartRow] {
     match ui_variant() {
@@ -166,6 +228,10 @@ fn modern_part_name(name: &str) -> Option<&str> {
         "bg_mixer_1" | "bg_mixer_2" | "bg_mixer_3" | "bg_mixer_4" => Some("bg_mixer"),
         "bg_pattern_1" | "bg_pattern_2" | "bg_pattern_3" | "bg_pattern_4" => Some("bg_pattern"),
         "wood_left" | "wood_right" => Some("wood"),
+        "wood_left_oak" | "wood_right_oak" => Some("wood_oak"),
+        "wood_left_walnut" | "wood_right_walnut" => Some("wood_walnut"),
+        "wood_left_cherry" | "wood_right_cherry" => Some("wood_cherry"),
+        "wood_left_ebony" | "wood_right_ebony" => Some("wood_ebony"),
         "led_303_on" | "led_303s_on" => Some("led_8_on"),
         "led_303_off" | "led_303s_off" => Some("led_8_off"),
         "sel808_AC" | "sel808_BD" | "sel808_SD" | "sel808_LT" | "sel808_MT" | "sel808_HT"
@@ -368,6 +434,18 @@ mod tests {
             part_for("wood_left", UiVariant::Modern).unwrap().name,
             "wood"
         );
+        for (classic, want) in [
+            ("wood_left_oak", "wood_oak"),
+            ("wood_right_oak", "wood_oak"),
+            ("wood_left_walnut", "wood_walnut"),
+            ("wood_right_walnut", "wood_walnut"),
+            ("wood_left_cherry", "wood_cherry"),
+            ("wood_right_cherry", "wood_cherry"),
+            ("wood_left_ebony", "wood_ebony"),
+            ("wood_right_ebony", "wood_ebony"),
+        ] {
+            assert_eq!(part_for(classic, UiVariant::Modern).unwrap().name, want);
+        }
         assert_eq!(
             part_for("led_303_on", UiVariant::Modern).unwrap().name,
             "led_8_on"

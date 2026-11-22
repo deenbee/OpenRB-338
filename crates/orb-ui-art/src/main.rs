@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use orb_ui_art::{
-    SCALES, check_parts, contact_sheet, generate, iconset_files, parts, render, render_size,
+    SCALES, check_parts, contact_sheet, generate, iconset_files, modern_wood_files, parts, render,
+    render_size,
 };
 
 fn default_dir() -> PathBuf {
@@ -33,6 +34,17 @@ fn main() -> ExitCode {
                     println!("removed {name}");
                 }
             }
+            for (name, content) in &files {
+                fs::write(dir.join(name), content).unwrap();
+            }
+            println!("wrote {} files to {}", files.len(), dir.display());
+            ExitCode::SUCCESS
+        }
+        "gen-modern" => {
+            // Overwrite-only: write the modern wood-border variants into `dir`
+            // (default `assets/ui`; pass `assets/modern_ui` for the modern skin).
+            fs::create_dir_all(&dir).unwrap();
+            let files = modern_wood_files();
             for (name, content) in &files {
                 fs::write(dir.join(name), content).unwrap();
             }

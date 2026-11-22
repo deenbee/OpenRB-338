@@ -288,4 +288,16 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn every_wood_border_resolves_to_a_16x510_pair() {
+        for border in crate::settings::WoodBorder::ALL {
+            crate::art::set_wood_border(border);
+            let (left, right) = crate::art::wood_part_names();
+            for name in [left, right] {
+                let p = art::part(name).unwrap();
+                assert_eq!((p.w, p.h, p.bleed), (16.0, 510.0, 0.0), "{name}");
+            }
+        }
+    }
 }

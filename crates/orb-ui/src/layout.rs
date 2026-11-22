@@ -90,9 +90,10 @@ pub fn backgrounds() -> Vec<(&'static str, f32, f32)> {
         "bg_pattern_4",
     ];
     const MIXER: [&str; 4] = ["bg_mixer_1", "bg_mixer_2", "bg_mixer_3", "bg_mixer_4"];
+    let (wood_left, wood_right) = crate::art::wood_part_names();
     let mut v = vec![
-        ("wood_left", 0.0, 0.0),
-        ("wood_right", 608.0, 0.0),
+        (wood_left, 0.0, 0.0),
+        (wood_right, 608.0, 0.0),
         ("bg_transport", 16.0, 0.0),
         ("logo", 474.0, 1.0),
     ];
