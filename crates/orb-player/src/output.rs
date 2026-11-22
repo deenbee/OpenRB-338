@@ -652,11 +652,19 @@ fn choose(
     device: &cpal::Device,
     rate: u32,
 ) -> Result<(StreamConfig, SampleFormat, SupportedBufferSize), Error> {
-    let ranges: Vec<_> = device
-        .supported_output_configs()
-        .map_err(|e| err("the output configurations", e))?
-        .filter(|r| r.min_sample_rate() <= rate && rate <= r.max_sample_rate())
-        .collect();
+    // Enumerating the supported configurations can fail on some hosts (e.g. a missing
+    // audio service on Windows); fall back to the device's default configuration then.
+    let ranges = match device.supported_output_configs() {
+        Ok(r) => r
+            .filter(|r| r.min_sample_rate() <= rate && rate <= r.max_sample_rate())
+            .collect::<Vec<_>>(),
+        Err(e) => {
+            if let Ok(c) = device.default_output_config() {
+                return Ok((c.config(), c.sample_format(), *c.buffer_size()));
+            }
+            return Err(err("the output configurations", e));
+        }
+    };
     let score = |r: &cpal::SupportedStreamConfigRange| {
         (
             r.channels() == 2,
@@ -740,83 +748,158 @@ pub fn start(audio: Audio) -> Result<Stream, Error> {
 }
 
 /// Plays `audio` through the host, device and rate of `options`.
+///
+/// Tries the requested device first, then falls back to the default output device of the
+/// requested host, the default host and every other available host, so that a single bad or
+/// unavailable device does not leave the panel without sound.
 pub fn start_with(audio: Audio, options: OutputOptions) -> Result<Stream, Error> {
-    let host = host_of(options.host.as_deref())?;
-    let device = match options.device.as_deref() {
-        Some(id) => {
-            let device_id: DeviceId = id.parse().map_err(|e| err("the audio device", e))?;
-            host.device_by_id(&device_id)
-                .or_else(|| host.default_output_device())
-                .ok_or_else(|| Error("no output device".into()))?
-        }
-        None => host
-            .default_output_device()
-            .ok_or_else(|| Error("no default output device".into()))?,
-    };
-    let name = device
-        .description()
-        .map(|d| d.to_string())
-        .unwrap_or_else(|_| "?".into());
     let rate = options.sample_rate.unwrap_or(RATE);
-    let (config, format, range) = choose(&device, rate)?;
-    let requested = buffer_request(&range);
-    let resampled = config.sample_rate != RATE;
-    let health = Health::started();
-    let stats = CallbackStats::new();
-    let mut audio = Some(audio);
-    // the buffer as requested, then (when that fails) the default one
-    let mut tries = vec![(None, BufferSize::Default)];
-    if let Some(n) = requested {
-        tries.insert(0, (Some(n), BufferSize::Fixed(n)));
-    }
-    let mut last = Error("no output stream".into());
-    for (req, buffer_size) in tries {
-        let Some(a) = audio.take() else {
-            break;
-        };
-        let (back, mut recover) = rtrb::RingBuffer::new(1);
-        let out = Output::new(a, config.channels as usize, config.sample_rate)?;
-        let config = StreamConfig {
-            buffer_size,
-            ..config
-        };
-        let h = health.clone();
-        let st = stats.clone();
-        let built = match format {
-            SampleFormat::F32 => build::<f32>(&device, config, out, back, h, st),
-            SampleFormat::F64 => build::<f64>(&device, config, out, back, h, st),
-            SampleFormat::I16 => build::<i16>(&device, config, out, back, h, st),
-            SampleFormat::I32 => build::<i32>(&device, config, out, back, h, st),
-            SampleFormat::U16 => build::<u16>(&device, config, out, back, h, st),
-            SampleFormat::U8 => build::<u8>(&device, config, out, back, h, st),
-            SampleFormat::I8 => build::<i8>(&device, config, out, back, h, st),
-            f => Err(Error(format!("unsupported sample format {f}"))),
-        };
-        match built {
-            Ok(stream) => {
-                stream.play().map_err(|e| err("starting the stream", e))?;
-                // the first callback tells the granted size; it comes within a few periods
-                let t = Instant::now();
-                while stats.snapshot().calls == 0 && t.elapsed().as_millis() < 300 {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                return Ok(Stream {
-                    _stream: stream,
-                    device: name,
-                    config,
-                    format,
-                    resampled,
-                    requested: req,
-                    health,
-                    stats,
-                });
+
+    // Collect candidate devices: the requested one (or the host's default), then the default
+    // device of the requested host, the default host and every other available host.
+    let mut candidates: Vec<cpal::Device> = Vec::new();
+    if let Ok(host) = host_of(options.host.as_deref()) {
+        let dev = match options.device.as_deref() {
+            Some(id) => {
+                let device_id: DeviceId = match id.parse() {
+                    Ok(d) => d,
+                    Err(_) => {
+                        if let Some(d) = host.default_output_device() {
+                            candidates.push(d);
+                        }
+                        return try_candidates(candidates, rate, Some(audio));
+                    }
+                };
+                host.device_by_id(&device_id)
+                    .or_else(|| host.default_output_device())
             }
-            Err(e) => {
-                // the refused callback has been dropped and handed the engine back
-                audio = recover.pop().ok();
-                last = e;
+            None => host.default_output_device(),
+        };
+        if let Some(d) = dev {
+            candidates.push(d);
+        }
+        if let Some(d) = host.default_output_device() {
+            candidates.push(d);
+        }
+    }
+    if let Ok(host) = host_of(None) {
+        if let Some(d) = host.default_output_device() {
+            candidates.push(d);
+        }
+    }
+    for host_id in cpal::available_hosts() {
+        if let Ok(host) = cpal::host_from_id(host_id) {
+            if let Some(d) = host.default_output_device() {
+                candidates.push(d);
             }
         }
+    }
+
+    try_candidates(candidates, rate, Some(audio))
+}
+
+fn try_candidates(
+    candidates: Vec<cpal::Device>,
+    rate: u32,
+    mut audio: Option<Audio>,
+) -> Result<Stream, Error> {
+    // De-duplicate by description to avoid retrying the same device.
+    let mut seen: Vec<String> = Vec::new();
+    let mut last = Error("no output device".into());
+    for device in candidates {
+        let Some(current_audio) = audio.take() else { break; };
+        let name = device
+            .description()
+            .map(|d| d.to_string())
+            .unwrap_or_else(|_| "?".into());
+        if seen.contains(&name) {
+            audio = Some(current_audio);
+            continue;
+        }
+        seen.push(name.clone());
+
+        let health = Health::started();
+        let stats = CallbackStats::new();
+        let (config, format, range) = match choose(&device, rate) {
+            Ok(x) => x,
+            Err(e) => {
+                last = e;
+                audio = Some(current_audio);
+                continue;
+            }
+        };
+        let requested = buffer_request(&range);
+        let resampled = config.sample_rate != RATE;
+
+        let mut audio_opt = Some(current_audio);
+        let mut tries = vec![(None, BufferSize::Default)];
+        if let Some(n) = requested {
+            tries.insert(0, (Some(n), BufferSize::Fixed(n)));
+        }
+        let mut device_failed = false;
+        for (req, buffer_size) in tries {
+            let Some(a) = audio_opt.take() else {
+                break;
+            };
+            let (back, mut recover) = rtrb::RingBuffer::new(1);
+            let out = match Output::new(a, config.channels as usize, config.sample_rate) {
+                Ok(o) => o,
+                Err(e) => {
+                    last = e;
+                    device_failed = true;
+                    break;
+                }
+            };
+            let cfg = StreamConfig {
+                buffer_size,
+                ..config
+            };
+            let h = health.clone();
+            let st = stats.clone();
+            let built = match format {
+                SampleFormat::F32 => build::<f32>(&device, cfg, out, back, h, st),
+                SampleFormat::F64 => build::<f64>(&device, cfg, out, back, h, st),
+                SampleFormat::I16 => build::<i16>(&device, cfg, out, back, h, st),
+                SampleFormat::I32 => build::<i32>(&device, cfg, out, back, h, st),
+                SampleFormat::U16 => build::<u16>(&device, cfg, out, back, h, st),
+                SampleFormat::U8 => build::<u8>(&device, cfg, out, back, h, st),
+                SampleFormat::I8 => build::<i8>(&device, cfg, out, back, h, st),
+                f => Err(Error(format!("unsupported sample format {f}"))),
+            };
+            match built {
+                Ok(stream) => {
+                    if let Err(e) = stream.play() {
+                        last = err("starting the stream", e);
+                        audio_opt = recover.pop().ok();
+                        device_failed = true;
+                        break;
+                    }
+                    let t = Instant::now();
+                    while stats.snapshot().calls == 0 && t.elapsed().as_millis() < 300 {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    return Ok(Stream {
+                        _stream: stream,
+                        device: name,
+                        config: cfg,
+                        format,
+                        resampled,
+                        requested: req,
+                        health,
+                        stats,
+                    });
+                }
+                Err(e) => {
+                    audio_opt = recover.pop().ok();
+                    last = e;
+                }
+            }
+        }
+        if device_failed {
+            audio = audio_opt;
+            continue;
+        }
+        audio = audio_opt;
     }
     Err(last)
 }

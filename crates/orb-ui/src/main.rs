@@ -232,6 +232,8 @@ fn main() -> eframe::Result {
     let mut startup = None;
     // errors of the start, shown in the message box once the app is up (task-130)
     let mut start_errors: Vec<String> = Vec::new();
+    // audio failures at launch are reported on the status line, not as a blocking box
+    let mut audio_start_errors: Vec<String> = Vec::new();
     // keeps the audio stream alive for the whole run
     let mut _stream = None;
     let mut audio_health = None;
@@ -277,9 +279,8 @@ fn main() -> eframe::Result {
             }
             Err(e) => {
                 eprintln!("OpenRB-338: audio output: {e}; the panel runs without sound");
-                // the one failure at the launch is an error the user expects to hear of: the
-                // box. Later audio errors repeat: `App::notify`.
-                start_errors.push(audio_error_text(&e));
+                // reported on the status line (not a blocking box) so the panel still starts
+                audio_start_errors.push(audio_error_text(&e));
             }
         }
         link = Some(l);
@@ -346,6 +347,9 @@ fn main() -> eframe::Result {
                 app.start(startup);
                 for e in start_errors {
                     app.fail(e);
+                }
+                for e in audio_start_errors {
+                    app.notify("audio", e);
                 }
             });
             if let Some(mode) = browse {

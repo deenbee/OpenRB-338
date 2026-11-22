@@ -463,7 +463,7 @@ impl Panel {
         p
     }
 
-    fn emit(&mut self, e: Event) {
+    pub(crate) fn emit(&mut self, e: Event) {
         self.events.push(e);
     }
 

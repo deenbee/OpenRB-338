@@ -81,6 +81,8 @@ pub enum Cmd {
     AllAutomation,
     /// Edit > All Patterns: opens the read-only overview of the four pattern sections.
     AllPatterns,
+    /// Edit > Edit Notes (TB-303): opens the piano roll editor for TB-303 (0 or 1).
+    Tb303PianoRoll(usize),
     /// Help > About.
     About,
     /// "Choose file..." of the Mods menu: the browser for a mod.
@@ -930,6 +932,7 @@ impl App {
             Cmd::KeyHelp => self.show_key_help(),
             Cmd::AllAutomation => self.open_all_automation(),
             Cmd::AllPatterns => self.open_patterns_overview(),
+            Cmd::Tb303PianoRoll(synth) => self.open_tb303_editor(synth),
             Cmd::About => self.show_about(),
             Cmd::ChooseModFile => self.open_browser(Mode::ChooseMod),
             Cmd::UseKit(kit) => self.use_kit(kit),
@@ -1361,6 +1364,23 @@ impl App {
                             };
                             if r.clicked() {
                                 cmd = Some(Cmd::AllPatterns);
+                                ui.close();
+                            }
+                            ui.separator();
+                            let is_303 = focus < 2;
+                            let note_label = if is_303 {
+                                format!("Edit Notes ({machine_name})...")
+                            } else {
+                                "Edit Notes (TB-303)...".to_string()
+                            };
+                            let r = ui.add_enabled(is_303, egui::Button::new(note_label));
+                            let r = if is_303 {
+                                r
+                            } else {
+                                r.on_disabled_hover_text("Select a TB-303 to edit notes.")
+                            };
+                            if r.clicked() {
+                                cmd = Some(Cmd::Tb303PianoRoll(focus));
                                 ui.close();
                             }
                         });

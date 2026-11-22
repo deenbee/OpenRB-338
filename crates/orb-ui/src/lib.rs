@@ -30,4 +30,5 @@ pub mod pattern_automation;
 pub mod session;
 pub mod settings;
 pub mod shortcuts;
+pub mod tb303_editor;
 pub mod version;

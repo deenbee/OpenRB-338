@@ -348,7 +348,7 @@ impl App {
                 .collapsible(false)
                 .resizable(true)
                 .default_pos(egui::Pos2::new(
-                    100.0 + row as f32 * 24.0,
+                    (ctx.content_rect().center().x - default_size.x / 2.0) + row as f32 * 24.0,
                     100.0 + row as f32 * 24.0,
                 ))
                 .default_size(default_size)

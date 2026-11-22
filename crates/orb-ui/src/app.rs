@@ -202,6 +202,10 @@ pub struct App {
     pub(crate) pattern_automation_serial: [u32; 4],
     /// The open read-only overview of the four pattern sections, if any.
     pub(crate) patterns_overview: Option<crate::pattern_automation::PatternsOverview>,
+    /// One independent TB-303 piano roll note editor per synth (0 or 1), if open.
+    pub(crate) tb303_editor: [Option<crate::tb303_editor::Tb303PianoRollEditor>; 2],
+    /// Serial per synth, so reopening gets a fresh egui window id.
+    pub(crate) tb303_editor_serial: [u32; 2],
     /// What the info window drew last (`App::info_shown`).
     pub(crate) info_shown: Option<crate::info::SongInfo>,
     pub(crate) events_seen: usize,
@@ -275,6 +279,8 @@ impl App {
             pattern_automation: std::array::from_fn(|_| None),
             pattern_automation_serial: [0; 4],
             patterns_overview: None,
+            tb303_editor: [None, None],
+            tb303_editor_serial: [0, 0],
             info_shown: None,
             events_seen: 0,
             allow_close: false,
@@ -1138,6 +1144,7 @@ impl App {
         self.all_automation_ui(&ctx);
         self.pattern_automation_ui(&ctx);
         self.patterns_overview_ui(&ctx);
+        self.tb303_editor_ui(&ctx);
         self.poll_export(&ctx);
         self.update_title(&ctx);
         self.close_if_allowed(&ctx);
@@ -1529,10 +1536,27 @@ impl App {
             let global = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
             if global {
                 self.open_all_automation();
-            } else if id.starts_with("pattern")
-                && (id.contains(".pattern") || id.contains(".bank"))
+            } else if id.starts_with("pattern") && (id.contains(".pattern") || id.contains(".bank"))
             {
                 self.open_pattern_automation(id);
+            } else if id.starts_with("tb303_1.key")
+                || id == "tb303_1.step"
+                || id == "tb303_1.pitch_button"
+                || id == "tb303_1.down"
+                || id == "tb303_1.up"
+                || id == "tb303_1.note_pause"
+                || id == "tb303_1.back"
+            {
+                self.open_tb303_editor(0);
+            } else if id.starts_with("tb303_2.key")
+                || id == "tb303_2.step"
+                || id == "tb303_2.pitch_button"
+                || id == "tb303_2.down"
+                || id == "tb303_2.up"
+                || id == "tb303_2.note_pause"
+                || id == "tb303_2.back"
+            {
+                self.open_tb303_editor(1);
             } else if !(id.starts_with("pattern") && id.ends_with(".shuffle")) {
                 self.open_automation_editor(id);
             }
