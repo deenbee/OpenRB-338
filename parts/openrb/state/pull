@@ -1,0 +1,210 @@
+assets:
+  source-details: null
+  stage-packages:
+  - fontconfig-config=2.15.0-1.1ubuntu2
+  - fontconfig=2.15.0-1.1ubuntu2
+  - fonts-dejavu-core=2.37-8
+  - fonts-dejavu-mono=2.37-8
+  - libaom3=3.8.2-2ubuntu0.2
+  - libasound2-data=1.2.11-1ubuntu0.3
+  - libasound2-plugins=1.2.7.1-1ubuntu5
+  - libasound2t64=1.2.11-1ubuntu0.3
+  - libasyncns0=0.8-6build4
+  - libavcodec60=7:6.1.1-3ubuntu5
+  - libavutil58=7:6.1.1-3ubuntu5
+  - libcairo-gobject2=1.18.0-3build1
+  - libcairo2=1.18.0-3build1
+  - libcodec2-1.2=1.2.0-2build1
+  - libdatrie1=0.2.13-3build1
+  - libdav1d7=1.4.1-1build1
+  - libdeflate0=1.19-1build1.1
+  - libdrm-intel1=2.4.125-1ubuntu0.1~24.04.2
+  - libflac12t64=1.4.3+ds-2.1ubuntu2
+  - libfontconfig1=2.15.0-1.1ubuntu2
+  - libfribidi0=1.0.13-3build1
+  - libgdk-pixbuf-2.0-0=2.42.10+dfsg-3ubuntu3.3
+  - libgdk-pixbuf2.0-common=2.42.10+dfsg-3ubuntu3.3
+  - libgomp1=14.2.0-4ubuntu2~24.04.1
+  - libgraphite2-3=1.3.14-2ubuntu0.24.04.1
+  - libgsm1=1.0.22-1build1
+  - libharfbuzz0b=8.3.0-2build2
+  - libhwy1t64=1.0.7-8.1build1
+  - libicu74=74.2-1ubuntu3.1
+  - libjack-jackd2-0=1.9.21~dfsg-3ubuntu3
+  - libjbig0=2.1-6.1ubuntu2
+  - libjpeg-turbo8=2.1.5-2ubuntu2
+  - libjpeg8=8c-2ubuntu11
+  - libjxl0.7=0.7.0-10.2ubuntu6.1
+  - liblcms2-2=2.14-2ubuntu0.1
+  - liblerc4=4.0.0+ds-4ubuntu2
+  - libmp3lame0=3.100-6build1
+  - libmpg123-0t64=1.32.5-1ubuntu1.1
+  - libnuma1=2.0.18-1ubuntu0.24.04.1
+  - libogg0=1.3.5-3build1
+  - libopenjp2-7=2.5.0-2ubuntu0.5
+  - libopus0=1.4-1build1
+  - libpango-1.0-0=1.52.1+ds-1build1
+  - libpangocairo-1.0-0=1.52.1+ds-1build1
+  - libpangoft2-1.0-0=1.52.1+ds-1build1
+  - libpixman-1-0=0.42.2-1build1
+  - libpulse0=1:16.1+dfsg1-2ubuntu10.1
+  - librav1e0=0.7.1-2
+  - librsvg2-2=2.58.0+dfsg-1ubuntu0.1
+  - libsamplerate0=0.2.2-4build1
+  - libsharpyuv0=1.3.2-0.4build3
+  - libshine3=3.1.1-2build1
+  - libsnappy1v5=1.1.10-1build1
+  - libsndfile1=1.2.2-1ubuntu5.24.04.1
+  - libsoxr0=0.1.3-4build3
+  - libspeex1=1.2.1-2ubuntu2.24.04.1
+  - libspeexdsp1=1.2.1-1ubuntu3
+  - libsvtav1enc1d1=1.7.0+dfsg-2build1
+  - libswresample4=7:6.1.1-3ubuntu5
+  - libthai-data=0.1.29-2build1
+  - libthai0=0.1.29-2build1
+  - libtheora0=1.1.1+dfsg.1-16.1build3
+  - libtiff6=4.5.1+git230720-4ubuntu2.5
+  - libtwolame0=0.4.0-2build3
+  - libva-drm2=2.20.0-2ubuntu0.2
+  - libva-x11-2=2.20.0-2ubuntu0.2
+  - libva2=2.20.0-2ubuntu0.2
+  - libvdpau1=1.5-2build1
+  - libvorbis0a=1.3.7-1build3
+  - libvorbisenc2=1.3.7-1build3
+  - libvpl2=2023.3.0-1build1
+  - libvpx9=1.14.0-1ubuntu2.3
+  - libwayland-client0=1.22.0-2.1build1
+  - libwayland-cursor0=1.22.0-2.1build1
+  - libwayland-egl1=1.22.0-2.1build1
+  - libwebp7=1.3.2-0.4build3
+  - libwebpmux3=1.3.2-0.4build3
+  - libx11-6=2:1.8.7-1ubuntu0.1
+  - libx11-data=2:1.8.7-1ubuntu0.1
+  - libx11-xcb1=2:1.8.7-1ubuntu0.1
+  - libx264-164=2:0.164.3108+git31e19f9-1
+  - libx265-199=3.5-2build1
+  - libxau6=1:1.0.9-1build6
+  - libxcb-dri3-0=1.15-1ubuntu2
+  - libxcb-render0=1.15-1ubuntu2
+  - libxcb-shm0=1.15-1ubuntu2
+  - libxcb-xkb1=1.15-1ubuntu2
+  - libxcb1=1.15-1ubuntu2
+  - libxcursor1=1:1.2.1-1build1
+  - libxdmcp6=1:1.1.3-0ubuntu6
+  - libxext6=2:1.3.4-1build2
+  - libxfixes3=1:6.0.0-2build1
+  - libxi6=2:1.8.1-1build1
+  - libxkbcommon-x11-0=1.6.0-1build1
+  - libxkbcommon0=1.6.0-1build1
+  - libxml2=2.9.14+dfsg-1.3ubuntu3.10
+  - libxrandr2=2:1.5.2-2build1
+  - libxrender1=1:0.9.10-1.1build1
+  - libxvidcore4=2:1.3.7-1build1
+  - libzvbi-common=0.2.42-2
+  - libzvbi0t64=0.2.42-2
+  - ocl-icd-libopencl1=2.3.2-1build1
+  - shared-mime-info=2.4-4
+  - xkb-data=2.41-2ubuntu1.1
+  stage-snaps: null
+directories: !!set {}
+files: !!set {}
+outdated_dirs: null
+outdated_files: null
+part_properties:
+  after: null
+  build-attributes: []
+  build-environment:
+  - SOURCE_DATE_EPOCH: '1795392480'
+  - ORB_BUILD_BRANCH: main
+  build-packages:
+  - git
+  - libasound2-dev
+  - pkg-config
+  build-slices: []
+  build-snaps: []
+  disable-parallel: false
+  organize: {}
+  overlay:
+  - '*'
+  overlay-packages: []
+  overlay-recommended-packages: []
+  overlay-script: null
+  override-build: "cargo --version\n# No native PipeWire/PulseAudio hosts: the snap\
+    \ stays ALSA-only (its alsa.conf routes\n# ALSA through PulseAudio/PipeWire via\
+    \ libasound2-plugins), so it needs no client\n# libraries and no extra stage packages.\
+    \ The desktop builds keep the hosts (default).\ncargo build --profile dist --locked\
+    \ --no-default-features -p orb-cli -p orb-ui\ninstall -Dvm755 target/dist/orb\
+    \ \"$CRAFT_PART_INSTALL/usr/bin/orb\"\ninstall -Dvm755 target/dist/OpenRB-338\
+    \ \"$CRAFT_PART_INSTALL/usr/bin/OpenRB-338\"\ninstall -Dvm755 snap/local/run-openrb-338.sh\
+    \ \"$CRAFT_PART_INSTALL/bin/openrb-338\"\ninstall -Dvm755 snap/local/run-orb.sh\
+    \ \"$CRAFT_PART_INSTALL/bin/orb\"\ninstall -Dvm644 snap/local/alsa.conf \"$CRAFT_PART_INSTALL/etc/alsa/openrb.conf\"\
+    \ninstall -Dvm644 snap/local/OpenRB-338.desktop \\\n  \"$CRAFT_PART_INSTALL/usr/share/applications/OpenRB-338.desktop\"\
+    \ninstall -Dvm644 assets/ui/app_icon.svg \\\n  \"$CRAFT_PART_INSTALL/usr/share/icons/hicolor/scalable/apps/OpenRB-338.svg\"\
+    \n"
+  override-overlay: null
+  override-prime: null
+  override-pull: null
+  override-stage: null
+  permissions: []
+  plugin: rust
+  prime:
+  - '*'
+  rust-cargo-parameters: []
+  rust-channel: null
+  rust-features: []
+  rust-ignore-toolchain-file: false
+  rust-inherit-ldflags: false
+  rust-no-default-features: false
+  rust-path:
+  - .
+  rust-use-global-lto: false
+  source: .
+  source-branch: ''
+  source-channel: null
+  source-checksum: ''
+  source-commit: ''
+  source-depth: 0
+  source-subdir: ''
+  source-submodules: null
+  source-tag: ''
+  source-type: ''
+  stage:
+  - '*'
+  stage-packages:
+  - libasound2t64
+  - libasound2-plugins
+  - libpulse0
+  - libxkbcommon0
+  - libxkbcommon-x11-0
+  - libx11-6
+  - libxcb1
+  - libxcursor1
+  - libxrandr2
+  - libxi6
+  - libxext6
+  - libxrender1
+  - libxfixes3
+  - libxau6
+  - libxdmcp6
+  - libwayland-client0
+  - libwayland-cursor0
+  - libwayland-egl1
+  - xkb-data
+  stage-slices: []
+  stage-snaps: []
+partition: null
+partitions_contents: {}
+project_options:
+  application_name: snapcraft
+  arch_triplet: x86_64-linux-gnu
+  project_vars:
+    grade:
+      part_name: null
+      updated: false
+      value: stable
+    version:
+      part_name: null
+      updated: false
+      value: 2026.1123.0008
+  project_vars_part_name: null
+  target_arch: amd64

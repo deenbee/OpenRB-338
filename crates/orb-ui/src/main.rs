@@ -288,7 +288,7 @@ fn main() -> eframe::Result {
 
     // The window starts maximized; an explicit --size opens at that size instead.
     let viewport = egui::ViewportBuilder::default()
-        .with_title("OpenRB-338")
+        .with_title("OpenRB-F38")
         .with_app_id("OpenRB-338")
         .with_icon(Arc::new(orb_ui::art::app_icon(256)))
         // the menu bar is above the panel
@@ -302,7 +302,7 @@ fn main() -> eframe::Result {
     };
     options.wgpu_options.wgpu_setup = wgpu_setup();
     let result = eframe::run_native(
-        "OpenRB-338",
+        "OpenRB-F38",
         options,
         Box::new(move |cc| {
             // always dark, whatever the system theme (task-127; `App::show` keeps it)
@@ -393,7 +393,7 @@ fn audio_error_text(e: &dyn std::fmt::Display) -> String {
 /// What the user is told when the window cannot be made: eframe's error, and for a wgpu
 /// error (no adapter for the backends asked for) how to pick another backend.
 fn start_error_text(e: &eframe::Error) -> String {
-    let mut text = format!("OpenRB-338 could not open its window: {e}");
+    let mut text = format!("OpenRB-F38 could not open its window: {e}");
     if matches!(
         e,
         eframe::Error::Wgpu(WgpuError::RequestAdapterError(_) | WgpuError::CreateSurfaceError(_))
@@ -415,7 +415,7 @@ fn report_start_error(e: &eframe::Error) {
     if !orb_ui::crash::no_dialog() {
         let _ = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("OpenRB-338")
+            .set_title("OpenRB-F38")
             .set_description(text)
             .set_buttons(rfd::MessageButtons::Ok)
             .show();

@@ -6,7 +6,7 @@
 use orb_ui_art::layout::layout;
 use orb_ui_art::parts::{LOGO_H, LOGO_PIECES, LOGO_W, LOGO_X, LOGO_Y, all_parts};
 
-/// The ink of OPENRB- and of 338.
+/// The ink of OPENRB- and of F38.
 const INK: &str = "#f2f5f7";
 const ORANGE: &str = "#ff9a2e";
 
@@ -41,7 +41,7 @@ fn the_logo_is_its_own_part() {
 }
 
 /// The glyphs are laid out as the stroke font lays the word out (cap 14, so 2.33 glyph units
-/// per pixel), the run at x 8 and 338 right after `OPENRB-` and a gap: the travel of OPEN in
+/// per pixel), the run at x 8 and F38 right after `OPENRB-` and a gap: the travel of OPEN in
 /// the startup animation (`logo_anim::OPEN_TRAVEL`) depends on it.
 #[test]
 fn the_glyphs_keep_the_stroke_fonts_layout() {
@@ -56,8 +56,8 @@ fn the_glyphs_keep_the_stroke_fonts_layout() {
         );
     }
     assert!(open.contains("translate(8 9.5) scale(2.33)"));
-    let x338 = 8.0 + text_width(14.0, "OPENRB-") + gap(14.0);
-    assert!((x338 - 92.0).abs() < 0.01, "{x338}");
+    let xf38 = 8.0 + text_width(14.0, "OPENRB-") + gap(14.0);
+    assert!((xf38 - 92.0).abs() < 0.01, "{xf38}");
     let rb = body("logo_rb338");
     assert!(rb.contains("translate(92 9.5) scale(2.33)") && rb.contains(ORANGE));
     assert!(rb.contains("translate(21.2)") && rb.contains("translate(32)"));

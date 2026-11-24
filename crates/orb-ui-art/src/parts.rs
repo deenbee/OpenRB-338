@@ -1303,7 +1303,7 @@ fn logo_piece(s: &mut Svg, name: &str) {
         "logo_open" => logo_run(s, LOGO_X0, &glyph_run("OPENRB-", 0..4), "#f2f5f7"),
         "logo_rb338" => {
             logo_run(s, LOGO_X0, &glyph_run("OPENRB-", 4..7), "#f2f5f7");
-            logo_run(s, LOGO_338_X, &glyph_run("338", 0..3), "#ff9a2e");
+            logo_run(s, LOGO_338_X, &glyph_run("F38", 0..3), "#ff9a2e");
         }
         "logo_sub" => {
             let st = St::label().start().ls(1.02).fill("#d7dfe4");
@@ -1336,7 +1336,7 @@ fn logo_piece(s: &mut Svg, name: &str) {
     }
 }
 
-/// Our own wordmark, `OPENRB-338`: the whole (`logo`, the pieces in the order of
+/// Our own wordmark, `OPENRB-F38`: the whole (`logo`, the pieces in the order of
 /// `LOGO_PIECES`) and its pieces for the startup animation (task-114).
 fn logo(out: &mut Vec<Part>) {
     out.push(Part::new("logo", LOGO_W, LOGO_H, |s| {

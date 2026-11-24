@@ -32,7 +32,7 @@ const ICON_Y: f32 = 28.0;
 const ROW0: f32 = 110.0;
 
 /// The name of the app.
-pub const NAME: &str = "OpenRB-338";
+pub const NAME: &str = "OpenRB-F38";
 /// The original project page (the reimplementation this fork is based on).
 pub const URL: &str = "https://github.com/pingw33n/OpenRB-338";
 /// The user's public fork of the project.

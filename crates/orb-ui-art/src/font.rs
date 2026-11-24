@@ -1,4 +1,4 @@
-//! A stroke font: the glyphs of the wordmark `OPENRB-338` and the names on the parts sheet.
+//! A stroke font: the glyphs of the wordmark `OPENRB-F38` and the names on the parts sheet.
 //! The panel's labels are Inter outlines since task-179 (`text.rs`). Capital letters, digits
 //! and a few signs; the glyph grid is 6 units high (cap height) and the stroke is round.
 

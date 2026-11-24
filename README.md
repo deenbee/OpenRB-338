@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="assets/readme/logo.webp" alt="OpenRB-338" width="378">
+  <img src="assets/readme/logo.webp" alt="OpenRB-F38" width="378">
 </p>
 
 <div align="center">
 
-# OpenRB-338
+# OpenRB-F38
 
 </div>
 
@@ -15,7 +15,7 @@
   <a href="https://github.com/pingw33n/rb-mods"><b>Mod collection</b></a>
 </p>
 
-OpenRB-338 is a reimplementation of [ReBirth RB-338](https://en.wikipedia.org/wiki/ReBirth_RB-338),
+OpenRB-F38 is a reimplementation of [ReBirth RB-338](https://en.wikipedia.org/wiki/ReBirth_RB-338),
 the 1997 software synth of two TB-303 bass lines, a TR-808 and a TR-909, for today's macOS, Linux
 and Windows.
 
@@ -48,7 +48,7 @@ and Windows.
 
 ## Not implemented
 
-- MIDI, VST and ReWire. OpenRB-338 is a standalone application only, with no MIDI input or sync.
+- MIDI, VST and ReWire. OpenRB-F38 is a standalone application only, with no MIDI input or sync.
 - Mod themes: a mod changes the drum sounds, not the look of the panel.
 - The original's Edit menu functions on patterns (copy, paste, clear, shift, randomize and the
   like), and undo.
@@ -62,21 +62,21 @@ and Windows.
 
    | System | File |
    |---|---|
-   | macOS, Apple silicon | `OpenRB-338-<version>-aarch64-apple-darwin.dmg` |
-   | macOS, Intel | `OpenRB-338-<version>-x86_64-apple-darwin.dmg` |
-   | Windows, x64 | `OpenRB-338-<version>-x64-setup.exe` |
-   | Windows, ARM64 | `OpenRB-338-<version>-arm64-setup.exe` |
-   | Linux, x86_64 | `OpenRB-338-<version>-x86_64.AppImage` |
-   | Linux, ARM64 | `OpenRB-338-<version>-aarch64.AppImage` |
+   | macOS, Apple silicon | `OpenRB-F38-<version>-aarch64-apple-darwin.dmg` |
+   | macOS, Intel | `OpenRB-F38-<version>-x86_64-apple-darwin.dmg` |
+   | Windows, x64 | `OpenRB-F38-<version>-x64-setup.exe` |
+   | Windows, ARM64 | `OpenRB-F38-<version>-arm64-setup.exe` |
+   | Linux, x86_64 | `OpenRB-F38-<version>-x86_64.AppImage` |
+   | Linux, ARM64 | `OpenRB-F38-<version>-aarch64.AppImage` |
 
    Plain archives (`.tar.gz`, or `.zip` on Windows) with the two binaries are there too.
    The Linux `.tar.gz` also holds an icon and a `.desktop` file; its `README.txt` shows how to add
    a menu entry.
 
 2. **Install it.**
-   - macOS: open the `.dmg` and drag OpenRB-338 to Applications.
+   - macOS: open the `.dmg` and drag OpenRB-F38 to Applications.
    - Windows: run the installer. It can add `orb` to the PATH.
-   - Linux: make the AppImage executable (`chmod +x OpenRB-338-*.AppImage`).
+   - Linux: make the AppImage executable (`chmod +x OpenRB-F38-*.AppImage`).
      It holds its own icon and menu entry: for a menu item, open it with an AppImage tool such
      as Gear Lever or AppImageLauncher.
 
@@ -84,15 +84,15 @@ and Windows.
    [song collection](https://github.com/pingw33n/rb-songs) and the
    [mod collection](https://github.com/pingw33n/rb-mods), and unpack them anywhere.
 
-4. **Run OpenRB-338.** The binaries are not signed, so the first start needs your permission:
+4. **Run OpenRB-F38.** The binaries are not signed, so the first start needs your permission:
    - **macOS:** the first launch is refused. Open System Settings > Privacy & Security, click
-     "Open Anyway" next to OpenRB-338, and confirm. On macOS 14 and older, right-click the app >
+     "Open Anyway" next to OpenRB-F38, and confirm. On macOS 14 and older, right-click the app >
      Open > Open works too. Or, in Terminal: `xattr -dr com.apple.quarantine
-     /Applications/OpenRB-338.app`.
+     /Applications/OpenRB-F38.app`.
    - **Windows:** SmartScreen says "Windows protected your PC". Click "More info", then
      "Run anyway". If v2026.1103.0917 exits silently at start on a PC with an Intel GPU (a
      crash in Intel's Vulkan driver), set the environment variable `WGPU_BACKEND=dx12` (for
-     example `set WGPU_BACKEND=dx12` in `cmd`, then start `OpenRB-338.exe`); newer releases
+     example `set WGPU_BACKEND=dx12` in `cmd`, then start `OpenRB-F38.exe`); newer releases
      use DX12 on Windows by default.
    - **Linux:** nothing more. If the AppImage does not start because FUSE is missing, install
      `libfuse2` or run it with `--appimage-extract-and-run`.
@@ -107,14 +107,17 @@ and Windows.
 
 6. **Play:** press Play, or Space.
 
-## Making mods work in OpenRB-338
+## Making mods work in OpenRB-F38
 
 The mods of the [mod collection](https://github.com/pingw33n/rb-mods) already work: open them
 as they are.
 
 Other mods need one step first. A ReBirth mod's samples are encrypted with a key that ReBirth
 reads from `RB20FUL.DAT`, a file on the ReBirth CD. Instead of making you keep that file around,
-OpenRB-338 carries the small part of the key that mods use, and needs mods re-encrypted with that
+OpenRB-F38 carries the small part of the key that mods use, and needs mods re-encrypted with that
+part. `orb mod recrypt` does this:
+
+OpenRB-F38 carries the small part of the key that mods use, and needs mods re-encrypted with that
 part. `orb mod recrypt` does this:
 
 ```sh
@@ -139,10 +142,10 @@ See [docs/building.md](docs/building.md).
 
 ## License
 
-OpenRB-338 is free software under the [GNU General Public License v3.0](LICENSE) (GPL-3.0-only).
-Copyright (C) 2026 the OpenRB-338 authors.
+OpenRB-F38 is free software under the [GNU General Public License v3.0](LICENSE) (GPL-3.0-only).
+Copyright (C) 2026 the OpenRB-F38 authors.
 
-ReBirth RB-338 is a trademark of Propellerhead Software (now Reason Studios). OpenRB-338 is not
+ReBirth RB-338 is a trademark of Propellerhead Software (now Reason Studios). OpenRB-F38 is not
 affiliated with or endorsed by them. The built-in standard kit (`assets/Standard.rbm`) holds
 ReBirth's own drum samples and panel pictures. See [assets/README.md](assets/README.md). The
 panel's labels are outlines of the Inter typeface (SIL Open Font License 1.1,

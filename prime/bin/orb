@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+uid=$(id -u)
+runtime="/run/user/$uid"
+export ALSA_CONFIG_PATH="$SNAP/etc/alsa/openrb.conf"
+export ALSA_PLUGIN_DIR="$SNAP/usr/lib/$(uname -m)-linux-gnu/alsa-lib"
+export LD_LIBRARY_PATH="$SNAP/usr/lib/$(uname -m)-linux-gnu/pulseaudio${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+if [ -S "$runtime/pulse/native" ]; then
+    export PULSE_SERVER="unix:$runtime/pulse/native"
+fi
+exec "$SNAP/usr/bin/orb" "$@"

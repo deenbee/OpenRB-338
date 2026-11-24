@@ -1,0 +1,66 @@
+backstage_directories: !!set {}
+backstage_files: !!set {}
+directories: !!set {}
+files: !!set {}
+overlay_hash: 7aa85bcaf87513fd995e6920c8b7bc5cef9483de
+part_properties:
+  after:
+  - openrb
+  build-attributes: []
+  build-environment: []
+  build-packages: []
+  build-slices: []
+  build-snaps: []
+  disable-parallel: false
+  organize: {}
+  overlay:
+  - '*'
+  overlay-packages: []
+  overlay-recommended-packages: []
+  overlay-script: null
+  override-build: null
+  override-overlay: null
+  override-prime: 'craftctl default
+
+    ${CRAFT_PART_SRC}/bin/gpu-2404-cleanup mesa-2404
+
+    # Workaround for https://bugs.launchpad.net/snapd/+bug/2055273
+
+    mkdir -p "/root/project/prime/gpu-2404"'
+  override-pull: null
+  override-stage: null
+  permissions: []
+  plugin: nil
+  prime:
+  - '*'
+  source: https://github.com/canonical/gpu-snap.git
+  source-branch: ''
+  source-channel: null
+  source-checksum: ''
+  source-commit: ''
+  source-depth: 0
+  source-subdir: ''
+  source-submodules: null
+  source-tag: ''
+  source-type: ''
+  stage:
+  - '*'
+  stage-packages: []
+  stage-slices: []
+  stage-snaps: []
+partition: default
+partitions_contents: {}
+project_options:
+  application_name: snapcraft
+  arch_triplet: x86_64-linux-gnu
+  project_vars:
+    grade:
+      part_name: null
+      updated: false
+      value: stable
+    version:
+      part_name: null
+      updated: false
+      value: 2026.1123.0008
+  project_vars_part_name: null
+  target_arch: amd64
