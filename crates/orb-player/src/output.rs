@@ -807,7 +807,9 @@ fn try_candidates(
     let mut seen: Vec<String> = Vec::new();
     let mut last = Error("no output device".into());
     for device in candidates {
-        let Some(current_audio) = audio.take() else { break; };
+        let Some(current_audio) = audio.take() else {
+            break;
+        };
         let name = device
             .description()
             .map(|d| d.to_string())

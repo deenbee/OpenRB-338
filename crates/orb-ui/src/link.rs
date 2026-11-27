@@ -35,7 +35,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use orb_engine::frame::{Engine, LoadRefused, MixerParams};
-use orb_engine::samples::{STARTUP_ID, SampleSet};
+use orb_engine::samples::{STARTUP_ID, SampleSet, id_808, id_909};
 use orb_engine::seq::Event as TrackEvent;
 use orb_engine::song::{Device, Song};
 use orb_engine::tables::Tables;
@@ -733,6 +733,92 @@ impl Link {
         };
         // behind what waits in the backlog
         let sample = kit.shared(STARTUP_ID);
+        self.backlog
+            .push_back(Command::Preview(Box::new(Preview::new(sample))));
+        self.flush();
+    }
+
+    /// Previews a TB-303 note without changing the playing engine's state.
+    pub fn preview_tb303_note(&mut self, params: [u8; 12], step: [u8; 6], vintage: bool) {
+        self.flush();
+        if let Err(command) = self.player.preview_tb303_note(params, step, vintage) {
+            self.backlog.push_back(command);
+        }
+    }
+
+    /// Previews a drum instrument from the active kit without touching the song or its pattern.
+    pub fn preview_drum(&mut self, panel: &Panel, row: usize, instrument: usize) {
+        let Some(kit) = &self.kit else {
+            return;
+        };
+        let sample_id = if row == 2 {
+            let index = match instrument {
+                0 => return, // AC only changes the accent of other instruments.
+                1 => 0,      // BD
+                2 => 1 + (panel.value("tr808.sd_tone").unwrap_or(64) as usize * 5 >> 7),
+                3 => {
+                    if panel.switch_position("tr808.slot3_switch") == 0 {
+                        17
+                    } else {
+                        18
+                    }
+                }
+                4 => {
+                    if panel.switch_position("tr808.slot4_switch") == 0 {
+                        21
+                    } else {
+                        22
+                    }
+                }
+                5 => {
+                    if panel.switch_position("tr808.slot5_switch") == 0 {
+                        15
+                    } else {
+                        16
+                    }
+                }
+                6 => {
+                    if panel.switch_position("tr808.slot6_switch") == 0 {
+                        12
+                    } else {
+                        23
+                    }
+                }
+                7 => {
+                    if panel.switch_position("tr808.slot7_switch") == 0 {
+                        19
+                    } else {
+                        13
+                    }
+                }
+                8 => 10,
+                9 => 14,
+                10 => 22,
+                11 => 11,
+                _ => return,
+            };
+            id_808(index)
+        } else if row == 3 {
+            let index = match instrument {
+                0 => return, // AC only changes the accent of other instruments.
+                1 => 0 + panel.value("tr909.bd_tune").unwrap_or(64) as usize >> 5,
+                2 => 4 + (panel.value("tr909.sd_tune").unwrap_or(64) as usize * 5 >> 7),
+                3 => 12,
+                4 => 13,
+                5 => 14,
+                6 => 15,
+                7 => 16,
+                8 => 17,
+                9 => 18,
+                10 => 19,
+                11 => 20,
+                _ => return,
+            };
+            id_909(index)
+        } else {
+            return;
+        };
+        let sample = kit.shared(sample_id);
         self.backlog
             .push_back(Command::Preview(Box::new(Preview::new(sample))));
         self.flush();

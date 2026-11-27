@@ -15,6 +15,7 @@ pub mod browser;
 pub mod clipboard;
 pub mod crash;
 pub mod document;
+pub mod drum_editor;
 pub mod error_box;
 pub mod info;
 pub mod key_help;

@@ -206,6 +206,9 @@ pub struct App {
     pub(crate) tb303_editor: [Option<crate::tb303_editor::Tb303PianoRollEditor>; 2],
     /// Serial per synth, so reopening gets a fresh egui window id.
     pub(crate) tb303_editor_serial: [u32; 2],
+    /// One TR-808 / TR-909 step-grid editor per drum machine.
+    pub(crate) drum_editor: [Option<crate::drum_editor::DrumStepEditor>; 2],
+    pub(crate) drum_editor_serial: [u32; 2],
     /// What the info window drew last (`App::info_shown`).
     pub(crate) info_shown: Option<crate::info::SongInfo>,
     pub(crate) events_seen: usize,
@@ -281,6 +284,8 @@ impl App {
             patterns_overview: None,
             tb303_editor: [None, None],
             tb303_editor_serial: [0, 0],
+            drum_editor: [None, None],
+            drum_editor_serial: [0, 0],
             info_shown: None,
             events_seen: 0,
             allow_close: false,
@@ -606,6 +611,9 @@ fn rotate_hue(image: &mut egui::ColorImage, degrees: f32) {
     ];
     for p in &mut image.pixels {
         let (r, g, b) = (p.r() as f32, p.g() as f32, p.b() as f32);
+        if is_grain_detail(r, g, b) {
+            continue;
+        }
         let out = [
             m[0][0] * r + m[0][1] * g + m[0][2] * b,
             m[1][0] * r + m[1][1] * g + m[1][2] * b,
@@ -623,10 +631,21 @@ fn rotate_hue(image: &mut egui::ColorImage, degrees: f32) {
 /// neutral gray while keeping their grain.
 fn desaturate(image: &mut egui::ColorImage, scale: f32) {
     for p in &mut image.pixels {
-        let luma = scale * (0.213 * p.r() as f32 + 0.715 * p.g() as f32 + 0.072 * p.b() as f32);
+        let (r, g, b) = (p.r() as f32, p.g() as f32, p.b() as f32);
+        let luma = scale * (0.213 * r + 0.715 * g + 0.072 * b);
         let l = luma.round().clamp(0.0, 255.0) as u8;
         *p = egui::Color32::from_rgb(l, l, l);
     }
+}
+
+/// The colored module plates/lights and bright lettering are part of the background SVGs;
+/// keep them in their authored colors while recoloring the surrounding gray metal grain.
+fn is_grain_detail(r: f32, g: f32, b: f32) -> bool {
+    let high = r.max(g).max(b);
+    let low = r.min(g).min(b);
+    let chroma = high - low;
+    let luma = 0.213 * r + 0.715 * g + 0.072 * b;
+    (chroma >= 36.0 && high >= 64.0) || (luma >= 150.0 && chroma <= 28.0)
 }
 
 /// Rasterizes the jobs (svg, size, grain) on `threads` threads, the biggest first.
@@ -1145,6 +1164,7 @@ impl App {
         self.pattern_automation_ui(&ctx);
         self.patterns_overview_ui(&ctx);
         self.tb303_editor_ui(&ctx);
+        self.drum_editor_ui(&ctx);
         self.poll_export(&ctx);
         self.update_title(&ctx);
         self.close_if_allowed(&ctx);
@@ -1916,6 +1936,22 @@ impl App {
             let gid = egui::Id::unique(("gesture", name));
             let mut g: Gesture = ui.data(|d| d.get_temp(gid)).unwrap_or_default();
             let down = Self::primary_pointer_down(ui, &r);
+            if r.secondary_clicked() {
+                self.open_drum_editor(if is808 { 2 } else { 3 });
+                g.down = down;
+                ui.data_mut(|d| d.insert_temp(gid, g));
+                continue;
+            }
+            if !is808 && self.middle_button_pressed_over(ui, &r) {
+                if let Some(p) = Self::press_origin(ui, view) {
+                    if let Some(step) = behavior::tr909_step(p.x - origin.0) {
+                        self.panel.set_step909(step, 3);
+                    }
+                }
+                g.down = down;
+                ui.data_mut(|d| d.insert_temp(gid, g));
+                continue;
+            }
             if down {
                 let Some(p) = (if g.down {
                     Self::pointer(ui, view)

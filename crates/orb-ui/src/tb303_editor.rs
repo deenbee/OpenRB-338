@@ -6,7 +6,8 @@
 //! steps are shown in gray.
 
 use eframe::egui::{
-    self, Color32, Context, Id, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, Window,
+    self, Color32, Context, Id, PointerButton, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
+    Vec2, Window,
 };
 
 use crate::app::App;
@@ -41,6 +42,10 @@ pub struct Tb303PianoRollEditor {
     pub last_song_bar: i32,
     /// Pitch that was last dragged with Arrow tool: (step, pitch).
     pub drag_start: Option<(usize, u8)>,
+    /// Whether edited notes are auditioned.
+    pub auto_play: bool,
+    /// The last step and pitch auditioned during a drag.
+    pub last_auto_play: Option<(usize, u8)>,
 }
 
 impl Tb303PianoRollEditor {
@@ -52,6 +57,8 @@ impl Tb303PianoRollEditor {
             pattern_override: None,
             last_song_bar: 1,
             drag_start: None,
+            auto_play: false,
+            last_auto_play: None,
         }
     }
 }
@@ -111,10 +118,13 @@ impl App {
             return;
         }
         self.tb303_editor_serial[synth] += 1;
-        self.tb303_editor[synth] = Some(Tb303PianoRollEditor::new(
-            synth,
-            self.tb303_editor_serial[synth],
-        ));
+        let mut editor = Tb303PianoRollEditor::new(synth, self.tb303_editor_serial[synth]);
+        editor.auto_play = if synth == 0 {
+            self.settings.tb303_auto_play_1
+        } else {
+            self.settings.tb303_auto_play_2
+        };
+        self.tb303_editor[synth] = Some(editor);
     }
 
     /// Renders open TB-303 piano roll editor windows.
@@ -388,6 +398,7 @@ impl App {
         let pattern = self.resolve_editor_pattern(editor) as usize;
 
         // --- Top Bar ---
+        let mut auto_play_changed = false;
         ui.horizontal(|ui| {
             let synth_label = if synth == 0 { "TB-303 I" } else { "TB-303 II" };
             ui.heading(RichText::new(synth_label).color(Color32::from_rgb(0xe0, 0xe5, 0xec)));
@@ -486,7 +497,20 @@ impl App {
             {
                 self.clear_tb303_pattern(synth, pattern);
             }
+
+            ui.separator();
+            auto_play_changed = ui.checkbox(&mut editor.auto_play, "Auto play").changed();
         });
+        if auto_play_changed {
+            if synth == 0 {
+                self.settings.tb303_auto_play_1 = editor.auto_play;
+            } else {
+                self.settings.tb303_auto_play_2 = editor.auto_play;
+            }
+            if let Err(e) = self.settings.save() {
+                self.fail(e);
+            }
+        }
 
         ui.add_space(4.0);
 
@@ -512,6 +536,9 @@ impl App {
         // Read current pattern step data snapshot
         let steps_data: [Step303; 16] = self.panel.synth[synth].patterns[pattern];
         let playing_step = self.panel.playing_step303[synth];
+
+        // Pattern length is configured independently for each TB-303 pattern.
+        let pattern_len = self.panel.rows[synth].len[pattern].clamp(1, 16) as usize;
 
         // We capture any pending step edit commands to apply after drawing
         let mut edit_step_action: Option<(usize, u8, bool, bool, bool)> = None;
@@ -655,6 +682,28 @@ impl App {
                     );
                 }
 
+                // Tint steps outside the configured pattern length to mark the boundary.
+                // Draw over the grid before notes so any stored notes remain visible.
+                if pattern_len < 16 {
+                    let boundary_x = grid_x + pattern_len as f32 * step_w;
+                    let fade_rect = Rect::from_min_size(
+                        Pos2::new(boundary_x, rect.min.y),
+                        Vec2::new(grid_w - pattern_len as f32 * step_w, total_grid_h),
+                    );
+                    painter.rect_filled(
+                        fade_rect,
+                        0.0,
+                        Color32::from_rgba_unmultiplied(64, 104, 156, 58),
+                    );
+                    painter.line_segment(
+                        [
+                            Pos2::new(boundary_x, rect.min.y),
+                            Pos2::new(boundary_x, rect.max.y),
+                        ],
+                        Stroke::new(1.5, Color32::from_rgb(105, 158, 220)),
+                    );
+                }
+
                 // 3. Render Notes for all 16 steps
                 for (s, st) in steps_data.iter().enumerate() {
                     let pitch = step_to_pitch(st);
@@ -768,25 +817,26 @@ impl App {
                                 }
                                 ToolMode::Arrow => {
                                     if response.clicked() {
-                                        if !st.rest {
-                                            // Click moves note to new pitch
+                                        if !st.rest || st.slide {
+                                            // Move active notes and slide rests without changing
+                                            // whether the step is gated on or remains a rest.
                                             edit_step_action = Some((
                                                 hover_step,
                                                 hover_pitch,
                                                 st.slide,
                                                 st.accent,
-                                                false,
+                                                st.rest,
                                             ));
                                         }
                                     } else if response.dragged() {
-                                        // Drag moves active note pitch
-                                        if !st.rest {
+                                        // Drag moves active notes and slide rests.
+                                        if !st.rest || st.slide {
                                             edit_step_action = Some((
                                                 hover_step,
                                                 hover_pitch,
                                                 st.slide,
                                                 st.accent,
-                                                false,
+                                                st.rest,
                                             ));
                                         }
                                     }
@@ -800,6 +850,11 @@ impl App {
         // Apply any pending step edits from user interactions
         if let Some((s, p, sl, ac, r)) = edit_step_action {
             self.set_tb303_step(synth, pattern, s, p, sl, ac, r);
+            if editor.auto_play && !r && editor.last_auto_play != Some((s, p)) {
+                let step = self.panel.synth[synth].patterns[pattern][s];
+                self.preview_tb303_note(synth, step);
+                editor.last_auto_play = Some((s, p));
+            }
         }
         if let Some((s, sl)) = toggle_slide_action {
             self.set_tb303_step_slide(synth, pattern, s, sl);
@@ -809,6 +864,9 @@ impl App {
             if r {
                 self.set_tb303_step_slide(synth, pattern, s, false);
             }
+        }
+        if !ui.input(|i| i.pointer.button_down(PointerButton::Primary)) {
+            editor.last_auto_play = None;
         }
 
         ui.add_space(4.0);
@@ -885,6 +943,31 @@ impl App {
                 ui.add_space(ui.available_width() / (16 - s) as f32 - 20.0);
             }
         });
+    }
+
+    fn preview_tb303_note(&mut self, synth: usize, step: Step303) {
+        let mut params = orb_engine::tb303::DEFAULT_PARAMS;
+        for (offset, name) in [
+            "tune", "cutoff", "reso", "envmod", "decay", "accent", "wave",
+        ]
+        .iter()
+        .enumerate()
+        {
+            if let Some(value) = self.panel.value(&format!("tb303_{}.{}", synth + 1, name)) {
+                params[offset + 2] = value;
+            }
+        }
+        let step_bytes = [
+            step.note,
+            step.slide as u8,
+            step.accent as u8,
+            step.up as u8,
+            step.down as u8,
+            0,
+        ];
+        if let Some(link) = &mut self.link {
+            link.preview_tb303_note(params, step_bytes, self.panel.vintage);
+        }
     }
 }
 

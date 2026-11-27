@@ -960,9 +960,14 @@ impl Panel {
 
     /// The new value a mouse down on a 909 step gives, from the current step and modifiers.
     pub fn step909_new_value(&self, step: usize, m: behavior::Mods) -> u8 {
+        self.step909_new_value_for(self.inst909, step, m)
+    }
+
+    /// The new value of a TR-909 step for an explicit instrument, used by the step editor.
+    pub fn step909_new_value_for(&self, instrument: usize, step: usize, m: behavior::Mods) -> u8 {
         behavior::tr909_step_value(
-            self.steps909[self.inst909][step],
-            self.inst909 == 0,
+            self.steps909[instrument][step],
+            instrument == 0,
             self.flam_button,
             m,
         )

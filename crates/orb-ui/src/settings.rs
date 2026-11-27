@@ -4,7 +4,8 @@
 //! It is a TOML file (task-107) with the keys `songs_dir` and `mods_dir` (paths, absent when
 //! unset), `recent` (an array of paths, newest first), `last_song_dir` and `last_mod_dir`
 //! (paths, absent until a file is chosen: the folder of the last song chosen in Open, Save As
-//! or Export, and of the last mod; task-144), `startup_sound` (a bool) and the table
+//! or Export, and of the last mod; task-144), `startup_sound` (a bool), `drum_auto_play_808`,
+//! `drum_auto_play_909`, `tb303_auto_play_1` and `tb303_auto_play_2` (bools), and the table
 //! `preferred_mods` (an INFO name to the file name preferred among mods that share it,
 //! task-151), the UI variant (`ui_variant`), the classic skin's grainy panel tone
 //! (`grain_color`, with the free hue `grain_hue` in degrees when it is `custom`), the desk's
@@ -127,6 +128,14 @@ pub struct Settings {
     /// constructor `sub_41CAA4` sets it, 0x41CB13): a mod change plays the mod's startup
     /// sound. Stored as the bool `startup_sound`.
     pub startup_sound: bool,
+    /// Whether the TR-808 step editor previews hits while editing.
+    pub drum_auto_play_808: bool,
+    /// Whether the TR-909 step editor previews hits while editing.
+    pub drum_auto_play_909: bool,
+    /// Whether the first TB-303 piano roll previews notes while editing.
+    pub tb303_auto_play_1: bool,
+    /// Whether the second TB-303 piano roll previews notes while editing.
+    pub tb303_auto_play_2: bool,
     /// Where songs are opened from and saved to by default (`None`: the documents folder).
     pub songs_dir: Option<PathBuf>,
     /// Where mods are looked for by default (`None`: the documents folder).
@@ -169,6 +178,10 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             startup_sound: true,
+            drum_auto_play_808: false,
+            drum_auto_play_909: false,
+            tb303_auto_play_1: false,
+            tb303_auto_play_2: false,
             songs_dir: None,
             mods_dir: None,
             recent: Vec::new(),
@@ -237,6 +250,10 @@ struct Stored<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     mods_dir: Option<&'a Path>,
     startup_sound: bool,
+    drum_auto_play_808: bool,
+    drum_auto_play_909: bool,
+    tb303_auto_play_1: bool,
+    tb303_auto_play_2: bool,
     recent: Vec<&'a Path>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_song_dir: Option<&'a Path>,
@@ -296,6 +313,18 @@ impl Settings {
         };
         if let Some(b) = table.get("startup_sound").and_then(|v| v.as_bool()) {
             s.startup_sound = b;
+        }
+        if let Some(b) = table.get("drum_auto_play_808").and_then(|v| v.as_bool()) {
+            s.drum_auto_play_808 = b;
+        }
+        if let Some(b) = table.get("drum_auto_play_909").and_then(|v| v.as_bool()) {
+            s.drum_auto_play_909 = b;
+        }
+        if let Some(b) = table.get("tb303_auto_play_1").and_then(|v| v.as_bool()) {
+            s.tb303_auto_play_1 = b;
+        }
+        if let Some(b) = table.get("tb303_auto_play_2").and_then(|v| v.as_bool()) {
+            s.tb303_auto_play_2 = b;
         }
         s.songs_dir = table.get("songs_dir").and_then(path_of);
         s.mods_dir = table.get("mods_dir").and_then(path_of);
@@ -420,6 +449,10 @@ impl Settings {
             songs_dir: self.songs_dir.as_deref().and_then(storable),
             mods_dir: self.mods_dir.as_deref().and_then(storable),
             startup_sound: self.startup_sound,
+            drum_auto_play_808: self.drum_auto_play_808,
+            drum_auto_play_909: self.drum_auto_play_909,
+            tb303_auto_play_1: self.tb303_auto_play_1,
+            tb303_auto_play_2: self.tb303_auto_play_2,
             recent: self.recent.iter().filter_map(|p| storable(p)).collect(),
             last_song_dir: self.last_song_dir.as_deref().and_then(storable),
             last_mod_dir: self.last_mod_dir.as_deref().and_then(storable),

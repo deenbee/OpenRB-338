@@ -536,6 +536,49 @@ impl Player {
         ))))
     }
 
+    /// Renders a short TB-303 note with the song's parameters and sends it to the preview mixer.
+    /// This runs on the UI side and leaves the playing engine and song state untouched.
+    pub fn preview_tb303_note(
+        &mut self,
+        params: [u8; 12],
+        step: [u8; 6],
+        vintage: bool,
+    ) -> Result<(), Command> {
+        use orb_engine::frame::{BLOCK, BlockContext, ChannelDevice};
+        use orb_engine::tb303::Tb303;
+
+        let mut synth = Tb303::new();
+        synth.params = params;
+        synth.live = params;
+        synth.vintage = vintage;
+        synth.note_on(step);
+
+        let gate_blocks = (RATE as usize * 120 / 1000).div_ceil(BLOCK);
+        let total_blocks = (RATE as usize * 450 / 1000).div_ceil(BLOCK);
+        let context = BlockContext {
+            tables: &self.tables,
+            meter_index: 0,
+            tempo: 120_000,
+            tick: 0,
+            stack_word: None,
+        };
+        let mut audio = Vec::with_capacity(total_blocks * BLOCK);
+        for block in 0..total_blocks {
+            if block == gate_blocks {
+                synth.note_off();
+            }
+            let mut bus = [0.0; BLOCK];
+            synth.process(&mut bus, &context);
+            audio.extend(bus.map(|sample| {
+                (sample as f64 * 32768.0)
+                    .round()
+                    .clamp(i16::MIN as f64, i16::MAX as f64) as i16
+            }));
+        }
+        let sample = Arc::new(Sample::from_audio(&audio));
+        self.send(Command::Preview(Box::new(Preview::new(sample))))
+    }
+
     /// Queues a command (after dropping what the callback handed back). A full queue returns
     /// the command. A data block of the wrong length is refused here (the device would read
     /// past it).

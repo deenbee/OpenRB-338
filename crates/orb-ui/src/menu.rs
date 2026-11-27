@@ -83,6 +83,8 @@ pub enum Cmd {
     AllPatterns,
     /// Edit > Edit Notes (TB-303): opens the piano roll editor for TB-303 (0 or 1).
     Tb303PianoRoll(usize),
+    /// Edit > Edit Steps: opens the step-grid editor for TR-808 (2) or TR-909 (3).
+    DrumStepEditor(usize),
     /// Help > About.
     About,
     /// "Choose file..." of the Mods menu: the browser for a mod.
@@ -933,6 +935,7 @@ impl App {
             Cmd::AllAutomation => self.open_all_automation(),
             Cmd::AllPatterns => self.open_patterns_overview(),
             Cmd::Tb303PianoRoll(synth) => self.open_tb303_editor(synth),
+            Cmd::DrumStepEditor(row) => self.open_drum_editor(row),
             Cmd::About => self.show_about(),
             Cmd::ChooseModFile => self.open_browser(Mode::ChooseMod),
             Cmd::UseKit(kit) => self.use_kit(kit),
@@ -1368,19 +1371,17 @@ impl App {
                             }
                             ui.separator();
                             let is_303 = focus < 2;
-                            let note_label = if is_303 {
+                            let editor_label = if is_303 {
                                 format!("Edit Notes ({machine_name})...")
                             } else {
-                                "Edit Notes (TB-303)...".to_string()
+                                format!("Edit Steps ({machine_name})...")
                             };
-                            let r = ui.add_enabled(is_303, egui::Button::new(note_label));
-                            let r = if is_303 {
-                                r
-                            } else {
-                                r.on_disabled_hover_text("Select a TB-303 to edit notes.")
-                            };
-                            if r.clicked() {
-                                cmd = Some(Cmd::Tb303PianoRoll(focus));
+                            if ui.button(editor_label).clicked() {
+                                cmd = Some(if is_303 {
+                                    Cmd::Tb303PianoRoll(focus)
+                                } else {
+                                    Cmd::DrumStepEditor(focus)
+                                });
                                 ui.close();
                             }
                         });
