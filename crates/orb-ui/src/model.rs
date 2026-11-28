@@ -43,6 +43,10 @@ pub enum Event {
     },
     /// The Clear button emptied a 303 pattern (sent whole, msg 41 sub 44).
     Clear303 { synth: usize, pattern: u8 },
+    /// A pattern's step length changed (header field 1, 1..=16).
+    PatternSteps { row: usize, pattern: u8, steps: u8 },
+    /// A pattern's shuffle flag changed (header field 0).
+    PatternShuffle { row: usize, pattern: u8, enabled: bool },
 }
 
 /// The transport (ticks, 768 per bar).
@@ -910,6 +914,44 @@ impl Panel {
             _ => return,
         };
         self.set_event(&disp, value);
+    }
+
+    /// Steps the length (1..=16) of `pattern` (0..=31) in `row` (0..=3) by `d`.
+    pub fn step_pattern_len(&mut self, row: usize, pattern: u8, d: i32) {
+        if row >= 4 || pattern >= 32 {
+            return;
+        }
+        let r = &mut self.rows[row];
+        let p = pattern as usize;
+        let next = (r.len[p] as i32 + d).clamp(1, 16) as u8;
+        if r.len[p] != next {
+            r.len[p] = next;
+            if r.pattern == pattern {
+                self.set_event(&format!("pattern{}.steps", row + 1), next as i32);
+            } else {
+                self.emit(Event::PatternSteps {
+                    row,
+                    pattern,
+                    steps: next,
+                });
+            }
+        }
+    }
+
+    /// Sets the shuffle flag (0 or 1) of a specific pattern in a row.
+    pub fn set_pattern_shuffle(&mut self, row: usize, pattern: u8, enabled: bool) {
+        if row >= 4 || pattern >= 32 {
+            return;
+        }
+        let shuffle = &mut self.rows[row].shuffle[pattern as usize];
+        if *shuffle != enabled {
+            *shuffle = enabled;
+            self.emit(Event::PatternShuffle {
+                row,
+                pattern,
+                enabled,
+            });
+        }
     }
 
     // ---- the drum machines --------------------------------------------------------------

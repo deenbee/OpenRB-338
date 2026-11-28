@@ -5,6 +5,7 @@
 //! Active notes are Reason-style red (short or extended long slide notes), and slide-only rest
 //! steps are shown in gray.
 
+use arboard::Clipboard;
 use eframe::egui::{
     self, Color32, Context, Id, PointerButton, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
     Vec2, Window,
@@ -46,6 +47,8 @@ pub struct Tb303PianoRollEditor {
     pub auto_play: bool,
     /// The last step and pitch auditioned during a drag.
     pub last_auto_play: Option<(usize, u8)>,
+    /// Whether this editor has copied a compatible piano roll pattern.
+    pub clipboard_has: bool,
 }
 
 impl Tb303PianoRollEditor {
@@ -59,6 +62,7 @@ impl Tb303PianoRollEditor {
             drag_start: None,
             auto_play: false,
             last_auto_play: None,
+            clipboard_has: false,
         }
     }
 }
@@ -432,12 +436,36 @@ impl App {
                 editor.pattern_override = None;
             }
 
+            ui.separator();
+            ui.label(RichText::new("Steps:").color(INK_DIM));
+            self.pattern_steps_control(
+                ui,
+                ("tb303_editor", synth, editor.serial),
+                synth,
+                pattern as u8,
+            );
+            let mut shuffle = self.panel.rows[synth].shuffle[pattern];
+            if ui.checkbox(&mut shuffle, "Shuffle").changed() {
+                self.panel
+                    .set_pattern_shuffle(synth, pattern as u8, shuffle);
+            }
+
             // Song position display and arrows (only in Song mode)
             if song_mode {
                 ui.separator();
                 ui.label(RichText::new("Song position:").color(INK_DIM));
                 self.transport_bar_control(ui, ("tb303_editor", synth, editor.serial));
                 ui.label(format!("(Bar {current_bar})"));
+            }
+
+            ui.separator();
+
+            if ui.button("Copy").clicked() {
+                self.tb303_copy(synth, pattern as u8, editor);
+            }
+            let paste = ui.add_enabled(editor.clipboard_has, egui::Button::new("Paste"));
+            if paste.clicked() {
+                self.tb303_paste(synth, pattern as u8);
             }
 
             ui.separator();
@@ -536,6 +564,7 @@ impl App {
         // Read current pattern step data snapshot
         let steps_data: [Step303; 16] = self.panel.synth[synth].patterns[pattern];
         let playing_step = self.panel.playing_step303[synth];
+        let pat_len = self.panel.rows[synth].len[pattern].clamp(1, 16) as usize;
 
         // Pattern length is configured independently for each TB-303 pattern.
         let pattern_len = self.panel.rows[synth].len[pattern].clamp(1, 16) as usize;
@@ -670,15 +699,31 @@ impl App {
                         );
                     }
 
+                    // Dim steps beyond the pattern's step length
+                    if s >= pat_len {
+                        let dim_rect = Rect::from_min_size(
+                            Pos2::new(col_x, rect.min.y),
+                            Vec2::new(step_w, total_grid_h),
+                        );
+                        painter.rect_filled(
+                            dim_rect,
+                            0.0,
+                            Color32::from_rgba_unmultiplied(0, 0, 0, 80),
+                        );
+                    }
+
                     // Vertical grid line
-                    let v_color = if is_beat {
+                    let is_end = pat_len < 16 && s == pat_len;
+                    let v_color = if is_end {
+                        Color32::from_rgb(0xe8, 0x90, 0x35)
+                    } else if is_beat {
                         Color32::from_rgb(0x4a, 0x54, 0x64)
                     } else {
                         Color32::from_rgb(0x2a, 0x30, 0x3a)
                     };
                     painter.line_segment(
                         [Pos2::new(col_x, rect.min.y), Pos2::new(col_x, rect.max.y)],
-                        Stroke::new(if is_beat { 1.0 } else { 0.5 }, v_color),
+                        Stroke::new(if is_end || is_beat { 1.0 } else { 0.5 }, v_color),
                     );
                 }
 
@@ -945,6 +990,99 @@ impl App {
         });
     }
 
+    fn tb303_copy(&mut self, synth: usize, pattern: u8, editor: &mut Tb303PianoRollEditor) {
+        let mut text = String::from("F38-TB303-COPY v2\n");
+        let len = self.panel.rows[synth].len[pattern as usize].clamp(1, 16);
+        let shuffle = self.panel.rows[synth].shuffle[pattern as usize];
+        text.push_str(&format!(
+            "synth:{} pattern:{} len:{} shuffle:{}\n",
+            synth + 1,
+            pattern,
+            len,
+            u8::from(shuffle)
+        ));
+        for note in &self.panel.synth[synth].patterns[pattern as usize] {
+            text.push_str(&format!(
+                "{},{},{},{},{},{}\n",
+                note.note,
+                note.slide as u8,
+                note.accent as u8,
+                note.up as u8,
+                note.down as u8,
+                note.rest as u8
+            ));
+        }
+        if let Ok(mut clipboard) = Clipboard::new() {
+            if clipboard.set_text(text).is_ok() {
+                editor.clipboard_has = true;
+            }
+        }
+    }
+
+    fn tb303_paste(&mut self, synth: usize, pattern: u8) {
+        let Ok(mut clipboard) = Clipboard::new() else {
+            return;
+        };
+        let Ok(text) = clipboard.get_text() else {
+            return;
+        };
+        let mut lines = text.lines();
+        if lines.next() != Some("F38-TB303-COPY v2") {
+            return;
+        }
+        let Some(meta) = lines.next() else { return };
+        if !meta.split_whitespace().any(|field| {
+            field
+                .strip_prefix("synth:")
+                .and_then(|value| value.parse::<usize>().ok())
+                == Some(synth + 1)
+        }) {
+            return;
+        }
+        let Some(len) = meta
+            .split_whitespace()
+            .find_map(|field| field.strip_prefix("len:")?.parse::<u8>().ok())
+        else {
+            return;
+        };
+        let Some(shuffle) = meta
+            .split_whitespace()
+            .find_map(|field| field.strip_prefix("shuffle:")?.parse::<u8>().ok())
+        else {
+            return;
+        };
+        self.panel
+            .set_pattern_shuffle(synth, pattern, shuffle != 0);
+        let current_len = self.panel.rows[synth].len[pattern as usize];
+        for _ in 0..current_len.abs_diff(len.clamp(1, 16)) {
+            let delta = if len > current_len { 1 } else { -1 };
+            self.panel.step_pattern_len(synth, pattern, delta);
+        }
+        for (step, line) in lines.take(16).enumerate() {
+            let values: Vec<u8> = line.split(',').filter_map(|v| v.parse().ok()).collect();
+            if values.len() != 6 {
+                continue;
+            }
+            let pitch = step_to_pitch(&Step303 {
+                note: values[0],
+                slide: values[1] != 0,
+                accent: values[2] != 0,
+                up: values[3] != 0,
+                down: values[4] != 0,
+                rest: values[5] != 0,
+            });
+            self.set_tb303_step(
+                synth,
+                pattern as usize,
+                step,
+                pitch,
+                values[1] != 0,
+                values[2] != 0,
+                values[5] != 0,
+            );
+        }
+    }
+
     fn preview_tb303_note(&mut self, synth: usize, step: Step303) {
         let mut params = orb_engine::tb303::DEFAULT_PARAMS;
         for (offset, name) in [
@@ -1068,5 +1206,30 @@ mod tests {
         for s in 0..16 {
             assert!(app.panel.synth[0].patterns[0][s].rest);
         }
+    }
+
+    #[test]
+    fn test_step_pattern_len_updates_active_and_other_patterns() {
+        let mut p = Panel::new();
+        p.step_pattern_len(0, 0, -1);
+        assert_eq!(p.rows[0].len[0], 15);
+        assert_eq!(
+            p.events.last(),
+            Some(&Event::Set {
+                id: "pattern1.steps".into(),
+                value: 15,
+            })
+        );
+
+        p.step_pattern_len(2, 5, -4);
+        assert_eq!(p.rows[2].len[5], 12);
+        assert_eq!(
+            p.events.last(),
+            Some(&Event::PatternSteps {
+                row: 2,
+                pattern: 5,
+                steps: 12,
+            })
+        );
     }
 }

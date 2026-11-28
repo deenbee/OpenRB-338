@@ -937,6 +937,34 @@ impl Link {
                     &data,
                 )]
             }
+            Event::PatternSteps {
+                row,
+                pattern,
+                steps,
+            } => {
+                let (_, plen, _) = layout(*row);
+                self.patterns[*row][plen * *pattern as usize + 1] = *steps;
+                let d = ROW_DEVICES[*row];
+                vec![Msg::Device {
+                    dev: d.id(),
+                    sub: header_sub(d),
+                    data: vec![*pattern, 1, *steps],
+                }]
+            }
+            Event::PatternShuffle {
+                row,
+                pattern,
+                enabled,
+            } => {
+                let (_, plen, _) = layout(*row);
+                self.patterns[*row][plen * *pattern as usize] = *enabled as u8;
+                let d = ROW_DEVICES[*row];
+                vec![Msg::Device {
+                    dev: d.id(),
+                    sub: header_sub(d),
+                    data: vec![*pattern, 0, *enabled as u8],
+                }]
+            }
         }
     }
 

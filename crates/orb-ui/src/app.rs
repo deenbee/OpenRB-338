@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::Duration;
 
 use orb_engine::samples::SampleSet;
@@ -101,6 +102,25 @@ pub struct Shot {
     requested: bool,
 }
 
+/// The work completed by the startup worker before the panel becomes interactive.
+pub struct Startup {
+    pub link: Link,
+    pub samples: Arc<SampleSet>,
+    pub audio_health: Option<orb_player::output::Health>,
+    pub startup_song: Option<(PathBuf, crate::session::Opened)>,
+    pub start_errors: Vec<String>,
+    pub audio_start_errors: Vec<String>,
+}
+
+/// UI actions requested on the command line, applied after startup finishes.
+#[derive(Clone, Copy)]
+pub struct StartupUi {
+    pub browse: Option<Mode>,
+    pub about: bool,
+    pub info: bool,
+    pub play: bool,
+}
+
 impl Shot {
     pub fn new(path: PathBuf) -> Self {
         Self {
@@ -137,6 +157,10 @@ pub struct App {
     /// The audio stream's health (None: no stream), checked every frame: a lost device or a
     /// stall is reported once (`App::check_audio`), as in `orb play` (task-139).
     pub audio_health: Option<orb_player::output::Health>,
+    startup_receiver: Option<Receiver<Startup>>,
+    _startup_stop: Option<Sender<()>>,
+    startup_ui: Option<StartupUi>,
+    startup_logo_start: Option<f64>,
     audio_reported: bool,
     /// Where the box's OK button was drawn last (`App::error_ok_rect`).
     pub(crate) error_ok: Option<Rect>,
@@ -247,6 +271,10 @@ impl App {
             errors: Default::default(),
             notified: Default::default(),
             audio_health: None,
+            startup_receiver: None,
+            _startup_stop: None,
+            startup_ui: None,
+            startup_logo_start: None,
             audio_reported: false,
             error_ok: None,
             batch: None,
@@ -382,6 +410,91 @@ impl App {
         self.logo_anim = self.shot.is_none();
     }
 
+    /// Shows the animated startup screen until the worker has loaded the player and song.
+    pub fn wait_for_startup(
+        &mut self,
+        receiver: Receiver<Startup>,
+        stop: Sender<()>,
+        ui: StartupUi,
+    ) {
+        self.startup_receiver = Some(receiver);
+        self._startup_stop = Some(stop);
+        self.startup_ui = Some(ui);
+    }
+
+    fn poll_startup(&mut self, ui: &mut Ui) {
+        let result = self.startup_receiver.as_ref().map(Receiver::try_recv);
+        match result {
+            Some(Ok(startup)) => {
+                self.startup_receiver = None;
+                self.samples = Some(startup.samples);
+                self.link = Some(startup.link);
+                self.audio_health = startup.audio_health;
+                self.logo_start = None;
+                self.action(|app| {
+                    app.start(startup.startup_song);
+                    for error in startup.start_errors {
+                        app.fail(error);
+                    }
+                    for error in startup.audio_start_errors {
+                        app.notify("audio", error);
+                    }
+                });
+                if let Some(ui) = self.startup_ui.take() {
+                    self.apply_startup_ui(ui);
+                }
+            }
+            Some(Err(TryRecvError::Empty)) => {}
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.startup_receiver = None;
+                self.fail("Startup worker stopped before the panel was ready");
+            }
+            None => return,
+        }
+        if self.startup_receiver.is_some() {
+            self.startup_screen(ui);
+        }
+    }
+
+    pub fn apply_startup_ui(&mut self, ui: StartupUi) {
+        if let Some(mode) = ui.browse {
+            self.open_browser(mode);
+        }
+        if ui.about {
+            self.show_about();
+        }
+        if ui.info {
+            self.show_info();
+        }
+        if ui.play {
+            self.panel.press("transport.play", 0.0);
+        }
+    }
+
+    fn startup_screen(&mut self, ui: &mut Ui) {
+        let now = ui.input(|input| input.time);
+        let start = *self.startup_logo_start.get_or_insert(now);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(Color32::from_rgb(14, 17, 22)))
+            .show(ui, |ui| {
+                let area = ui.max_rect();
+                let scale = (area.width() * 0.62 / logo_anim::LOGO_W)
+                    .min(area.height() * 0.30 / logo_anim::LOGO_H)
+                    .min(4.0);
+                let size = Vec2::new(logo_anim::LOGO_W, logo_anim::LOGO_H) * scale;
+                let logo = Rect::from_center_size(area.center() - Vec2::new(0.0, 24.0), size);
+                logo_anim::paint_logo(ui, logo, logo_anim::time_now(now, Some(start)));
+                ui.painter().text(
+                    egui::pos2(area.center().x, logo.max.y + 22.0),
+                    egui::Align2::CENTER_TOP,
+                    "Cargando OpenRB-338...",
+                    egui::FontId::proportional(14.0),
+                    Color32::from_rgb(0x9a, 0xa2, 0xb0),
+                );
+            });
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+
     /// An app whose panel drives `link`.
     pub fn with_link(panel: Panel, link: Link, shot: Option<Shot>) -> Self {
         let mut app = Self::new(panel, shot);
@@ -394,6 +507,12 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         egui_extras::install_image_loaders(ui.ctx());
         self.close_check(&ui.ctx().clone());
+        if self.startup_receiver.is_some() {
+            self.poll_startup(ui);
+            if self.startup_receiver.is_some() {
+                return;
+            }
+        }
         self.show(ui);
         self.screenshot(ui.ctx());
         if let Some(s) = &mut self.frame_stats
@@ -1533,6 +1652,69 @@ impl App {
             } else {
                 rest
             };
+            paint_part(ui, name, arrow_rect);
+        }
+    }
+
+    /// A pattern's two-digit step-length display (1..=16) and its original skin arrows.
+    pub(crate) fn pattern_steps_control(
+        &mut self,
+        ui: &mut Ui,
+        window: impl std::hash::Hash + std::fmt::Debug,
+        row: usize,
+        pattern: u8,
+    ) {
+        if row >= 4 || pattern >= 32 {
+            return;
+        }
+        let size = Vec2::new(31.0, 19.0);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let value = self.panel.rows[row].len[pattern as usize].clamp(1, 16) as i32;
+        for (i, frame) in behavior::digit_frames(Some(value), 2)
+            .into_iter()
+            .enumerate()
+        {
+            let digit_rect = Rect::from_min_size(
+                rect.min + Vec2::new(i as f32 * 9.0, 1.5),
+                Vec2::new(9.0, 16.0),
+            );
+            paint_part(ui, frame, digit_rect);
+        }
+
+        for (delta, rest, pressed, y) in [
+            (1, "arrow_inc_rest", "arrow_inc_pressed", 0.0),
+            (-1, "arrow_dec_rest", "arrow_dec_pressed", 9.0),
+        ] {
+            let part = art::part(rest).expect("the steps arrow SVG is embedded");
+            let arrow_rect =
+                Rect::from_min_size(rect.min + Vec2::new(20.0, y), Vec2::new(part.w, part.h));
+            let response = ui.interact(
+                arrow_rect,
+                egui::Id::unique(("window_pattern_steps", &window, delta)),
+                Sense::click_and_drag(),
+            );
+            let gesture_id = egui::Id::unique(("window_pattern_steps_repeat", &window, delta));
+            let mut g = ui
+                .data(|d| d.get_temp::<Gesture>(gesture_id))
+                .unwrap_or_default();
+            let down = Self::primary_pointer_down(ui, &response);
+            let time = ui.input(|i| i.time);
+            if down && !g.down {
+                g.t0 = time;
+                g.taken = 0;
+            }
+            g.down = down;
+            if down {
+                let t = ((time - g.t0) * 1000.0) as u32;
+                let total = 1 + behavior::repeat_extra_steps(t);
+                while g.taken < total {
+                    self.panel.step_pattern_len(row, pattern, delta);
+                    g.taken += 1;
+                }
+                ui.ctx().request_repaint_after(Duration::from_millis(16));
+            }
+            ui.data_mut(|d| d.insert_temp(gesture_id, g));
+            let name = if down { pressed } else { rest };
             paint_part(ui, name, arrow_rect);
         }
     }

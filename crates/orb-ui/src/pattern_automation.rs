@@ -373,22 +373,18 @@ impl App {
         let loop_start = self.panel.transport.loop_start;
         let loop_end = self.panel.transport.loop_end;
 
-        // Determine the full bar range: loop range when looping, otherwise 1..=999.
-        let (full_start, full_end) = if looping && loop_end > loop_start {
-            let start = (loop_start / BAR + 1).max(1);
-            let end = (loop_end / BAR).min(999);
-            (start, end.max(start))
-        } else {
-            (1, 999)
-        };
+        // The loop controls playback. Keep the arrangement timeline navigable across the song;
+        // limiting it to the loop's playback bars can collapse a 16-bar view to one bar.
+        let (full_start, full_end) = (1, 999);
 
         editor.zoom_bars = editor.zoom_bars.clamp(MIN_ZOOM_BARS, MAX_ZOOM_BARS);
         ui.horizontal(|ui| {
-            ui.label(format!("Bars {}..{}", full_start, full_end));
             if looping {
-                ui.label("(loop range)");
+                let loop_first = (loop_start / BAR + 1).max(1);
+                let loop_last = (loop_end / BAR).clamp(loop_first, 999);
+                ui.label(format!("Loop bars {loop_first}..{loop_last}"));
             } else {
-                ui.label("(all bars)");
+                ui.label("All song bars");
             }
             ui.separator();
             ui.label("Song position:");
@@ -447,11 +443,22 @@ impl App {
                         }
                     }
                 });
+            ui.separator();
+            ui.label("Steps:");
+            self.pattern_steps_control(
+                ui,
+                ("pattern_automation", editor.row, editor.serial),
+                editor.row,
+                editor.active_pattern - 1,
+            );
         });
+        // Keep the selected zoom width visible, including near the song's end.
         let mut max_start = (full_end - editor.zoom_bars + 1).max(full_start);
         editor.view_start = editor.view_start.clamp(full_start as f32, max_start as f32);
         let playhead = (playhead_tick.max(0) as f32 / BAR as f32) + 1.0;
-        if is_playing {
+        if transport_bar != editor.last_song_bar {
+            editor.view_start = playhead.floor().clamp(full_start as f32, max_start as f32);
+        } else if is_playing {
             editor.view_start = follow_view_start(
                 editor.view_start,
                 editor.zoom_bars,
@@ -459,8 +466,6 @@ impl App {
                 full_start,
                 max_start,
             );
-        } else if transport_bar != editor.last_song_bar {
-            editor.view_start = playhead.floor().clamp(full_start as f32, max_start as f32);
         }
         editor.last_song_bar = transport_bar;
         ui.label(if editor.resize_mode {
@@ -495,6 +500,7 @@ impl App {
             }
         }
         let view_end = (editor.view_start.ceil() as i32 + editor.zoom_bars - 1).min(full_end);
+        let visible_bars = (view_end - editor.view_start.floor() as i32 + 1).max(1);
         let view_start = editor.view_start;
         let mut values = self.panel.pattern_automation[row].clone();
         values.entry(1).or_insert(1);
@@ -506,7 +512,7 @@ impl App {
                 .hover_pos()
                 .filter(|p| block_plot(rect).contains(*p))
             {
-                let bar = block_bar_at(pos, rect, view_start, editor.zoom_bars);
+                let bar = block_bar_at(pos, rect, view_start, visible_bars);
                 if runs
                     .iter()
                     .any(|(start, end, _)| *start <= bar && bar <= *end && *end < 999)
@@ -518,7 +524,7 @@ impl App {
                 && let Some(pos) = response.interact_pointer_pos()
                 && block_plot(rect).contains(pos)
             {
-                let bar = block_bar_at(pos, rect, view_start, editor.zoom_bars);
+                let bar = block_bar_at(pos, rect, view_start, visible_bars);
                 if let Some((start_bar, end_bar, _)) = runs
                     .iter()
                     .copied()
@@ -534,7 +540,7 @@ impl App {
             if let (Some(drag), Some(pos)) = (editor.resize_drag, response.interact_pointer_pos())
                 && response.dragged()
             {
-                let slot = block_plot(rect).width() / editor.zoom_bars as f32;
+                let slot = block_plot(rect).width() / visible_bars as f32;
                 let delta = ((pos.x - drag.anchor_x) / slot).round() as i32;
                 let target_end = (drag.initial_end_bar + delta).clamp(drag.start_bar, 998);
                 let default_pat = self.panel.pattern_automation[row]
@@ -562,7 +568,7 @@ impl App {
             rect,
             &values,
             view_start,
-            editor.zoom_bars,
+            visible_bars,
             editor.selected_bar,
             is_playing.then_some(playhead),
             true,
@@ -592,16 +598,16 @@ impl App {
                 .filter(|pos| block_plot(rect).contains(*pos))
         {
             if response.secondary_clicked() {
-                let bar = block_bar_at(pos, rect, view_start, editor.zoom_bars);
+                let bar = block_bar_at(pos, rect, view_start, visible_bars);
                 self.set_pattern_automation_bar(row, bar, None);
                 editor.selected_bar = Some(bar);
             } else if response.clicked() && !editor.pencil {
-                let bar = block_bar_at(pos, rect, view_start, editor.zoom_bars);
+                let bar = block_bar_at(pos, rect, view_start, visible_bars);
                 let default_pattern = values.get(&1).copied().unwrap_or(1);
                 editor.active_pattern = pattern_at_bar(&values, default_pattern, bar);
                 editor.selected_bar = Some(bar);
             } else if editor.pencil && (response.dragged() || response.clicked()) {
-                let bar = block_bar_at(pos, rect, view_start, editor.zoom_bars);
+                let bar = block_bar_at(pos, rect, view_start, visible_bars);
                 self.set_pattern_automation_bar(row, bar, Some(editor.active_pattern));
                 editor.selected_bar = Some(bar);
             }
@@ -627,7 +633,7 @@ impl App {
                 editor.last_song_bar = bar - 1;
                 editor.selected_bar = Some(bar);
             }
-            let view_end = (editor.view_start.ceil() as i32 + editor.zoom_bars - 1).min(full_end);
+            let view_end = (editor.view_start.ceil() as i32 + visible_bars - 1).min(full_end);
             ui.label(format!("{:.1}–{}", editor.view_start, view_end));
         });
 

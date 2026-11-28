@@ -1,12 +1,13 @@
 //! Step-grid editors for the TR-808 and TR-909 pattern rows.
 
+use arboard::Clipboard;
 use eframe::egui::{
     self, Color32, Context, Id, PointerButton, RichText, Sense, Stroke, Vec2, Window,
 };
 
 use crate::app::App;
 use crate::behavior::{self, Mods};
-use crate::model::{Event, Panel};
+use crate::model::{BAR, Event, Panel};
 
 const NAMES_808: [&str; 12] = [
     "AC", "BD", "SD", "LT/LC", "MT/MC", "HT/HC", "RS/CL", "CP/MA", "CB", "CY", "OH", "CH",
@@ -20,6 +21,12 @@ pub struct DrumStepEditor {
     pub row: usize,
     pub serial: u32,
     pub auto_play: bool,
+    /// Override of the pattern being edited when in pattern mode (None = follow the song's
+    /// pattern automation for this row). Used to show a visual hint that Paste is available.
+    pub pattern_override: Option<u8>,
+    /// What is currently on the system clipboard for this editor: (machine, row).
+    /// Used to show a visual hint that Paste is available.
+    pub clipboard_has: Option<(String, usize)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -45,6 +52,8 @@ impl App {
             } else {
                 self.settings.drum_auto_play_909
             },
+            pattern_override: None,
+            clipboard_has: None,
         });
     }
 
@@ -79,7 +88,16 @@ impl App {
         let row = editor.row;
         let is808 = row == 2;
         let names = if is808 { &NAMES_808 } else { &NAMES_909 };
-        let pat = self.panel.rows[row].pattern as usize;
+        let song_mode = self.panel.transport.song_mode;
+        // In pattern mode the user can pick any pattern to edit; in song mode we follow the
+        // song's pattern automation for this row.
+        let pat = if song_mode {
+            self.panel.rows[row].pattern as usize
+        } else {
+            editor
+                .pattern_override
+                .unwrap_or(self.panel.rows[row].pattern) as usize
+        };
         let len = self.panel.rows[row].len[pat].clamp(1, 16) as usize;
         let current = if is808 {
             self.panel.playing_step808
@@ -91,11 +109,53 @@ impl App {
         ui.horizontal(|ui| {
             ui.heading(if is808 { "TR-808" } else { "TR-909" });
             ui.separator();
-            ui.label(format!("Pattern: {}", behavior::pattern_label(pat as u8)));
+            if !song_mode {
+                ui.label(RichText::new("Pattern:").color(Color32::from_rgb(0x90, 0x9a, 0xa8)));
+                egui::ComboBox::from_id_salt(("drum_editor_pat_combo", row, editor.serial))
+                    .selected_text(RichText::new(behavior::pattern_label(pat as u8)).strong())
+                    .show_ui(ui, |ui| {
+                        for p in 0..32u8 {
+                            let label = behavior::pattern_label(p);
+                            let is_sel = pat == p as usize;
+                            if ui.selectable_label(is_sel, label).clicked() {
+                                editor.pattern_override = Some(p);
+                                self.panel.rows[row].pattern = p;
+                                self.panel.emit(Event::Pattern { row, pattern: p });
+                            }
+                        }
+                    });
+                ui.separator();
+            } else {
+                ui.label(format!("Pattern: {}", behavior::pattern_label(pat as u8)));
+                ui.separator();
+            }
+            ui.label("Steps:");
+            self.pattern_steps_control(ui, ("drum_editor", row, editor.serial), row, pat as u8);
             ui.separator();
-            ui.label(format!("Length: {len} steps"));
+            let mut shuffle = self.panel.rows[row].shuffle[pat];
+            if ui.checkbox(&mut shuffle, "Shuffle").changed() {
+                self.panel.set_pattern_shuffle(row, pat as u8, shuffle);
+            }
             ui.separator();
             auto_play_changed = ui.checkbox(&mut editor.auto_play, "Auto play").changed();
+            ui.separator();
+            if ui.button("Copy").clicked() {
+                self.drum_copy(row, editor);
+            }
+            let want_machine = if is808 { "808" } else { "909" };
+            let paste_enabled = editor
+                .clipboard_has
+                .as_ref()
+                .map_or(false, |(m, r)| m == want_machine && *r == row);
+            let paste_btn = ui.add_enabled(paste_enabled, egui::Button::new("Paste"));
+            if paste_btn.clicked() {
+                self.drum_paste(ui, row);
+            }
+            if paste_enabled {
+                paste_btn.on_hover_text("Paste drum pattern from clipboard");
+            } else {
+                paste_btn.on_hover_text("No compatible drum pattern on clipboard");
+            }
         });
         if auto_play_changed {
             if is808 {
@@ -117,6 +177,20 @@ impl App {
             .color(Color32::from_rgb(0x90, 0x9a, 0xa8)),
         );
         ui.separator();
+
+        // Song position display and arrows (only in Song mode), same as the TB-303 piano roll.
+        let song_mode = self.panel.transport.song_mode;
+        if song_mode {
+            let current_bar = self.panel.transport.position / BAR + 1;
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Song position:").color(Color32::from_rgb(0x90, 0x9a, 0xa8)),
+                );
+                self.transport_bar_control(ui, ("drum_editor", row, editor.serial));
+                ui.label(format!("(Bar {current_bar})"));
+            });
+        }
 
         let cell_w = ((ui.available_width() - 78.0) / 16.0).clamp(22.0, 48.0);
         let cell_h = 25.0;
@@ -294,6 +368,157 @@ impl App {
         if let Some(link) = &mut self.link {
             link.preview_drum(&self.panel, row, instrument);
         }
+    }
+
+    /// Serializes the current drum pattern (machine, row, pattern, length, and all
+    /// 12x16 step values) into a text for the system clipboard.
+    fn drum_serialize(&self, row: usize) -> String {
+        let is808 = row == 2;
+        let pat = self.panel.rows[row].pattern as usize;
+        let len = self.panel.rows[row].len[pat].clamp(1, 16);
+        let mut out = String::new();
+        out.push_str("F38-DRUM-COPY v2\n");
+        let shuffle = self.panel.rows[row].shuffle[pat as usize];
+        out.push_str(&format!(
+            "machine:{} row:{} pattern:{} len:{} shuffle:{}\n",
+            if is808 { "808" } else { "909" },
+            row,
+            pat,
+            len,
+            u8::from(shuffle)
+        ));
+        for instrument in 0..12usize {
+            out.push_str(&format!("{}:", instrument));
+            for step in 0..16usize {
+                let v = if is808 {
+                    u8::from(self.panel.steps808[instrument][step])
+                } else {
+                    self.panel.steps909[instrument][step]
+                };
+                if step > 0 {
+                    out.push(',');
+                }
+                out.push_str(&v.to_string());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Pastes a previously copied drum pattern from `text` into the current pattern,
+    /// including its length. Only applies when the machine and row match.
+    fn drum_deserialize(&mut self, row: usize, text: &str) {
+        let is808 = row == 2;
+        let mut lines = text.lines();
+        let Some(header) = lines.next() else {
+            return;
+        };
+        if header != "F38-DRUM-COPY v2" {
+            return;
+        }
+        let Some(meta) = lines.next() else {
+            return;
+        };
+        // Parse: machine:808 row:2 pattern:3 len:8
+        let mut machine = None;
+        let mut clip_row: Option<usize> = None;
+        let mut clip_len: Option<u8> = None;
+        let mut clip_shuffle: Option<bool> = None;
+        for token in meta.split_whitespace() {
+            if let Some(rest) = token.strip_prefix("machine:") {
+                machine = Some(rest.to_string());
+            } else if let Some(rest) = token.strip_prefix("row:") {
+                clip_row = rest.parse().ok();
+            } else if let Some(rest) = token.strip_prefix("len:") {
+                clip_len = rest.parse().ok();
+            } else if let Some(rest) = token.strip_prefix("shuffle:") {
+                clip_shuffle = rest.parse::<u8>().ok().map(|value| value != 0);
+            }
+        }
+        let Some(machine) = machine else { return };
+        let Some(clip_row) = clip_row else { return };
+        let Some(clip_len) = clip_len else { return };
+        let Some(clip_shuffle) = clip_shuffle else { return };
+        if machine != if is808 { "808" } else { "909" } {
+            return;
+        }
+        if clip_row != row {
+            return;
+        }
+        let pattern = self.panel.rows[row].pattern;
+        self.panel.set_pattern_shuffle(row, pattern, clip_shuffle);
+        // Apply length
+        let pat = self.panel.rows[row].pattern as usize;
+        let current_len = self.panel.rows[row].len[pat];
+        for _ in 0..current_len.abs_diff(clip_len.clamp(1, 16)) {
+            let delta = if clip_len > current_len { 1 } else { -1 };
+            self.panel.step_pattern_len(row, pat as u8, delta);
+        }
+        // Apply steps
+        for (instrument, line) in lines.enumerate().take(12) {
+            if instrument >= 12 {
+                break;
+            }
+            let mut parts = line.splitn(2, ':');
+            let _idx: Option<usize> = parts.next().and_then(|s| s.parse().ok());
+            let Some(values) = parts.next() else {
+                continue;
+            };
+            for (step, v) in values.split(',').enumerate().take(16) {
+                let Ok(v) = v.trim().parse::<u8>() else {
+                    continue;
+                };
+                if is808 {
+                    self.panel.set_step808_instrument(instrument, step, v != 0);
+                } else {
+                    self.panel.set_step909_instrument(instrument, step, v);
+                }
+            }
+        }
+    }
+
+    /// Copies the current drum pattern to the system clipboard.
+    fn drum_copy(&mut self, row: usize, editor: &mut DrumStepEditor) {
+        let is808 = row == 2;
+        let text = self.drum_serialize(row);
+        if let Ok(mut cb) = Clipboard::new() {
+            if cb.set_text(text).is_ok() {
+                editor.clipboard_has = Some((if is808 { "808".into() } else { "909".into() }, row));
+            }
+        }
+    }
+
+    /// Pastes a drum pattern from the system clipboard into the current pattern.
+    /// Shows a status message when the clipboard has nothing usable.
+    fn drum_paste(&mut self, _ui: &mut egui::Ui, row: usize) {
+        let is808 = row == 2;
+        let text = if let Ok(mut cb) = Clipboard::new() {
+            cb.get_text().unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if text.is_empty() {
+            return;
+        }
+        // Check whether the clipboard content matches this machine/row before
+        // attempting to apply, so we don't silently ignore unrelated clipboard data.
+        let usable = text.lines().nth(1).map_or(false, |meta| {
+            let mut machine = None;
+            let mut clip_row: Option<usize> = None;
+            for token in meta.split_whitespace() {
+                if let Some(r) = token.strip_prefix("machine:") {
+                    machine = Some(r.to_string());
+                } else if let Some(r) = token.strip_prefix("row:") {
+                    clip_row = r.parse().ok();
+                }
+            }
+            machine == Some(if is808 { "808".into() } else { "909".into() })
+                && clip_row == Some(row)
+        });
+        if !usable {
+            return;
+        }
+        self.drum_deserialize(row, &text);
     }
 }
 

@@ -40,6 +40,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc;
 
 use eframe::egui;
 use eframe::egui_wgpu::wgpu::Backends;
@@ -227,65 +228,13 @@ fn main() -> eframe::Result {
     }
 
     let panel = if demo { Panel::demo() } else { Panel::new() };
-    let mut link = None;
-    let mut app_samples = None;
-    let mut startup = None;
-    // errors of the start, shown in the message box once the app is up (task-130)
-    let mut start_errors: Vec<String> = Vec::new();
-    // audio failures at launch are reported on the status line, not as a blocking box
-    let mut audio_start_errors: Vec<String> = Vec::new();
-    // keeps the audio stream alive for the whole run
-    let mut _stream = None;
-    let mut audio_health = None;
-    // The audio settings are read before the stream starts; a change applies on the next launch.
+    // Keep the configuration read before audio starts; changes apply on the next launch.
     let settings = Settings::load();
     let audio_options = orb_player::output::OutputOptions {
         host: settings.audio_host.clone(),
         device: settings.audio_device.clone(),
         sample_rate: settings.audio_sample_rate,
     };
-    if !demo {
-        let samples = Some(rbm::standard::builtin_samples());
-        app_samples = samples.clone();
-        let (l, audio) = Link::new(Arc::new(Tables::new()), samples.clone());
-        // The song named on the command line is opened by the app (with its mod).
-        if let Some(path) = &song {
-            match session::open_song(path) {
-                Ok(o) => startup = Some((path.clone(), o)),
-                // the app starts on the new song, with the error in its message box
-                Err(e) => {
-                    eprintln!("OpenRB-338: {e}");
-                    start_errors.push(e);
-                }
-            }
-        }
-        match orb_player::output::start_with(audio, audio_options) {
-            Ok(s) => {
-                eprintln!(
-                    "OpenRB-338: audio on {} ({} Hz{}, {} channels, {}, {})",
-                    s.device,
-                    s.config.sample_rate,
-                    if s.resampled {
-                        ", resampled from 44100"
-                    } else {
-                        ""
-                    },
-                    s.config.channels,
-                    s.format,
-                    s.buffer_text()
-                );
-                audio_health = Some(s.health());
-                _stream = Some(s);
-            }
-            Err(e) => {
-                eprintln!("OpenRB-338: audio output: {e}; the panel runs without sound");
-                // reported on the status line (not a blocking box) so the panel still starts
-                audio_start_errors.push(audio_error_text(&e));
-            }
-        }
-        link = Some(l);
-    }
-
     // The window starts maximized; an explicit --size opens at that size instead.
     let viewport = egui::ViewportBuilder::default()
         .with_title("OpenRB-F38")
@@ -331,38 +280,81 @@ fn main() -> eframe::Result {
                 Some(DebugPanic::Start) | None => {}
             }
             let shot = shot.map(Shot::new);
-            let mut app = match link {
-                Some(l) => App::with_link(panel, l, shot),
-                None => App::new(panel, shot),
-            };
-            app.samples = app_samples;
-            app.audio_health = audio_health;
+            let mut app = App::new(panel, shot);
             app.menu = true;
             app.enable_logo_anim();
             app.settings = settings;
-            // the song (or the new empty song) and its mod's startup sound; nothing in the demo,
-            // which has no player
-            // (the errors of the start are one box)
-            app.action(|app| {
-                app.start(startup);
-                for e in start_errors {
-                    app.fail(e);
-                }
-                for e in audio_start_errors {
-                    app.notify("audio", e);
-                }
-            });
-            if let Some(mode) = browse {
-                app.open_browser(mode);
-            }
-            if about {
-                app.show_about();
-            }
-            if info {
-                app.show_info();
-            }
-            if play {
-                app.panel.press("transport.play", 0.0);
+            let startup_ui = orb_ui::app::StartupUi {
+                browse,
+                about,
+                info,
+                play,
+            };
+            if demo {
+                app.action(|app| app.start(None));
+                app.apply_startup_ui(startup_ui);
+            } else {
+                let (ready_tx, ready_rx) = mpsc::channel();
+                let (stop_tx, stop_rx) = mpsc::channel();
+                app.wait_for_startup(ready_rx, stop_tx, startup_ui);
+                std::thread::Builder::new()
+                    .name("orb-startup".into())
+                    .spawn(move || {
+                        let samples = rbm::standard::builtin_samples();
+                        let (link, audio) =
+                            Link::new(Arc::new(Tables::new()), Some(samples.clone()));
+                        let mut start_errors = Vec::new();
+                        let startup_song = song.and_then(|path| match session::open_song(&path) {
+                            Ok(opened) => Some((path, opened)),
+                            Err(error) => {
+                                eprintln!("OpenRB-338: {error}");
+                                start_errors.push(error);
+                                None
+                            }
+                        });
+                        let mut audio_start_errors = Vec::new();
+                        let stream = match orb_player::output::start_with(audio, audio_options) {
+                            Ok(stream) => {
+                                eprintln!(
+                                    "OpenRB-338: audio on {} ({} Hz{}, {} channels, {}, {})",
+                                    stream.device,
+                                    stream.config.sample_rate,
+                                    if stream.resampled {
+                                        ", resampled from 44100"
+                                    } else {
+                                        ""
+                                    },
+                                    stream.config.channels,
+                                    stream.format,
+                                    stream.buffer_text()
+                                );
+                                Some(stream)
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "OpenRB-338: audio output: {error}; the panel runs without sound"
+                                );
+                                audio_start_errors.push(audio_error_text(&error));
+                                None
+                            }
+                        };
+                        let audio_health = stream.as_ref().map(orb_player::output::Stream::health);
+                        let startup = orb_ui::app::Startup {
+                            link,
+                            samples,
+                            audio_health,
+                            startup_song,
+                            start_errors,
+                            audio_start_errors,
+                        };
+                        if ready_tx.send(startup).is_ok()
+                            && let Some(stream) = stream
+                        {
+                            let _stream = stream;
+                            let _ = stop_rx.recv();
+                        }
+                    })
+                    .expect("start the initialization worker");
             }
             Ok(Box::new(app))
         }),

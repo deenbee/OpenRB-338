@@ -34,3 +34,6 @@ __pycache__/
 # snap store
 /snap/
 *.snap
+
+# Snap empaquetados inecesarios
+/parts/
