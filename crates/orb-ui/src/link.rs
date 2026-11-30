@@ -755,7 +755,7 @@ impl Link {
             let index = match instrument {
                 0 => return, // AC only changes the accent of other instruments.
                 1 => 0,      // BD
-                2 => 1 + (panel.value("tr808.sd_tone").unwrap_or(64) as usize * 5 >> 7),
+                2 => 1 + ((panel.value("tr808.sd_tone").unwrap_or(64) as usize * 5) >> 7),
                 3 => {
                     if panel.switch_position("tr808.slot3_switch") == 0 {
                         17
@@ -801,8 +801,8 @@ impl Link {
         } else if row == 3 {
             let index = match instrument {
                 0 => return, // AC only changes the accent of other instruments.
-                1 => 0 + panel.value("tr909.bd_tune").unwrap_or(64) as usize >> 5,
-                2 => 4 + (panel.value("tr909.sd_tune").unwrap_or(64) as usize * 5 >> 7),
+                1 => panel.value("tr909.bd_tune").unwrap_or(64) as usize >> 5,
+                2 => 4 + ((panel.value("tr909.sd_tune").unwrap_or(64) as usize * 5) >> 7),
                 3 => 12,
                 4 => 13,
                 5 => 14,

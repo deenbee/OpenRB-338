@@ -46,7 +46,11 @@ pub enum Event {
     /// A pattern's step length changed (header field 1, 1..=16).
     PatternSteps { row: usize, pattern: u8, steps: u8 },
     /// A pattern's shuffle flag changed (header field 0).
-    PatternShuffle { row: usize, pattern: u8, enabled: bool },
+    PatternShuffle {
+        row: usize,
+        pattern: u8,
+        enabled: bool,
+    },
 }
 
 /// The transport (ticks, 768 per bar).

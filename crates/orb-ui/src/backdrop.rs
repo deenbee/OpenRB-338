@@ -26,18 +26,15 @@ pub const SEAM: Color32 = Color32::from_rgb(0x14, 0x18, 0x1b);
 /// The side of the desk's tile in points (`DESK_TILE` of orb-ui-art).
 pub const TILE: f32 = 256.0;
 
-/// Paints the desk over `avail` (the window below the menu bar) and the panel's seam color
-/// under the panel of `view`.
-pub fn paint(ui: &Ui, avail: Rect, view: &View) {
-    let painter = ui.painter();
-    let mut m = Mesh::default();
-    // The desk follows the classic skin's grain tone so the whole surface stays coherent.
+/// The desk's gradient colors (top, bottom) in the classic skin's grain tone, so the whole
+/// surface stays coherent.
+fn desk_colors() -> (Color32, Color32) {
     let grain = if crate::art::ui_variant() == crate::settings::UiVariant::Classic {
         crate::art::grain()
     } else {
         crate::art::GrainTransform::None
     };
-    let (top, bottom) = match grain {
+    match grain {
         crate::art::GrainTransform::None => (DESK_TOP, DESK_BOTTOM),
         crate::art::GrainTransform::Hue(h) => (hue_rotate(DESK_TOP, h), hue_rotate(DESK_BOTTOM, h)),
         crate::art::GrainTransform::Gray => (desaturate(DESK_TOP), desaturate(DESK_BOTTOM)),
@@ -45,18 +42,71 @@ pub fn paint(ui: &Ui, avail: Rect, view: &View) {
             desaturate_scale(DESK_TOP, 0.4),
             desaturate_scale(DESK_BOTTOM, 0.4),
         ),
-    };
+    }
+}
+
+/// The desk's gradient over `rect`.
+fn gradient(ui: &Ui, rect: Rect) {
+    ui.painter().add(gradient_shape(rect));
+}
+
+/// The desk's gradient over `rect`, as a shape.
+fn gradient_shape(rect: Rect) -> Shape {
+    let (top, bottom) = desk_colors();
+    let mut m = Mesh::default();
     for (p, c) in [
-        (avail.left_top(), top),
-        (avail.right_top(), top),
-        (avail.right_bottom(), bottom),
-        (avail.left_bottom(), bottom),
+        (rect.left_top(), top),
+        (rect.right_top(), top),
+        (rect.right_bottom(), bottom),
+        (rect.left_bottom(), bottom),
     ] {
         m.colored_vertex(p, c);
     }
     m.add_triangle(0, 1, 2);
     m.add_triangle(0, 2, 3);
-    painter.add(Shape::mesh(m));
+    Shape::mesh(m)
+}
+
+/// The desk's tile (the texture the user chose; none for a clean desk) repeated over `rect`.
+fn tile(ui: &Ui, rect: Rect) {
+    if let Some(shape) = tile_shape(ui, rect) {
+        ui.painter().add(shape);
+    }
+}
+
+/// The desk's tile repeated over `rect`, as a shape (none for a clean desk).
+fn tile_shape(ui: &Ui, rect: Rect) -> Option<Shape> {
+    let part = art::desk_tile_part().and_then(art::part)?;
+    let tex = part_texture(
+        ui.ctx(),
+        part.uri,
+        part.svg,
+        Vec2::splat(TILE),
+        Vec2::splat(TILE),
+        TextureOptions::LINEAR_REPEAT,
+        crate::art::GrainTransform::None,
+    );
+    let tex = tex?;
+    let mut m = Mesh::with_texture(tex.id);
+    let uv = Rect::from_min_max(Pos2::ZERO, (rect.size() / TILE).to_pos2());
+    m.add_rect_with_uv(rect, uv, Color32::WHITE);
+    Some(Shape::mesh(m))
+}
+
+/// The desk's surface over `rect`: its gradient and its texture, in the tone and the pattern the
+/// user chose (the Master Rack's background). No vignette and no shadows. One shape, so a caller
+/// can put it under content already painted (`Painter::set` on a reserved index).
+pub fn surface_shape(ui: &Ui, rect: Rect) -> Shape {
+    let mut shapes = vec![gradient_shape(rect)];
+    shapes.extend(tile_shape(ui, rect));
+    Shape::Vec(shapes)
+}
+
+/// Paints the desk over `avail` (the window below the menu bar) and the panel's seam color
+/// under the panel of `view`.
+pub fn paint(ui: &Ui, avail: Rect, view: &View) {
+    let painter = ui.painter();
+    gradient(ui, avail);
     let unit = view.rect(0.0, 0.0, PANEL_W, PANEL_H);
     let wide = unit.width() < avail.width() - 0.5;
     let tall = unit.height() < avail.height() - 0.5;
@@ -64,26 +114,8 @@ pub fn paint(ui: &Ui, avail: Rect, view: &View) {
     // noise is the start's most expensive raster (about 200 ms at 2x on an M-series Mac), and
     // a soft speckle at a tenth of opacity on a dark desk does not need more. A clean desk has
     // no tile (the gradient alone).
-    if let Some(part) = art::desk_tile_part()
-        .and_then(art::part)
-        .filter(|_| wide || tall)
-    {
-        let px = TILE;
-        let tex = part_texture(
-            ui.ctx(),
-            part.uri,
-            part.svg,
-            Vec2::splat(px),
-            Vec2::splat(TILE),
-            TextureOptions::LINEAR_REPEAT,
-            crate::art::GrainTransform::None,
-        );
-        if let Some(tex) = tex {
-            let mut m = Mesh::with_texture(tex.id);
-            let uv = Rect::from_min_max(Pos2::ZERO, (avail.size() / TILE).to_pos2());
-            m.add_rect_with_uv(avail, uv, Color32::WHITE);
-            painter.add(Shape::mesh(m));
-        }
+    if wide || tall {
+        tile(ui, avail);
     }
     painter.add(Shape::mesh(vignette(avail)));
     let mut shadow = Mesh::default();

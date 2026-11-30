@@ -5,10 +5,10 @@
 #
 # OUT_DIR/OpenRB-F38.app gets:
 #   Contents/MacOS/OpenRB-F38      the UI (CFBundleExecutable)
-#   Contents/MacOS/openrb-f38      the CLI, if given
+#   Contents/MacOS/orb      the CLI, if given
 #   Contents/Resources/OpenRB-F38.icns   the app_icon part, rendered by `ui-art iconset`
 #   Contents/Info.plist
-# and is signed ad hoc (`codesign -s -`; openrb-f38 first, then the bundle, whose seal covers both):
+# and is signed ad hoc (`codesign -s -`; orb first, then the bundle, whose seal covers both):
 # Apple silicon refuses an unsigned bundle, and there is no Developer ID signing or
 # notarization (docs/building.md). The bundle is what gives the Dock
 # and Activity Monitor the name and the icon: an unbundled binary has no CFBundleIconFile.
@@ -43,8 +43,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp -p "$ui" "$app/Contents/MacOS/OpenRB-F38"
 chmod 755 "$app/Contents/MacOS/OpenRB-F38"
 if [ -n "$cli" ]; then
-    cp -p "$cli" "$app/Contents/MacOS/openrb-f38"
-    chmod 755 "$app/Contents/MacOS/openrb-f38"
+    cp -p "$cli" "$app/Contents/MacOS/orb"
+    chmod 755 "$app/Contents/MacOS/orb"
 fi
 
 # The icon: the committed app_icon part at the iconset sizes (16 to 1024), then iconutil.
@@ -110,7 +110,7 @@ plutil -lint "$app/Contents/Info.plist" >/dev/null
 # Ad hoc: the CLI first (explicitly: the linker only signed it on its own), then the bundle,
 # whose seal covers both executables. No --deep.
 if [ -n "$cli" ]; then
-    codesign --force --sign - "$app/Contents/MacOS/openrb-f38"
+    codesign --force --sign - "$app/Contents/MacOS/orb"
 fi
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"

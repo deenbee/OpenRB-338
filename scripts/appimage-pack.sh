@@ -44,7 +44,7 @@ for soname in $bundled_libs; do
     chmod 644 "$appdir/usr/lib/$soname"
     patchelf --set-rpath "\$ORIGIN" "$appdir/usr/lib/$soname"
 done
-for prog in OpenRB-F38 openrb-f38; do
+for prog in OpenRB-F38 orb; do
     patchelf --set-rpath "\$ORIGIN/../lib" "$appdir/usr/bin/$prog"
 done
 # the squashfs stores the file times (package-appimage.sh stamped the rest of the AppDir)

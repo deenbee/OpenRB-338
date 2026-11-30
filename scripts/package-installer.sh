@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds dist/<target>/OpenRB-F38-<YYYY.MMDD.HHMM>-<x64|arm64>-setup.exe, the NSIS installer of
-# OpenRB-F38 and openrb-f38 for a Windows target (task-111; the version is the UTC build time,
+# OpenRB-F38 and orb for a Windows target (task-111; the version is the UTC build time,
 # scripts/version.sh).
 #
 #   scripts/package-installer.sh x86_64-pc-windows-msvc|aarch64-pc-windows-msvc
@@ -33,7 +33,7 @@ version=$("$root/scripts/version.sh")
 
 [ -n "${SKIP_BUILD:-}" ] || "$root/scripts/build.sh" "$target"
 bin=$dist/$target/bin
-for f in OpenRB-F38.exe openrb-f38.exe; do
+for f in OpenRB-F38.exe orb.exe; do
     [ -f "$bin/$f" ] || { echo "missing $bin/$f (run scripts/build.sh $target)" >&2; exit 1; }
 done
 
@@ -49,13 +49,13 @@ OpenRB-F38 $version ($arch)
 A reimplementation of the audio engine of Propellerhead ReBirth RB-338 2.01.
 It needs no file of the original program: the standard drum kit is built in.
 
-OpenRB-F38.exe is the desktop app (Start menu: OpenRB-F38). openrb-f38.exe is the command line tool:
+OpenRB-F38.exe is the desktop app (Start menu: OpenRB-F38). orb.exe is the command line tool:
 
-  openrb-f38 render SONG.rbs -o SONG.flac    render a song to FLAC, Ogg Vorbis or WAV
-  openrb-f38 --help                          all commands
+  orb render SONG.rbs -o SONG.flac    render a song to FLAC, Ogg Vorbis or WAV
+  orb --help                          all commands
 
-To run openrb-f38 from any folder, add this folder to your PATH: run the installer again with
-"Add openrb-f38 to the PATH of the current user" ticked, or add it in Settings > System > About >
+To run orb from any folder, add this folder to your PATH: run the installer again with
+"Add orb to the PATH of the current user" ticked, or add it in Settings > System > About >
 Advanced system settings > Environment Variables. The uninstaller (Settings > Apps) removes what
 the installer added; your songs and the settings file (%APPDATA%\OpenRB-F38) are kept.
 
@@ -67,7 +67,7 @@ crlf "$stage/readme.in" "$stage/README.txt"
 rm "$stage/readme.in"
 # NSIS stores the time of every file it packs: copy all of them here and give them the build
 # time, so two runs of one build make the same installer (BSD date -r, GNU date -d)
-cp "$bin/OpenRB-F38.exe" "$bin/openrb-f38.exe" "$root/scripts/installer/path.ps1" "$stage/"
+cp "$bin/OpenRB-F38.exe" "$bin/orb.exe" "$root/scripts/installer/path.ps1" "$stage/"
 stamp=$(TZ=UTC date -r "$SOURCE_DATE_EPOCH" +%Y%m%d%H%M.%S 2>/dev/null \
     || TZ=UTC date -d "@$SOURCE_DATE_EPOCH" +%Y%m%d%H%M.%S)
 touch -t "$stamp" "$stage"/*

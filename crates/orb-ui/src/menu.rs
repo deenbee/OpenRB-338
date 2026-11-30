@@ -37,7 +37,9 @@ use crate::app::App;
 use crate::browser::{ExportFormat, Mode};
 use crate::document::{self, Document};
 use crate::keys::KeyMode;
+use crate::masterrack::FileRequest;
 use crate::palette::{INK, INK_DIM, SLATE_DARK, SLATE_LINE};
+use crate::rack_file;
 use crate::session;
 use crate::shortcuts;
 
@@ -73,6 +75,8 @@ pub enum Cmd {
     Save,
     SaveAs,
     Export,
+    /// Opens the output mastering rack prototype.
+    MasterRack,
     /// File > Info: the current song's information window.
     Info,
     /// Help > Keyboard Shortcuts.
@@ -590,6 +594,8 @@ impl App {
             self.mod_opened();
         }
         self.settled = true;
+        // the rack preset that sits beside the song file (`NAME.rbr`), if any
+        let rack_file = path.as_deref().map(rack_file::sibling_path);
         self.doc = Document {
             source,
             facts_1x,
@@ -598,6 +604,22 @@ impl App {
             mod_name,
             kit,
         };
+        // Every song starts in bypass (classic ReBirth) unless it has its own rack preset.
+        self.master_rack.bypass = true;
+        self.master_rack.settings.active = false;
+        if let Some(file) = rack_file.filter(|f| f.is_file()) {
+            match rack_file::read(&file) {
+                Ok(settings) => {
+                    self.master_rack.apply(settings);
+                    self.status = Some(format!("Master Rack preset loaded: {}", file.display()));
+                }
+                // a broken preset never blocks the song: it plays in bypass
+                Err(e) => self.status = Some(format!("Master Rack preset not loaded: {e}")),
+            }
+        }
+        if let Some(link) = &mut self.link {
+            let _ = link.player().set_master_rack(self.master_rack.settings);
+        }
         self.events_seen = 0;
     }
 
@@ -724,6 +746,7 @@ impl App {
                 self.doc.path = Some(path.to_path_buf());
                 self.doc.modified = false;
                 self.status = Some(format!("Saved {}", path.display()));
+                self.save_rack_beside(path);
                 if let Some(t) = self.after_save.take() {
                     self.proceed(t);
                 }
@@ -732,6 +755,64 @@ impl App {
                 self.after_save = None;
                 self.fail(e);
             }
+        }
+    }
+
+    // ---- the Master Rack's files --------------------------------------------------------
+
+    /// Writes the rack's preset beside the song just saved (`NAME.rbr`), only when the rack is
+    /// on: in bypass nothing is created (and an older `.rbr` is left as it is). The `.rbs` is
+    /// the original format either way. A failure is only reported: the song is saved.
+    fn save_rack_beside(&mut self, song: &Path) {
+        if !self.master_rack.settings.active {
+            return;
+        }
+        let file = rack_file::sibling_path(song);
+        self.status = Some(match rack_file::write(&file, &self.master_rack.settings) {
+            Ok(()) => format!(
+                "Saved {} and the rack preset {}",
+                song.display(),
+                file.display()
+            ),
+            Err(e) => format!(
+                "Saved {}; the rack preset was not saved: {e}",
+                song.display()
+            ),
+        });
+    }
+
+    /// The rack window asked for a file: opens the browser for it.
+    pub fn rack_request(&mut self, request: FileRequest) {
+        self.open_browser(match request {
+            FileRequest::Load => Mode::OpenRack,
+            FileRequest::Save => Mode::SaveRack,
+        });
+    }
+
+    /// Loads the `.rbr` preset file at `path` into the rack (it turns the rack on).
+    pub fn load_rack_file(&mut self, path: &Path) {
+        match rack_file::read(path) {
+            Ok(settings) => {
+                self.master_rack.apply(settings);
+                self.send_rack();
+                self.status = Some(format!("Master Rack preset loaded: {}", path.display()));
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// Saves the rack as the `.rbr` preset file at `path`.
+    pub fn save_rack_file(&mut self, path: &Path) {
+        match rack_file::write(path, &self.master_rack.settings) {
+            Ok(()) => self.status = Some(format!("Master Rack preset saved: {}", path.display())),
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// Sends the rack's settings to the player.
+    pub fn send_rack(&mut self) {
+        if let Some(link) = &mut self.link {
+            let _ = link.player().set_master_rack(self.master_rack.settings);
         }
     }
 
@@ -786,19 +867,28 @@ impl App {
         };
         let out = path.to_path_buf();
         let label = self.doc.name();
+        // A rack that is on processes the export like the live sound; in bypass the export is
+        // exactly the original's render.
+        let rack = self
+            .master_rack
+            .settings
+            .active
+            .then_some(self.master_rack.settings);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut r = Renderer::new(mods);
-            let result = r
-                .render_to_file(
+            let result = match rack {
+                None => r.render_to_file(
                     &label,
                     &song,
                     DEFAULT_IDLE_BLOCKS,
                     format,
                     DEFAULT_QUALITY,
                     &out,
-                )
-                .map_err(|orb_cli::Fail(_, m)| m);
+                ),
+                Some(rack) => render_through_rack(&mut r, &label, &song, &rack, format, &out),
+            }
+            .map_err(|orb_cli::Fail(_, m)| m);
             let _ = tx.send(result);
         });
         self.status = Some(format!("Exporting {} ...", path.display()));
@@ -916,6 +1006,12 @@ impl App {
     /// Runs a menu command.
     pub fn command(&mut self, cmd: Cmd) {
         match cmd {
+            Cmd::MasterRack => {
+                self.master_rack.open = true;
+                if let Some(link) = &mut self.link {
+                    let _ = link.player().set_master_rack(self.master_rack.settings);
+                }
+            }
             Cmd::New => self.new_song(),
             Cmd::Open => self.open_browser(Mode::OpenSong),
             Cmd::Save => self.save(),
@@ -1035,6 +1131,8 @@ impl App {
             Mode::SaveSong => self.save_to(&path),
             Mode::Export => self.export_to(&path),
             Mode::ChooseMod => self.use_kit(Kit::Mod(path)),
+            Mode::OpenRack => self.load_rack_file(&path),
+            Mode::SaveRack => self.save_rack_file(&path),
         }
     }
 
@@ -1640,6 +1738,10 @@ impl App {
                                 ui.close();
                             }
                         });
+                        // Master Rack before Help, so Help is the last item in the bar.
+                        if ui.button("Master Rack").clicked() {
+                            cmd = Some(Cmd::MasterRack);
+                        }
                         // Last in the bar. An item is one line of `HELP_ITEMS`.
                         ui.menu_button("Help", |ui| {
                             for (text, c) in HELP_ITEMS {
@@ -1662,6 +1764,24 @@ const HELP_ITEMS: &[(&str, Cmd)] = &[
     ("Keyboard Shortcuts...", Cmd::KeyHelp),
     ("About OpenRB-F38...", Cmd::About),
 ];
+
+/// `Renderer::render_to_file` with the Master Rack in between: the original's render (what `orb
+/// render` writes) goes through the rack, then it is encoded and written as before.
+fn render_through_rack(
+    renderer: &mut Renderer,
+    label: &str,
+    song: &orb_engine::song::Song,
+    rack: &orb_engine::master_rack::MasterRackSettings,
+    format: Format,
+    output: &Path,
+) -> Result<(), orb_cli::Fail> {
+    let samples = renderer.render(label, song, DEFAULT_IDLE_BLOCKS)?;
+    let samples = orb_engine::master_rack::process_interleaved_i16(rack, &samples);
+    let bytes = orb_cli::encode::encode(format, &samples, DEFAULT_QUALITY)
+        .map_err(|e| orb_cli::fail(1, format!("encoding failed: {e}")))?;
+    std::fs::write(output, bytes)
+        .map_err(|e| orb_cli::fail(1, format!("{}: cannot write: {e}", output.display())))
+}
 
 /// A menu item with its shortcut; true when clicked (the menu closes).
 fn item(ui: &mut Ui, text: &str, shortcut: Option<&egui::KeyboardShortcut>) -> bool {

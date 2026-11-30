@@ -6,7 +6,7 @@
 use std::process::Command;
 
 fn run(log_dir: &std::path::Path, home: &std::path::Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_OpenRB-338"))
+    Command::new(env!("CARGO_BIN_EXE_OpenRB-F38"))
         .arg("--debug-panic")
         .env("ORB_UI_LOG_DIR", log_dir)
         .env("ORB_UI_NO_CRASH_DIALOG", "1")

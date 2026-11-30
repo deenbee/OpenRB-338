@@ -80,6 +80,11 @@
 //! into a second triple buffer whenever they change), which is what a save of a recorded song
 //! writes.
 
+// A command that cannot be queued is given back to the caller (`Result<(), Command>`), and the
+// Master Rack's settings (a parametric EQ, a compressor, a limiter) make `Command` larger than
+// clippy's 128 byte limit for an error. The commands are sent a few times a second at most.
+#![allow(clippy::result_large_err)]
+
 pub mod output;
 
 use std::sync::Arc;
@@ -87,6 +92,7 @@ use std::sync::Arc;
 use orb_engine::frame::edit::PatternShape;
 use orb_engine::frame::export::REALTIME_FRAMES;
 use orb_engine::frame::{Devices, Engine, LoadRefused, MixerParams};
+use orb_engine::master_rack::{MasterRack, MasterRackMeters, MasterRackSettings};
 use orb_engine::process::ProcessState;
 use orb_engine::samples::{Retired, STARTUP_ID, Sample, SampleSet};
 use orb_engine::seq::Pool;
@@ -246,6 +252,8 @@ pub enum Command {
         track: usize,
         events: Box<[orb_engine::song::TrackEvent]>,
     },
+    /// Updates Master Rack settings.
+    MasterRack(MasterRackSettings),
 }
 
 /// A sample for the preview player ([`Command::Preview`]).
@@ -380,6 +388,8 @@ pub struct Snapshot {
     /// The device callbacks whose resampler failed and that output silence instead
     /// ([`output::Output`]); counted up to the last engine call.
     pub output_errors: u64,
+    /// Live feedback meters from the master rack.
+    pub master_rack_meters: MasterRackMeters,
 }
 
 /// The current song's track events (task-057), as the callback last copied them: after a song
@@ -436,6 +446,9 @@ pub struct Audio {
     preview_pos: usize,
     /// It plays (engine `+0x428` not null).
     preview_on: bool,
+    master_rack: MasterRack,
+    master_l: Box<[f32; CALL_FRAMES]>,
+    master_r: Box<[f32; CALL_FRAMES]>,
 }
 
 impl Player {
@@ -468,6 +481,9 @@ impl Player {
             preview: None,
             preview_pos: 0,
             preview_on: false,
+            master_rack: MasterRack::new(),
+            master_l: Box::new([0.0; CALL_FRAMES]),
+            master_r: Box::new([0.0; CALL_FRAMES]),
         };
         audio.publish();
         let player = Player {
@@ -579,6 +595,11 @@ impl Player {
         self.send(Command::Preview(Box::new(Preview::new(sample))))
     }
 
+    /// Updates the Master Rack parameters in the real-time audio callback.
+    pub fn set_master_rack(&mut self, settings: MasterRackSettings) -> Result<(), Command> {
+        self.send(Command::MasterRack(settings))
+    }
+
     /// Queues a command (after dropping what the callback handed back). A full queue returns
     /// the command. A data block of the wrong length is refused here (the device would read
     /// past it).
@@ -679,6 +700,25 @@ impl Audio {
             self.preview_pos = mix_preview(&mut self.buf[..], audio, self.preview_pos);
             if self.preview_pos == audio.len() {
                 self.preview_on = false;
+            }
+        }
+        // master rack post-master remastering: only when explicitly enabled
+        if self.master_rack.settings.active {
+            for i in 0..CALL_FRAMES {
+                self.master_l[i] = self.buf[2 * i] as f32 / 32768.0;
+                self.master_r[i] = self.buf[2 * i + 1] as f32 / 32768.0;
+            }
+            self.master_rack
+                .process_stereo(&mut self.master_l[..], &mut self.master_r[..]);
+            for i in 0..CALL_FRAMES {
+                let l = (self.master_l[i] * 32768.0)
+                    .round()
+                    .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+                let r = (self.master_r[i] * 32768.0)
+                    .round()
+                    .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+                self.buf[2 * i] = l;
+                self.buf[2 * i + 1] = r;
             }
         }
         self.pos = 0;
@@ -819,6 +859,10 @@ impl Audio {
                 self.target().add_events(track, &events);
                 self.throw(Garbage::TrackEvents(events));
             }
+            Command::MasterRack(settings) => {
+                self.master_rack.settings = settings;
+                self.master_rack.recalculate_filters();
+            }
         }
     }
 
@@ -853,6 +897,8 @@ impl Audio {
     fn make_current(&mut self, new: Box<Engine>) {
         let old = std::mem::replace(&mut self.current, new);
         self.throw(Garbage::Engine(old));
+        self.master_rack.settings.active = false;
+        self.master_rack.reset();
         self.generation += 1;
     }
 
@@ -901,6 +947,7 @@ impl Audio {
         s.saved[Device::Pcf as usize].set(d.pcf.saved_block(sm));
         s.saved[Device::Compressor as usize].set(d.comp.saved_block(sm));
         s.saved_mixer = d.mixer.saved(sm);
+        s.master_rack_meters = self.master_rack.meters;
         s.faulted_calls = e.fault().map_or(0, |f| f.calls);
         s.output_errors = self.output_errors;
         self.snapshot.publish();

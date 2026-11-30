@@ -58,6 +58,10 @@ pub enum Mode {
     Export,
     /// An existing `.rbm` mod.
     ChooseMod,
+    /// An existing `.rbr` Master Rack preset.
+    OpenRack,
+    /// A `.rbr` Master Rack preset to write.
+    SaveRack,
 }
 
 impl Mode {
@@ -67,19 +71,21 @@ impl Mode {
             Mode::SaveSong => "Save song",
             Mode::Export => "Export audio",
             Mode::ChooseMod => "Choose mod",
+            Mode::OpenRack => "Load rack preset",
+            Mode::SaveRack => "Save rack preset",
         }
     }
 
     fn button(self) -> &'static str {
         match self {
-            Mode::OpenSong | Mode::ChooseMod => "Open",
-            Mode::SaveSong => "Save",
+            Mode::OpenSong | Mode::ChooseMod | Mode::OpenRack => "Open",
+            Mode::SaveSong | Mode::SaveRack => "Save",
             Mode::Export => "Export",
         }
     }
 
     fn writes(self) -> bool {
-        matches!(self, Mode::SaveSong | Mode::Export)
+        matches!(self, Mode::SaveSong | Mode::Export | Mode::SaveRack)
     }
 }
 
@@ -301,6 +307,7 @@ impl Browser {
             Mode::OpenSong | Mode::SaveSong => vec!["rbs"],
             Mode::Export => vec![self.format.extension()],
             Mode::ChooseMod => vec!["rbm"],
+            Mode::OpenRack | Mode::SaveRack => vec![crate::rack_file::EXTENSION],
         }
     }
 
@@ -491,6 +498,13 @@ impl Browser {
                     name.to_string()
                 } else {
                     format!("{name}.rbs")
+                }
+            }
+            Mode::SaveRack => {
+                if ext.is_some_and(|e| e.eq_ignore_ascii_case(crate::rack_file::EXTENSION)) {
+                    name.to_string()
+                } else {
+                    format!("{name}.{}", crate::rack_file::EXTENSION)
                 }
             }
             _ => match (ext, ExportFormat::from_extension(ext)) {

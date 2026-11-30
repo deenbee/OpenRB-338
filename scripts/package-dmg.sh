@@ -8,9 +8,9 @@
 #
 # Builds the target with scripts/build.sh first (on a Mac only); SKIP_BUILD=1 uses the binaries
 # already in dist/<target>/bin/ (release.yml downloads them from the macOS package job). The
-# CLI sits in the bundle, at OpenRB-F38.app/Contents/MacOS/openrb-f38: dragging the app to
-# Applications installs both, the bundle's ad-hoc seal covers both (openrb-f38 is signed first),
-# and `openrb-f38` goes on PATH with one `ln -s` (README.txt). A second file next to the app
+# CLI sits in the bundle, at OpenRB-F38.app/Contents/MacOS/orb: dragging the app to
+# Applications installs both, the bundle's ad-hoc seal covers both (orb is signed first),
+# and `orb` goes on PATH with one `ln -s` (README.txt). A second file next to the app
 # would be left behind by the drag.
 # Environment as scripts/build.sh and scripts/macos-app.sh.
 set -euo pipefail
@@ -31,7 +31,7 @@ if [ -z "${SKIP_BUILD:-}" ]; then
     "$root/scripts/build.sh" "$target"
 fi
 
-for b in openrb-f38 OpenRB-F38; do
+for b in orb OpenRB-F38; do
     [ -f "$out/bin/$b" ] || { echo "missing $out/bin/$b" >&2; exit 1; }
     archs=$(lipo -archs "$out/bin/$b")
     [ "$archs" = "$arch" ] || { echo "$b is not $arch only: $archs" >&2; exit 1; }
@@ -40,7 +40,7 @@ done
 stage=$out/stage
 rm -rf "$stage"
 mkdir -p "$stage"
-"$root/scripts/macos-app.sh" "$stage" "$out/bin/OpenRB-F38" "$out/bin/openrb-f38"
+"$root/scripts/macos-app.sh" "$stage" "$out/bin/OpenRB-F38" "$out/bin/orb"
 ln -s /Applications "$stage/Applications"
 cp "$root/LICENSE" "$stage/LICENSE"
 cat > "$stage/README.txt" <<EOF
@@ -60,10 +60,10 @@ the developer cannot be verified"). Pick one:
   - Any version, in Terminal:
         xattr -dr com.apple.quarantine /Applications/OpenRB-F38.app
 
-The command line tool openrb-f38 is inside the app. To use it from a terminal:
-    sudo ln -s /Applications/OpenRB-F38.app/Contents/MacOS/openrb-f38 /usr/local/bin/openrb-f38
-    openrb-f38 render SONG.rbs -o SONG.flac    render a song to FLAC, Ogg Vorbis or WAV
-    openrb-f38 --help                          all commands
+The command line tool orb is inside the app. To use it from a terminal:
+    sudo ln -s /Applications/OpenRB-F38.app/Contents/MacOS/orb /usr/local/bin/orb
+    orb render SONG.rbs -o SONG.flac    render a song to FLAC, Ogg Vorbis or WAV
+    orb --help                          all commands
 
 Licensed under the GNU General Public License, version 3 only (GPL-3.0-only; see LICENSE).
 EOF

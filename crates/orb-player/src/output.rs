@@ -782,16 +782,16 @@ pub fn start_with(audio: Audio, options: OutputOptions) -> Result<Stream, Error>
             candidates.push(d);
         }
     }
-    if let Ok(host) = host_of(None) {
-        if let Some(d) = host.default_output_device() {
-            candidates.push(d);
-        }
+    if let Ok(host) = host_of(None)
+        && let Some(d) = host.default_output_device()
+    {
+        candidates.push(d);
     }
     for host_id in cpal::available_hosts() {
-        if let Ok(host) = cpal::host_from_id(host_id) {
-            if let Some(d) = host.default_output_device() {
-                candidates.push(d);
-            }
+        if let Ok(host) = cpal::host_from_id(host_id)
+            && let Some(d) = host.default_output_device()
+        {
+            candidates.push(d);
         }
     }
 

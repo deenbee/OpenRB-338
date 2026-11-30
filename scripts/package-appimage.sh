@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds dist/<target>/OpenRB-F38-<YYYY.MMDD.HHMM>-<x86_64|aarch64>.AppImage, the Linux package of
-# OpenRB-F38 and openrb-f38 (task-112; the version is the UTC build time, scripts/version.sh).
+# OpenRB-F38 and orb (task-112; the version is the UTC build time, scripts/version.sh).
 #
 #   scripts/package-appimage.sh x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu
 #
@@ -39,7 +39,7 @@ version=$("$root/scripts/version.sh")
 
 [ -n "${SKIP_BUILD:-}" ] || "$root/scripts/build.sh" "$target"
 bin=$dist/$target/bin
-for f in OpenRB-F38 openrb-f38; do
+for f in OpenRB-F38 orb; do
     [ -f "$bin/$f" ] || { echo "missing $bin/$f (run scripts/build.sh $target)" >&2; exit 1; }
 done
 
@@ -67,24 +67,24 @@ fi
 appdir=$dist/$target/OpenRB-F38.AppDir
 rm -rf "$appdir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$appdir/usr/share/doc/OpenRB-F38"
-cp "$bin/OpenRB-F38" "$bin/openrb-f38" "$appdir/usr/bin/"
-chmod 755 "$appdir/usr/bin/OpenRB-F38" "$appdir/usr/bin/openrb-f38"
+cp "$bin/OpenRB-F38" "$bin/orb" "$appdir/usr/bin/"
+chmod 755 "$appdir/usr/bin/OpenRB-F38" "$appdir/usr/bin/orb"
 cp "$root/LICENSE" "$appdir/LICENSE"
 cp "$root/LICENSE" "$appdir/usr/share/doc/OpenRB-F38/LICENSE"
 
-# AppRun: OpenRB-F38 by default; the bundled CLI as `openrb-f38`, when the AppImage is run
-# through a symlink named openrb-f38 (the runtime puts the name in ARGV0) or with --orb as
+# AppRun: OpenRB-F38 by default; the bundled CLI as `orb`, when the AppImage is run
+# through a symlink named orb (the runtime puts the name in ARGV0) or with --orb as
 # the first argument.
 cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh
 here=$(dirname "$(readlink -f "$0")")
 self=${ARGV0:-$0}
-if [ "${self##*/}" = openrb-f38 ]; then
-    exec "$here/usr/bin/openrb-f38" "$@"
+if [ "${self##*/}" = orb ]; then
+    exec "$here/usr/bin/orb" "$@"
 fi
 if [ "${1:-}" = --orb ]; then
     shift
-    exec "$here/usr/bin/openrb-f38" "$@"
+    exec "$here/usr/bin/orb" "$@"
 fi
 exec "$here/usr/bin/OpenRB-F38" "$@"
 EOF

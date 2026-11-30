@@ -10,7 +10,7 @@ name = "orb_cli"
 path = "src/lib.rs"
 
 [[bin]]
-name = "openrb-f38"
+name = "orb"
 path = "src/main.rs"
 
 [features]

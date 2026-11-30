@@ -1012,10 +1012,10 @@ impl App {
                 note.rest as u8
             ));
         }
-        if let Ok(mut clipboard) = Clipboard::new() {
-            if clipboard.set_text(text).is_ok() {
-                editor.clipboard_has = true;
-            }
+        if let Ok(mut clipboard) = Clipboard::new()
+            && clipboard.set_text(text).is_ok()
+        {
+            editor.clipboard_has = true;
         }
     }
 
@@ -1051,8 +1051,7 @@ impl App {
         else {
             return;
         };
-        self.panel
-            .set_pattern_shuffle(synth, pattern, shuffle != 0);
+        self.panel.set_pattern_shuffle(synth, pattern, shuffle != 0);
         let current_len = self.panel.rows[synth].len[pattern as usize];
         for _ in 0..current_len.abs_diff(len.clamp(1, 16)) {
             let delta = if len > current_len { 1 } else { -1 };

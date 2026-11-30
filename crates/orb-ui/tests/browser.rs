@@ -304,7 +304,9 @@ fn a_panel_control_does_not_react_while_the_browser_is_open() {
     };
     let c = orb_ui::layout::controls()
         .into_iter()
-        .find(|c| c.id == "transport.play")
+        // a control below the dialog (which covers y 22..489 at the panel's size), so the click
+        // lands on the backdrop
+        .find(|c| c.id == "pattern4.steps_down")
         .unwrap();
     let pos = Pos2::new(c.x + c.w / 2.0, c.y + c.h / 2.0);
     let button = |pressed| Event::PointerButton {
@@ -322,7 +324,7 @@ fn a_panel_control_does_not_react_while_the_browser_is_open() {
     app.open_browser(Mode::OpenSong);
     run(&mut app, vec![]);
     press(&mut app, &mut run);
-    // The click on the backdrop goes to the browser (it closes it), not to the Play button.
+    // The click on the backdrop goes to the browser (it closes it), not to the panel control.
     assert!(app.panel.events.is_empty(), "{:?}", app.panel.events);
     assert!(!app.browsing());
     // A click inside the dialog does not dismiss the app's status line.

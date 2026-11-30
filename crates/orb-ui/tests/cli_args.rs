@@ -14,7 +14,7 @@ fn root() -> PathBuf {
 }
 
 fn run(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_OpenRB-338"))
+    Command::new(env!("CARGO_BIN_EXE_OpenRB-F38"))
         .args(args)
         .output()
         .unwrap()

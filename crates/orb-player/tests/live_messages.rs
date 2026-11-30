@@ -639,6 +639,8 @@ fn patterns(s: &Song) -> [u8; 4] {
 
 /// What a session does before a call: a panel command, or the Mods menu's change to the mod
 /// with this id (song msg 19, `docs/rbm.md` section 14) and its samples.
+// a handful of short-lived values per test: boxing the command buys nothing
+#[allow(clippy::large_enum_variant)]
 enum Ev {
     Cmd(Command),
     Mod(u16, Arc<SampleSet>),

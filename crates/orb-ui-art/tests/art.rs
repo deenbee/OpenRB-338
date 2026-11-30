@@ -9,8 +9,18 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The desk textures besides the default `desk_tile` (Options > desk texture): drawn by hand
+/// in assets/ui, not by the generator.
+const HAND_DRAWN: [&str; 5] = [
+    "desk_tile_brushed.svg",
+    "desk_tile_carbon.svg",
+    "desk_tile_coarse.svg",
+    "desk_tile_dots.svg",
+    "desk_tile_houndstooth.svg",
+];
+
 /// The committed assets/ui equals what the generator writes (run
-/// `cargo run -p orb-ui-art -- gen` after changing the art).
+/// `cargo run -p orb-ui-art -- gen` after changing the art), apart from the hand-drawn files.
 #[test]
 fn committed_assets_match_the_generator() {
     let dir = root().join("assets/ui");
@@ -24,7 +34,8 @@ fn committed_assets_match_the_generator() {
     }
     for e in fs::read_dir(&dir).unwrap().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".svg") || name == "layout.tsv" {
+        if (name.ends_with(".svg") || name == "layout.tsv") && !HAND_DRAWN.contains(&name.as_str())
+        {
             assert!(
                 files.iter().any(|(f, _)| *f == name),
                 "{name} is not generated"

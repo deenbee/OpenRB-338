@@ -146,7 +146,7 @@ impl App {
             let paste_enabled = editor
                 .clipboard_has
                 .as_ref()
-                .map_or(false, |(m, r)| m == want_machine && *r == row);
+                .is_some_and(|(m, r)| m == want_machine && *r == row);
             let paste_btn = ui.add_enabled(paste_enabled, egui::Button::new("Paste"));
             if paste_btn.clicked() {
                 self.drum_paste(ui, row);
@@ -216,7 +216,7 @@ impl App {
                 Color32::from_rgb(0x90, 0x9a, 0xa8),
             );
         }
-        for instrument in 0..12 {
+        for (instrument, name) in names.iter().enumerate().take(12) {
             let y = rect.min.y + header_h + instrument as f32 * cell_h;
             let name_rect = egui::Rect::from_min_size(
                 egui::pos2(rect.min.x, y),
@@ -226,7 +226,7 @@ impl App {
             painter.text(
                 name_rect.left_center() + Vec2::new(5.0, 0.0),
                 egui::Align2::LEFT_CENTER,
-                names[instrument],
+                *name,
                 egui::FontId::proportional(12.0),
                 Color32::from_rgb(0xd0, 0xd6, 0xe0),
             );
@@ -378,7 +378,7 @@ impl App {
         let len = self.panel.rows[row].len[pat].clamp(1, 16);
         let mut out = String::new();
         out.push_str("F38-DRUM-COPY v2\n");
-        let shuffle = self.panel.rows[row].shuffle[pat as usize];
+        let shuffle = self.panel.rows[row].shuffle[pat];
         out.push_str(&format!(
             "machine:{} row:{} pattern:{} len:{} shuffle:{}\n",
             if is808 { "808" } else { "909" },
@@ -438,7 +438,9 @@ impl App {
         let Some(machine) = machine else { return };
         let Some(clip_row) = clip_row else { return };
         let Some(clip_len) = clip_len else { return };
-        let Some(clip_shuffle) = clip_shuffle else { return };
+        let Some(clip_shuffle) = clip_shuffle else {
+            return;
+        };
         if machine != if is808 { "808" } else { "909" } {
             return;
         }
@@ -481,10 +483,10 @@ impl App {
     fn drum_copy(&mut self, row: usize, editor: &mut DrumStepEditor) {
         let is808 = row == 2;
         let text = self.drum_serialize(row);
-        if let Ok(mut cb) = Clipboard::new() {
-            if cb.set_text(text).is_ok() {
-                editor.clipboard_has = Some((if is808 { "808".into() } else { "909".into() }, row));
-            }
+        if let Ok(mut cb) = Clipboard::new()
+            && cb.set_text(text).is_ok()
+        {
+            editor.clipboard_has = Some((if is808 { "808".into() } else { "909".into() }, row));
         }
     }
 
@@ -502,7 +504,7 @@ impl App {
         }
         // Check whether the clipboard content matches this machine/row before
         // attempting to apply, so we don't silently ignore unrelated clipboard data.
-        let usable = text.lines().nth(1).map_or(false, |meta| {
+        let usable = text.lines().nth(1).is_some_and(|meta| {
             let mut machine = None;
             let mut clip_row: Option<usize> = None;
             for token in meta.split_whitespace() {

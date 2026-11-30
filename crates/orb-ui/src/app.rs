@@ -233,6 +233,8 @@ pub struct App {
     /// One TR-808 / TR-909 step-grid editor per drum machine.
     pub(crate) drum_editor: [Option<crate::drum_editor::DrumStepEditor>; 2],
     pub(crate) drum_editor_serial: [u32; 2],
+    /// The visual prototype of the stereo output mastering rack.
+    pub(crate) master_rack: crate::masterrack::MasterRack,
     /// What the info window drew last (`App::info_shown`).
     pub(crate) info_shown: Option<crate::info::SongInfo>,
     pub(crate) events_seen: usize,
@@ -260,7 +262,7 @@ impl App {
             Settings::load()
         };
         let ctls = layout::controls_for(settings.ui_variant);
-        let this = Self {
+        let mut this = Self {
             panel,
             link: None,
             samples: None,
@@ -314,6 +316,7 @@ impl App {
             tb303_editor_serial: [0, 0],
             drum_editor: [None, None],
             drum_editor_serial: [0, 0],
+            master_rack: crate::masterrack::MasterRack::default(),
             info_shown: None,
             events_seen: 0,
             allow_close: false,
@@ -332,6 +335,7 @@ impl App {
         art::set_grain(this.settings.grain_color.transform(this.settings.grain_hue));
         art::set_desk_texture(this.settings.desk_texture);
         art::set_wood_border(this.settings.wood_border);
+        this.master_rack.texture = this.settings.rack_texture;
         this
     }
 
@@ -910,7 +914,7 @@ pub fn flush_part_textures(ctx: &egui::Context) {
     });
 }
 
-fn paint_part_rotated(ui: &Ui, name: &str, rect: Rect, rot: Option<(f32, Vec2)>) {
+pub(crate) fn paint_part_rotated(ui: &Ui, name: &str, rect: Rect, rot: Option<(f32, Vec2)>) {
     paint_part_with(ui, name, rect, rot, Color32::WHITE);
 }
 
@@ -1284,6 +1288,21 @@ impl App {
         self.patterns_overview_ui(&ctx);
         self.tb303_editor_ui(&ctx);
         self.drum_editor_ui(&ctx);
+        if let Some(link) = &mut self.link {
+            self.master_rack.meters = link.player().snapshot().master_rack_meters;
+        }
+        if crate::masterrack::show(&ctx, &mut self.master_rack) {
+            self.send_rack();
+        }
+        if self.master_rack.texture != self.settings.rack_texture {
+            self.settings.rack_texture = self.master_rack.texture;
+            if let Err(e) = self.settings.save() {
+                self.fail(e);
+            }
+        }
+        if let Some(request) = self.master_rack.request.take() {
+            self.rack_request(request);
+        }
         self.poll_export(&ctx);
         self.update_title(&ctx);
         self.close_if_allowed(&ctx);
@@ -1759,6 +1778,8 @@ impl App {
                 || id == "tb303_2.back"
             {
                 self.open_tb303_editor(1);
+            } else if id.starts_with("master.") {
+                self.master_rack.open = true;
             } else if !(id.starts_with("pattern") && id.ends_with(".shuffle")) {
                 self.open_automation_editor(id);
             }
@@ -2125,10 +2146,10 @@ impl App {
                 continue;
             }
             if !is808 && self.middle_button_pressed_over(ui, &r) {
-                if let Some(p) = Self::press_origin(ui, view) {
-                    if let Some(step) = behavior::tr909_step(p.x - origin.0) {
-                        self.panel.set_step909(step, 3);
-                    }
+                if let Some(p) = Self::press_origin(ui, view)
+                    && let Some(step) = behavior::tr909_step(p.x - origin.0)
+                {
+                    self.panel.set_step909(step, 3);
                 }
                 g.down = down;
                 ui.data_mut(|d| d.insert_temp(gid, g));
@@ -2347,19 +2368,22 @@ mod geometry_tests {
     #[test]
     fn grain_hue_rotate_preserves_neutrals_and_shifts_hues() {
         let mut image = egui::ColorImage {
-            size: [3, 1],
-            source_size: egui::Vec2::new(3.0, 1.0),
+            size: [4, 1],
+            source_size: egui::Vec2::new(4.0, 1.0),
             pixels: vec![
                 egui::Color32::from_gray(120),
                 egui::Color32::BLACK,
+                egui::Color32::from_rgb(0x40, 0x48, 0x58),
                 egui::Color32::from_rgb(0x21, 0x3a, 0x80),
             ],
         };
         rotate_hue(&mut image, 120.0);
         assert_eq!(image.pixels[0], egui::Color32::from_gray(120));
         assert_eq!(image.pixels[1], egui::Color32::BLACK);
-        // The blue-gray shifts away from blue toward green-ish; its channels change.
-        assert_ne!(image.pixels[2], egui::Color32::from_rgb(0x21, 0x3a, 0x80));
+        // The blue-gray grain shifts away from blue; its channels change.
+        assert_ne!(image.pixels[2], egui::Color32::from_rgb(0x40, 0x48, 0x58));
+        // A saturated plate color is detail (`is_grain_detail`): it keeps its authored color.
+        assert_eq!(image.pixels[3], egui::Color32::from_rgb(0x21, 0x3a, 0x80));
     }
 
     /// The gray grain desaturates to equal channels while keeping the lightness.
