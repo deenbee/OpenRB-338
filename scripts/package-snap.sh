@@ -100,6 +100,9 @@ parts:
       - libasound2
       - libasound2-plugins
       - libxkbcommon-x11-0
+      # the binary is built with cpal's native PipeWire and PulseAudio hosts
+      - libpipewire-0.3-0
+      - libpulse0
 EOF
 
 # the license field must be an SPDX id: take it from the workspace's Cargo.toml
