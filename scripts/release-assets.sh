@@ -3,7 +3,7 @@
 #
 #   scripts/release-assets.sh DIR v2026.1028.1930
 #
-# DIR holds the downloaded artifacts of release.yml, flat. The 12 files that a release has
+# DIR holds the downloaded artifacts of release.yml, flat. The 14 files that a release has
 # must all be there, and nothing else (a missing package fails the release instead of
 # shipping without it):
 #   OpenRB-F38-<version>-<target>.tar.gz   x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu,
@@ -12,6 +12,7 @@
 #   OpenRB-F38-<version>-<target>.dmg     x86_64-apple-darwin, aarch64-apple-darwin
 #   OpenRB-F38-<version>-<x64|arm64>-setup.exe
 #   OpenRB-F38-<version>-<x86_64|aarch64>.AppImage
+#   OpenRB-F38-<version>-<amd64|arm64>.snap
 # SHA256SUMS.txt lists them by name, sorted, in the format of `sha256sum -c`.
 set -euo pipefail
 
@@ -37,6 +38,8 @@ expected=(
     "$p-arm64-setup.exe"
     "$p-x86_64.AppImage"
     "$p-aarch64.AppImage"
+    "$p-amd64.snap"
+    "$p-arm64.snap"
 )
 
 fail=0

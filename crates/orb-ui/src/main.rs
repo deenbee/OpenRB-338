@@ -236,17 +236,35 @@ fn main() -> eframe::Result {
         sample_rate: settings.audio_sample_rate,
     };
     // The window starts maximized; an explicit --size opens at that size instead.
+    let main_window = orb_ui::app::MainWindow {
+        // the menu bar is above the panel
+        inner_size: egui::vec2(size[0], size[1] + MENU_H),
+        // The minimum is half the native panel size (decision task-040).
+        min_inner_size: egui::vec2(PANEL_W / 2.0, PANEL_H / 2.0 + MENU_H),
+        maximized: !sized,
+    };
+    // While the startup worker runs, the window is a borderless splash in the middle of the
+    // screen with the animated wordmark; it becomes the main window when the panel is ready.
+    // A demo starts at once and a screenshot wants the final window from the first frame.
+    let splash = !demo && shot.is_none();
     let viewport = egui::ViewportBuilder::default()
         .with_title("OpenRB-F38")
         .with_app_id("OpenRB-338")
-        .with_icon(Arc::new(orb_ui::art::app_icon(256)))
-        // the menu bar is above the panel
-        .with_inner_size([size[0], size[1] + MENU_H])
-        // The minimum is half the native panel size (decision task-040).
-        .with_min_inner_size([PANEL_W / 2.0, PANEL_H / 2.0 + MENU_H])
-        .with_maximized(!sized);
+        .with_icon(Arc::new(orb_ui::art::app_icon(256)));
+    let viewport = if splash {
+        viewport
+            .with_inner_size(orb_ui::app::SPLASH_SIZE)
+            .with_resizable(false)
+            .with_decorations(false)
+    } else {
+        viewport
+            .with_inner_size(main_window.inner_size)
+            .with_min_inner_size(main_window.min_inner_size)
+            .with_maximized(main_window.maximized)
+    };
     let mut options = eframe::NativeOptions {
         viewport,
+        centered: splash,
         ..Default::default()
     };
     options.wgpu_options.wgpu_setup = wgpu_setup();
@@ -297,6 +315,9 @@ fn main() -> eframe::Result {
                 let (ready_tx, ready_rx) = mpsc::channel();
                 let (stop_tx, stop_rx) = mpsc::channel();
                 app.wait_for_startup(ready_rx, stop_tx, startup_ui);
+                if splash {
+                    app.splash_until_ready(main_window);
+                }
                 std::thread::Builder::new()
                     .name("orb-startup".into())
                     .spawn(move || {

@@ -3,21 +3,11 @@ use std::path::{Path, PathBuf};
 
 use orb_ui_art::layout::{PANEL_H, PANEL_W, layout};
 use orb_ui_art::parts::all_parts;
-use orb_ui_art::{check_parts, generate};
+use orb_ui_art::{HAND_DRAWN, check_parts, generate};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
-
-/// The desk textures besides the default `desk_tile` (Options > desk texture): drawn by hand
-/// in assets/ui, not by the generator.
-const HAND_DRAWN: [&str; 5] = [
-    "desk_tile_brushed.svg",
-    "desk_tile_carbon.svg",
-    "desk_tile_coarse.svg",
-    "desk_tile_dots.svg",
-    "desk_tile_houndstooth.svg",
-];
 
 /// The committed assets/ui equals what the generator writes (run
 /// `cargo run -p orb-ui-art -- gen` after changing the art), apart from the hand-drawn files.

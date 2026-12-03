@@ -2,7 +2,8 @@
 //! `orb_engine::master_rack`.
 //!
 //! The faceplate follows the look of the classic mastering consoles: dark brushed plates with
-//! screws, round knobs (the TB-303 knob art of the panel), a live EQ curve with draggable band
+//! screws, round knobs (the panel's knob art: the TR-808's red knob with TEXTURE OFF, the
+//! TR-909's with TEXTURE 1, the TB-303's with TEXTURE 2), a live EQ curve with draggable band
 //! handles, LED meters, and the wood cheeks of the main panel at both sides in the wood the
 //! user chose in the settings. While the rack is in bypass the classic ReBirth sound is
 //! untouched (see `docs/master_rack.md`).
@@ -14,10 +15,12 @@ use eframe::egui::{
     Ui, Vec2, pos2, vec2,
 };
 use orb_engine::master_rack::{
-    EQ_BANDS, EqTarget, MasterRackMeters, MasterRackSettings, band_response_db, response_db,
+    Cartridge, CutSettings, EQ_BANDS, EqTarget, MasterEqSettings, MasterRackMeters,
+    MasterRackSettings, VinylSettings, band_response_db, response_db,
 };
 
 use crate::app::{paint_part, paint_part_rotated};
+use crate::settings::RackTexture;
 use crate::{art, behavior};
 
 // ---- colors -------------------------------------------------------------------------------
@@ -91,10 +94,16 @@ pub struct MasterRack {
     pub eq_band: usize,
     /// What the window asks the app for (the Load and Save buttons).
     pub request: Option<FileRequest>,
-    /// Whether the window is drawn on the desk texture (the setting `rack_texture`).
-    pub texture: bool,
+    /// The module plates' surface (the TEXTURE switch; the setting `rack_texture`).
+    pub texture: RackTexture,
     /// The peak holds of the output meters (dB): left, right.
     hold: [f32; 2],
+    /// The limiter's output meter shows VU (RMS, slow) instead of peaks.
+    meter_vu: bool,
+    /// The limiter meter's levels (dB) with their ballistics: left, right.
+    meter_db: [f32; 2],
+    /// How long the OVER light stays on, in seconds.
+    over: f32,
 }
 
 impl Default for MasterRack {
@@ -109,8 +118,11 @@ impl Default for MasterRack {
             meters: MasterRackMeters::default(),
             eq_band: 1,
             request: None,
-            texture: true,
+            texture: RackTexture::default(),
             hold: [-90.0; 2],
+            meter_vu: false,
+            meter_db: [-90.0; 2],
+            over: 0.0,
         }
     }
 }
@@ -162,6 +174,240 @@ fn on(f: impl FnOnce(&mut MasterRackSettings)) -> MasterRackSettings {
     };
     f(&mut s);
     s
+}
+
+/// A factory preset of the EQ unit alone: it replaces the EQ's settings and leaves the rest of
+/// the rack as it is. There are no user EQ presets: what is stored is the whole rack.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EqPreset {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub eq: MasterEqSettings,
+}
+
+/// An EQ from the defaults (every band on and flat, cuts off), changed by `f`.
+fn eq_with(f: impl FnOnce(&mut MasterEqSettings)) -> MasterEqSettings {
+    let mut eq = MasterEqSettings::default();
+    f(&mut eq);
+    eq
+}
+
+/// Sets EQ band `i` (0 low shelf, 1 to 4 bells, 5 high shelf).
+fn eq_band(eq: &mut MasterEqSettings, i: usize, freq: f32, gain_db: f32, q: f32) {
+    let b = &mut eq.bands[i];
+    b.enabled = true;
+    b.freq = freq;
+    b.gain_db = gain_db;
+    b.q = q;
+}
+
+/// Switches a cut filter of the EQ on.
+fn eq_cut(cut: &mut CutSettings, freq: f32, steep: bool) {
+    cut.enabled = true;
+    cut.freq = freq;
+    cut.steep = steep;
+}
+
+/// The EQ unit's factory presets; the first is the flat EQ.
+pub fn eq_presets() -> Vec<EqPreset> {
+    vec![
+        EqPreset {
+            name: "Flat",
+            description: "Every band at 0 dB, no cuts.",
+            eq: MasterEqSettings::default(),
+        },
+        EqPreset {
+            name: "Smile (Loudness)",
+            description: "Lows and highs up, a wide dip in the mids.",
+            eq: eq_with(|eq| {
+                eq_band(eq, 0, 80.0, 3.5, 0.71);
+                eq_band(eq, 2, 900.0, -2.0, 0.6);
+                eq_band(eq, 5, 10_000.0, 3.5, 0.71);
+            }),
+        },
+        EqPreset {
+            name: "Warm Low End",
+            description: "A round bottom, less boxiness, softer top.",
+            eq: eq_with(|eq| {
+                eq_band(eq, 0, 90.0, 2.5, 0.71);
+                eq_band(eq, 1, 250.0, -1.5, 1.0);
+                eq_band(eq, 5, 11_000.0, -1.0, 0.71);
+            }),
+        },
+        EqPreset {
+            name: "Air & Sparkle",
+            description: "Open top end, the sub rumble cut.",
+            eq: eq_with(|eq| {
+                eq_cut(&mut eq.low_cut, 30.0, false);
+                eq_band(eq, 4, 4_500.0, 1.0, 0.9);
+                eq_band(eq, 5, 12_000.0, 3.0, 0.71);
+            }),
+        },
+        EqPreset {
+            name: "Acid Bite (303)",
+            description: "The 303's squelch forward: upper mids up, low mids down.",
+            eq: eq_with(|eq| {
+                eq_band(eq, 0, 80.0, 1.0, 0.71);
+                eq_band(eq, 1, 300.0, -2.0, 1.0);
+                eq_band(eq, 2, 1_200.0, 2.5, 1.2);
+                eq_band(eq, 3, 3_200.0, 2.0, 1.4);
+            }),
+        },
+        EqPreset {
+            name: "808 Sub Boom",
+            description: "Deep sub, a clean low end, the mud taken out.",
+            eq: eq_with(|eq| {
+                eq_cut(&mut eq.low_cut, 25.0, true);
+                eq_band(eq, 0, 60.0, 3.5, 0.71);
+                eq_band(eq, 1, 200.0, -2.0, 1.2);
+            }),
+        },
+        EqPreset {
+            name: "909 Punch",
+            description: "Kick weight and click, less cardboard.",
+            eq: eq_with(|eq| {
+                eq_band(eq, 1, 100.0, 2.0, 1.4);
+                eq_band(eq, 2, 450.0, -2.0, 1.0);
+                eq_band(eq, 4, 3_500.0, 2.5, 1.2);
+            }),
+        },
+        EqPreset {
+            name: "Mud Cleanup",
+            description: "Low mids cut, the infrasonics gone.",
+            eq: eq_with(|eq| {
+                eq_cut(&mut eq.low_cut, 35.0, false);
+                eq_band(eq, 1, 300.0, -3.0, 0.9);
+                eq_band(eq, 2, 600.0, -1.5, 1.2);
+            }),
+        },
+        EqPreset {
+            name: "Wide Top (Mid/Side)",
+            description: "The sides brighter, the bass of the sides down (mono low end).",
+            eq: eq_with(|eq| {
+                eq_band(eq, 0, 120.0, -3.0, 0.71);
+                eq.bands[0].target = EqTarget::Side;
+                eq_band(eq, 4, 6_500.0, 2.5, 0.8);
+                eq.bands[4].target = EqTarget::Side;
+                eq_band(eq, 5, 12_000.0, 2.0, 0.71);
+                eq.bands[5].target = EqTarget::Side;
+            }),
+        },
+        EqPreset {
+            name: "Dark Tape",
+            description: "Rolled-off highs, a little body.",
+            eq: eq_with(|eq| {
+                eq_band(eq, 0, 100.0, 1.5, 0.71);
+                eq_band(eq, 3, 2_500.0, -1.0, 1.0);
+                eq_band(eq, 5, 8_000.0, -4.0, 0.71);
+            }),
+        },
+        EqPreset {
+            name: "Lo-Fi Radio",
+            description: "A narrow band with a nasal peak.",
+            eq: eq_with(|eq| {
+                eq_cut(&mut eq.low_cut, 300.0, true);
+                eq_cut(&mut eq.high_cut, 4_000.0, true);
+                eq_band(eq, 2, 1_500.0, 4.0, 1.0);
+            }),
+        },
+        EqPreset {
+            name: "Telephone",
+            description: "The phone line's band, 400 Hz to 3.4 kHz.",
+            eq: eq_with(|eq| {
+                eq_cut(&mut eq.low_cut, 400.0, true);
+                eq_cut(&mut eq.high_cut, 3_400.0, true);
+                eq_band(eq, 3, 1_800.0, 6.0, 1.0);
+            }),
+        },
+    ]
+}
+
+/// A factory preset of the ORB-Vinyl unit alone: it replaces the unit's settings (its ACTIVE
+/// switch aside) and leaves the rest of the rack as it is. Like the EQ's, there are no user
+/// ones: what is stored is the whole rack.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VinylPreset {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub vinyl: VinylSettings,
+}
+
+/// The ORB-Vinyl unit's settings: the cartridge, the knobs in the order CRACKLE, DENSITY, HISS,
+/// RUMBLE, WOW, FLUTTER, WEAR, and the speed (mix 100 %, the unit on).
+fn vinyl(cartridge: Cartridge, knobs: [f32; 7], rpm45: bool) -> VinylSettings {
+    let [crackle, density, hiss, rumble, wow, flutter, wear] = knobs;
+    VinylSettings {
+        enabled: true,
+        cartridge,
+        crackle,
+        density,
+        hiss,
+        rumble,
+        wow,
+        flutter,
+        wear,
+        rpm45,
+        mix: 1.0,
+    }
+}
+
+/// The ORB-Vinyl unit's factory presets; the first is the unit's defaults.
+pub fn vinyl_presets() -> Vec<VinylPreset> {
+    use Cartridge::*;
+    vec![
+        VinylPreset {
+            name: "Default",
+            description: "A played record on a good deck.",
+            vinyl: VinylSettings {
+                enabled: true,
+                ..VinylSettings::default()
+            },
+        },
+        VinylPreset {
+            name: "Clean Pressing",
+            description: "A new record: a few ticks, almost no hiss.",
+            vinyl: vinyl(MovingCoil, [0.1, 0.2, 0.1, 0.05, 0.1, 0.1, 0.0], false),
+        },
+        VinylPreset {
+            name: "Dusty Crate",
+            description: "A thrift-shop find: steady crackle and some hiss.",
+            vinyl: vinyl(MovingMagnet, [0.55, 0.5, 0.3, 0.2, 0.3, 0.25, 0.35], false),
+        },
+        VinylPreset {
+            name: "Lo-Fi Beats",
+            description: "Warm, wobbly and soft on top.",
+            vinyl: vinyl(
+                MovingMagnet,
+                [0.6, 0.35, 0.35, 0.25, 0.45, 0.35, 0.5],
+                false,
+            ),
+        },
+        VinylPreset {
+            name: "Warped Record",
+            description: "A record left in the sun: the pitch sways every turn.",
+            vinyl: vinyl(MovingMagnet, [0.4, 0.4, 0.25, 0.3, 0.9, 0.4, 0.4], false),
+        },
+        VinylPreset {
+            name: "Portable Player",
+            description: "A ceramic cartridge in a suitcase player at 45.",
+            vinyl: vinyl(Ceramic, [0.5, 0.5, 0.4, 0.35, 0.5, 0.55, 0.45], true),
+        },
+        VinylPreset {
+            name: "Shellac 78",
+            description: "An old shellac disc: a narrow band and a lot of surface noise.",
+            vinyl: vinyl(Shellac, [0.8, 0.7, 0.7, 0.3, 0.35, 0.35, 0.6], true),
+        },
+        VinylPreset {
+            name: "Worn Out",
+            description: "Played a thousand times: crackle everywhere, the highs gone.",
+            vinyl: vinyl(MovingMagnet, [0.9, 0.85, 0.6, 0.4, 0.4, 0.4, 1.0], false),
+        },
+        VinylPreset {
+            name: "Crackle Only",
+            description: "Just the crackle: no hiss, rumble or pitch movement.",
+            vinyl: vinyl(MovingCoil, [0.7, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0], false),
+        },
+    ]
 }
 
 pub fn factory_presets() -> Vec<Preset> {
@@ -346,7 +592,8 @@ impl<'a> Spec<'a> {
     }
 }
 
-/// A round knob: the panel's TB-303 knob art with a turning pointer. Drag up or down to turn
+/// A round knob: the panel's knob art after the TEXTURE switch (OFF the TR-808's red knob,
+/// 1 the TR-909's, 2 the TB-303's) with a turning pointer. Drag up or down to turn
 /// (Shift: fine), the wheel turns it too, a double click sets the default. `text` replaces the
 /// value text (the AUTO of the release); a knob that is `locked` does not turn. Returns whether
 /// the value changed.
@@ -393,11 +640,19 @@ fn knob(ui: &mut Ui, spec: &Spec, value: &mut f32, text: Option<&str>, locked: b
         );
     }
     let knob_rect = Rect::from_center_size(center, Vec2::splat(KNOB_SIZE));
-    let design_name = if art::part("knob_303_body").is_some() {
-        "knob_303"
-    } else {
-        "knob_22"
+    // the knob art follows the TEXTURE switch: OFF the 808's red knob, 1 the 909's, 2 the 303's
+    let texture = ui
+        .data(|d| d.get_temp::<RackTexture>(texture_id()))
+        .unwrap_or(RackTexture::Off);
+    let wanted = match texture {
+        RackTexture::Off => "knob_808_red",
+        RackTexture::Grain => "knob_909",
+        RackTexture::Desk => "knob_303",
     };
+    let design_name = [wanted, "knob_303"]
+        .into_iter()
+        .find(|name| art::part(&format!("{name}_body")).is_some())
+        .unwrap_or("knob_22");
     let design = art::knob_design(design_name);
     paint_part(ui, &format!("{}_body", design.name), knob_rect);
     let angle = behavior::knob_angle((t * behavior::KNOB_MAX as f32).round() as i32);
@@ -487,22 +742,168 @@ fn choice(ui: &mut Ui, labels: &[&str], current: usize) -> Option<usize> {
     hit
 }
 
-fn screw(painter: &egui::Painter, c: Pos2) {
-    painter.circle_filled(c, 4.0, Color32::from_rgb(0x58, 0x5b, 0x61));
+/// The head of a rack screw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrewHead {
+    /// A flat slot.
+    Slotted,
+    /// A cross.
+    Phillips,
+}
+
+/// The units whose plates are held by Phillips screws; the others have slotted ones.
+const PHILLIPS_UNITS: [&str; 4] = ["METERS", "ORB-EQ1", "ORB-Vinyl", "VCA BUS"];
+
+/// The head of the screws of the unit titled `title`.
+fn screw_head(title: &str) -> ScrewHead {
+    if PHILLIPS_UNITS.iter().any(|p| title.starts_with(p)) {
+        ScrewHead::Phillips
+    } else {
+        ScrewHead::Slotted
+    }
+}
+
+/// A screw's turn (egui temp data under the screw's id): its angle in radians and its spin in
+/// radians a second, which carries on after a drag and slows down.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct ScrewTurn {
+    angle: f32,
+    spin: f32,
+}
+
+/// Radians a screw turns per point of vertical drag.
+const SCREW_TURN_PER_POINT: f32 = 0.06;
+/// How fast a spinning screw slows down (per second, exponential).
+const SCREW_FRICTION: f32 = 2.5;
+
+impl ScrewTurn {
+    /// The angle a screw starts at: from its id, so the screws do not all line up.
+    fn start(id: egui::Id) -> Self {
+        Self {
+            angle: (id.value() % 6283) as f32 / 1000.0,
+            spin: 0.0,
+        }
+    }
+
+    /// One frame of `dt` seconds: `drag` is the vertical drag in points (up turns clockwise)
+    /// while the screw is held, `None` once it is let go. Returns whether it still spins.
+    fn step(&mut self, drag: Option<f32>, dt: f32) -> bool {
+        match drag {
+            Some(dy) => {
+                let da = -dy * SCREW_TURN_PER_POINT;
+                self.angle += da;
+                // the spin it is let go with: the recent speed of the drag
+                if dt > 0.0 {
+                    self.spin = 0.6 * self.spin + 0.4 * da / dt;
+                }
+            }
+            None => {
+                self.angle += self.spin * dt;
+                self.spin *= (-SCREW_FRICTION * dt).exp();
+                if self.spin.abs() < 0.05 {
+                    self.spin = 0.0;
+                }
+            }
+        }
+        self.angle = self.angle.rem_euclid(std::f32::consts::TAU);
+        drag.is_none() && self.spin != 0.0
+    }
+}
+
+/// A rack screw the mouse turns: drag up or down to turn it; let go while it turns and it spins
+/// on, slowing down. Only the look: it holds nothing.
+fn screw(ui: &mut Ui, c: Pos2, id: egui::Id, head: ScrewHead) {
+    let resp = ui.interact(
+        Rect::from_center_size(c, Vec2::splat(12.0)),
+        id,
+        Sense::drag(),
+    );
+    let dt = ui.input(|i| i.stable_dt).min(0.1);
+    let mut turn = ui
+        .data(|d| d.get_temp::<ScrewTurn>(id))
+        .unwrap_or_else(|| ScrewTurn::start(id));
+    let drag = resp.dragged().then(|| resp.drag_delta().y);
+    if turn.step(drag, dt) {
+        ui.ctx().request_repaint();
+    }
+    // the cursor stays the normal one: the screws are a hidden detail
+    ui.data_mut(|d| d.insert_temp(id, turn));
+
+    let painter = ui.painter();
+    let face = if resp.hovered() || resp.dragged() {
+        Color32::from_rgb(0x64, 0x67, 0x6e)
+    } else {
+        Color32::from_rgb(0x58, 0x5b, 0x61)
+    };
+    painter.circle_filled(c, 4.0, face);
     painter.circle_stroke(
         c,
         4.0,
         Stroke::new(1.0, Color32::from_rgb(0x1a, 0x1b, 0x1d)),
     );
-    painter.line_segment(
-        [c + vec2(-2.5, 1.5), c + vec2(2.5, -1.5)],
-        Stroke::new(1.2, Color32::from_rgb(0x20, 0x21, 0x24)),
+    // the lamp's glint stays put while the head turns
+    painter.circle_filled(c + vec2(-1.4, -1.5), 1.1, Color32::from_white_alpha(28));
+    let dir = vec2(turn.angle.cos(), turn.angle.sin());
+    let groove = Color32::from_rgb(0x20, 0x21, 0x24);
+    match head {
+        ScrewHead::Slotted => {
+            painter.line_segment([c - dir * 2.9, c + dir * 2.9], Stroke::new(1.2, groove));
+        }
+        ScrewHead::Phillips => {
+            let cross = vec2(-dir.y, dir.x);
+            for d in [dir, cross] {
+                painter.line_segment([c - d * 2.5, c + d * 2.5], Stroke::new(1.1, groove));
+            }
+            painter.circle_filled(c, 0.9, groove);
+        }
+    }
+}
+
+/// Where `rack_ui` leaves the TEXTURE switch for the units (egui temp data).
+fn texture_id() -> egui::Id {
+    egui::Id::unique("master_rack_texture")
+}
+
+/// The lift over a textured plate, so the plate stands off the flat background (the desk's
+/// gradient ends at about the background's color).
+const PLATE_LIFT: Color32 = Color32::from_rgba_premultiplied(14, 14, 14, 14);
+
+/// The panel's grain (`rack_grain`, cut to `r` without stretching) in the Grain Tone.
+fn grain_plate(ui: &Ui, r: Rect) -> Shape {
+    let Some(part) = art::part("rack_grain") else {
+        return Shape::rect_filled(r, 3.0, PLATE);
+    };
+    // the panel's plates take the Grain Tone in the classic skin only (`paint_part_with`)
+    let grain = if art::ui_variant() == crate::settings::UiVariant::Classic {
+        art::grain()
+    } else {
+        art::GrainTransform::None
+    };
+    let units = vec2(part.w, part.h);
+    let pixels = (units * ui.pixels_per_point()).round();
+    let options = egui::TextureOptions::LINEAR;
+    let Some(tex) =
+        crate::app::part_texture(ui.ctx(), part.uri, part.svg, pixels, units, options, grain)
+    else {
+        return Shape::rect_filled(r, 3.0, PLATE);
+    };
+    // a plate bigger than the art takes all of it, slightly stretched
+    let uv = Rect::from_min_max(
+        Pos2::ZERO,
+        pos2(
+            (r.width() / part.w).min(1.0),
+            (r.height() / part.h).min(1.0),
+        ),
     );
+    let mut m = egui::Mesh::with_texture(tex.id);
+    m.add_rect_with_uv(r, uv, Color32::WHITE);
+    Shape::mesh(m)
 }
 
 /// One rack unit: a plate with screws, the unit's name and, when it has one, its on/off switch.
-/// `add` draws the unit's controls and says whether one changed; the result is whether the
-/// switch or a control changed.
+/// The plate is flat, the panel's grain in the Grain Tone (TEXTURE 1) or the desk's surface
+/// (TEXTURE 2), after the rack's TEXTURE switch. `add` draws the unit's controls and says
+/// whether one changed; the result is whether the switch or a control changed.
 fn unit(
     ui: &mut Ui,
     title: &str,
@@ -510,8 +911,19 @@ fn unit(
     add: impl FnOnce(&mut Ui) -> bool,
 ) -> bool {
     let mut changed = false;
+    let texture = ui
+        .data(|d| d.get_temp::<RackTexture>(texture_id()))
+        .unwrap_or(RackTexture::Off);
+    let textured = texture != RackTexture::Off;
+    // the textured plate goes under the controls: its place is reserved now, filled once the
+    // unit's size is known
+    let surface = ui.painter().add(Shape::Noop);
     let out = egui::Frame::new()
-        .fill(PLATE)
+        .fill(if textured {
+            Color32::TRANSPARENT
+        } else {
+            PLATE
+        })
         .stroke(Stroke::new(1.0, PLATE_EDGE))
         .corner_radius(3.0)
         .inner_margin(Margin::symmetric(16, 8))
@@ -532,6 +944,15 @@ fn unit(
         });
     changed |= out.inner;
     let r = out.response.rect;
+    match texture {
+        RackTexture::Off => {}
+        RackTexture::Grain => ui.painter().set(surface, grain_plate(ui, r)),
+        RackTexture::Desk => {
+            let lift = Shape::rect_filled(r, 3.0, PLATE_LIFT);
+            let plate = Shape::Vec(vec![crate::backdrop::surface_shape(ui, r), lift]);
+            ui.painter().set(surface, plate);
+        }
+    }
     let painter = ui.painter();
     painter.line_segment(
         [
@@ -540,13 +961,22 @@ fn unit(
         ],
         Stroke::new(1.0, PLATE_LIGHT),
     );
-    for c in [
+    let head = screw_head(title);
+    for (k, c) in [
         r.left_top() + vec2(8.0, 8.0),
         r.right_top() + vec2(-8.0, 8.0),
         r.left_bottom() + vec2(8.0, -8.0),
         r.right_bottom() + vec2(-8.0, -8.0),
-    ] {
-        screw(painter, c);
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        screw(
+            ui,
+            c,
+            egui::Id::unique(("master_rack_screw", title, k)),
+            head,
+        );
     }
     ui.add_space(6.0);
     changed
@@ -927,8 +1357,25 @@ fn band_strip(ui: &mut Ui, rack: &mut MasterRack, width: f32) {
 
 // ---- the window ---------------------------------------------------------------------------
 
-/// Shows the window. Returns whether a setting changed (the app sends the rack to the player).
-pub fn show(ctx: &egui::Context, rack: &mut MasterRack) -> bool {
+/// The rack window's width, fixed: only its height can be changed.
+pub const WINDOW_W: f32 = 960.0;
+/// The rack window's height when it first opens (less on a short screen) and its least height.
+const WINDOW_H: f32 = 780.0;
+const WINDOW_MIN_H: f32 = 420.0;
+/// How far left of the panel's center the window first opens, in points: centered exactly, it
+/// would sit too squarely on the panel.
+pub const WINDOW_LEFT_OF_CENTER: f32 = 38.0;
+
+/// The center the rack window first opens at: the panel's center, [`WINDOW_LEFT_OF_CENTER`] to
+/// the left.
+pub fn window_start_center(panel: Rect) -> Pos2 {
+    panel.center() - vec2(WINDOW_LEFT_OF_CENTER, 0.0)
+}
+
+/// Shows the window. `panel` is where the main panel is drawn (the window first opens centered
+/// on it, a little to the left). Returns whether a setting changed (the app sends the rack to
+/// the player).
+pub fn show(ctx: &egui::Context, rack: &mut MasterRack, panel: Rect) -> bool {
     if !rack.open {
         return false;
     }
@@ -940,11 +1387,19 @@ pub fn show(ctx: &egui::Context, rack: &mut MasterRack) -> bool {
     for (h, peak) in rack.hold.iter_mut().zip([m.output_peak_l, m.output_peak_r]) {
         *h = to_db(peak).max(*h - 18.0 * dt);
     }
+    rack.meter_step(dt);
+    let height = WINDOW_H.min(panel.height() - 40.0).max(WINDOW_MIN_H);
     egui::Window::new("OpenRB-F38  Master Rack")
         .open(&mut open)
-        .default_size([960.0, 780.0])
-        .min_size([760.0, 420.0])
-        .resizable(true)
+        // the first open only: afterwards the window stays where the user left it
+        .pivot(Align2::CENTER_CENTER)
+        .default_pos(window_start_center(panel))
+        .default_height(height)
+        // the width is fixed; the height follows the user
+        .min_width(WINDOW_W)
+        .max_width(WINDOW_W)
+        .min_height(WINDOW_MIN_H)
+        .resizable([false, true])
         .show(ctx, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -963,15 +1418,10 @@ pub fn show(ctx: &egui::Context, rack: &mut MasterRack) -> bool {
 fn rack_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     let mut changed = false;
     let (left, right) = art::wood_part_names();
-    // the desk surface goes under the units: its place is reserved now, filled once the
-    // frame's size is known
-    let surface = ui.painter().add(Shape::Noop);
+    // the units read it to draw their plates on the desk texture
+    ui.data_mut(|d| d.insert_temp(texture_id(), rack.texture));
     let frame = egui::Frame::new()
-        .fill(if rack.texture {
-            Color32::TRANSPARENT
-        } else {
-            BG
-        })
+        .fill(BG)
         .inner_margin(Margin {
             left: WOOD_W as i8 + 10,
             right: WOOD_W as i8 + 10,
@@ -985,20 +1435,12 @@ fn rack_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
             changed |= meters_unit(ui, rack);
             changed |= input_unit(ui, rack);
             changed |= eq_unit(ui, rack);
+            changed |= vinyl_unit(ui, rack);
             changed |= saturation_unit(ui, rack);
             changed |= compressor_unit(ui, rack);
             changed |= limiter_unit(ui, rack);
         });
     let r = frame.response.rect;
-    if rack.texture {
-        // the desk's tone and pattern (Options), between the cheeks
-        let inner = Rect::from_min_max(
-            pos2(r.min.x + WOOD_W, r.min.y),
-            pos2(r.max.x - WOOD_W, r.max.y),
-        );
-        ui.painter()
-            .set(surface, crate::backdrop::surface_shape(ui, inner));
-    }
     // the wood cheeks, in the wood the user chose
     paint_part(
         ui,
@@ -1028,7 +1470,11 @@ fn header_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
             }
             ui.add_space(10.0);
             // the window's look only: no player change (the app saves it as `rack_texture`)
-            led_switch(ui, "TEXTURE", &mut rack.texture);
+            // each click steps SKIN 1 (flat), 2 (the panel's grain), 3 (the desk's texture)
+            let mut lit = rack.texture != RackTexture::Off;
+            if led_switch(ui, rack.texture.label(), &mut lit) {
+                rack.texture = rack.texture.next();
+            }
             ui.add_space(10.0);
             ui.label(RichText::new("PRESET").size(10.0).color(LABEL));
             let current = if rack.selected_preset < presets.len() {
@@ -1211,15 +1657,59 @@ fn input_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     changed
 }
 
+/// The EQ preset whose settings the EQ has now (its on switch aside), if any.
+fn current_eq_preset(eq: &MasterEqSettings, presets: &[EqPreset]) -> Option<usize> {
+    presets.iter().position(|p| {
+        let mut want = p.eq;
+        want.enabled = eq.enabled;
+        want == *eq
+    })
+}
+
+/// The EQ unit's preset list: a pick replaces the EQ's settings only (the rack's other units
+/// stay, and so does the EQ's ACTIVE switch) and makes the rack's own preset "(custom)".
+fn eq_preset_picker(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+    let mut changed = false;
+    let presets = eq_presets();
+    let current = current_eq_preset(&rack.settings.eq, &presets);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("EQ PRESET").size(10.0).color(LABEL));
+        let text = current.map_or("(custom)", |i| presets[i].name);
+        egui::ComboBox::from_id_salt("master_rack_eq_preset")
+            .selected_text(text)
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                for (i, p) in presets.iter().enumerate() {
+                    let item = ui.selectable_label(current == Some(i), p.name);
+                    if item.on_hover_text(p.description).clicked() {
+                        let on = rack.settings.eq.enabled;
+                        rack.settings.eq = p.eq;
+                        rack.settings.eq.enabled = on;
+                        rack.selected_preset = CUSTOM;
+                        changed = true;
+                    }
+                }
+            });
+        ui.label(
+            RichText::new("Only the EQ changes. Store the whole rack to keep it.")
+                .size(9.5)
+                .color(LABEL),
+        );
+    });
+    changed
+}
+
 fn eq_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     let mut changed = false;
     let mut enabled = rack.settings.eq.enabled;
     changed |= unit(
         ui,
-        "PARAMETRIC EQ  (6 BANDS, STEREO / MID / SIDE)",
+        "ORB-EQ1  (6-BAND PARAMETRIC, STEREO / MID / SIDE)",
         Some(&mut enabled),
         |ui| {
             let mut changed = false;
+            changed |= eq_preset_picker(ui, rack);
+            ui.add_space(4.0);
             let side_w = 3.0 * CELL.x + 8.0;
             let graph_w = (ui.available_width() - side_w - 24.0).max(320.0);
             ui.horizontal_top(|ui| {
@@ -1307,6 +1797,177 @@ fn saturation_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     changed
 }
 
+/// The names of the cartridges on the vinyl unit's selector, in [`Cartridge::ALL`] order.
+const CARTRIDGE_NAMES: [&str; 4] = ["MM", "MC", "CERAMIC", "SHELLAC 78"];
+/// The record labels' colors, one per cartridge.
+const RECORD_LABELS: [Color32; 4] = [
+    Color32::from_rgb(0xc8, 0x3a, 0x2e),
+    Color32::from_rgb(0x2e, 0x6c, 0xc8),
+    Color32::from_rgb(0xe8, 0xa8, 0x4c),
+    Color32::from_rgb(0x8a, 0x5a, 0x2c),
+];
+
+/// The vinyl unit's record: it turns with the rack's `vinyl_turn` (the record turns while the
+/// song plays), its label in the cartridge's color.
+fn record(ui: &mut Ui, turn: f32, label: Color32, on: bool) {
+    let size = 88.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let painter = ui.painter();
+    let c = rect.center();
+    let r = size / 2.0 - 2.0;
+    painter.circle_filled(c + vec2(1.5, 2.0), r, Color32::from_black_alpha(90));
+    painter.circle_filled(c, r, Color32::from_rgb(0x0c, 0x0c, 0x0d));
+    // the grooves
+    let mut g = r - 3.0;
+    let mut i = 0;
+    while g > 17.0 {
+        let shade = if i % 3 == 0 { 0x24 } else { 0x18 };
+        painter.circle_stroke(c, g, Stroke::new(0.6, Color32::from_gray(shade)));
+        g -= 2.2;
+        i += 1;
+    }
+    // the light on the vinyl stays where the lamp is; the label turns
+    let angle = turn * std::f32::consts::TAU;
+    for k in [-1.0f32, 1.0] {
+        let a = -0.8f32 + if k > 0.0 { std::f32::consts::PI } else { 0.0 };
+        let dir = vec2(a.cos(), a.sin());
+        painter.line_segment(
+            [c + dir * 18.0, c + dir * (r - 3.0)],
+            Stroke::new(3.0, Color32::from_white_alpha(10)),
+        );
+    }
+    let label = if on {
+        label
+    } else {
+        label.gamma_multiply(0.45)
+    };
+    painter.circle_filled(c, 14.0, label);
+    let dir = vec2(angle.sin(), -angle.cos());
+    painter.line_segment(
+        [c + dir * 5.0, c + dir * 12.5],
+        Stroke::new(2.0, Color32::from_rgb(0xf4, 0xee, 0xdc)),
+    );
+    painter.circle_filled(c, 2.2, Color32::from_gray(0xc8));
+}
+
+fn vinyl_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+    let mut changed = false;
+    let turn = rack.meters.vinyl_turn;
+    let v = &mut rack.settings.vinyl;
+    let mut enabled = v.enabled;
+    let mut picked = false;
+    let pct: fn(f32) -> String = |x| format!("{:.0} %", x * 100.0);
+    changed |= unit(
+        ui,
+        "ORB-Vinyl  (VINYL SIMULATOR)",
+        Some(&mut enabled),
+        |ui| {
+            let mut changed = false;
+            picked = vinyl_preset_picker(ui, v);
+            changed |= picked;
+            ui.add_space(4.0);
+            let cur = Cartridge::ALL
+                .iter()
+                .position(|c| *c == v.cartridge)
+                .unwrap_or(0);
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.add_space(6.0);
+                    record(ui, turn, RECORD_LABELS[cur], v.enabled);
+                });
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("CARTRIDGE").size(10.0).color(LABEL));
+                        if let Some(k) = choice(ui, &CARTRIDGE_NAMES, cur) {
+                            v.cartridge = Cartridge::ALL[k];
+                            changed = true;
+                        }
+                        ui.add_space(16.0);
+                        ui.label(RichText::new("RPM").size(10.0).color(LABEL));
+                        if let Some(k) = choice(ui, &["33", "45"], usize::from(v.rpm45)) {
+                            v.rpm45 = k == 1;
+                            changed = true;
+                        }
+                    });
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for (label, value, def) in [
+                            ("CRACKLE", &mut v.crackle, 0.4),
+                            ("DENSITY", &mut v.density, 0.4),
+                            ("HISS", &mut v.hiss, 0.25),
+                            ("RUMBLE", &mut v.rumble, 0.2),
+                            ("WOW", &mut v.wow, 0.35),
+                            ("FLUTTER", &mut v.flutter, 0.3),
+                            ("WEAR", &mut v.wear, 0.2),
+                            ("MIX", &mut v.mix, 1.0),
+                        ] {
+                            let spec = Spec::lin(label, 0.0, 1.0, def, pct);
+                            changed |= knob(ui, &spec, value, None, false);
+                        }
+                    });
+                });
+            });
+            ui.label(
+                RichText::new(
+                    "The record turns and crackles while the song plays. Wear: more noise, fewer \
+                 highs, more flutter.",
+                )
+                .size(9.5)
+                .color(LABEL),
+            );
+            changed
+        },
+    );
+    v.enabled = enabled;
+    if picked {
+        rack.selected_preset = CUSTOM;
+    }
+    changed
+}
+
+/// The ORB-Vinyl preset whose settings the unit has now (its ACTIVE switch aside), if any.
+fn current_vinyl_preset(v: &VinylSettings, presets: &[VinylPreset]) -> Option<usize> {
+    presets.iter().position(|p| {
+        let mut want = p.vinyl;
+        want.enabled = v.enabled;
+        want == *v
+    })
+}
+
+/// The ORB-Vinyl unit's preset list: a pick replaces the unit's settings only (its ACTIVE switch
+/// and the rest of the rack stay). Returns whether one was picked.
+fn vinyl_preset_picker(ui: &mut Ui, v: &mut VinylSettings) -> bool {
+    let mut picked = false;
+    let presets = vinyl_presets();
+    let current = current_vinyl_preset(v, &presets);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("VINYL PRESET").size(10.0).color(LABEL));
+        let text = current.map_or("(custom)", |i| presets[i].name);
+        egui::ComboBox::from_id_salt("master_rack_vinyl_preset")
+            .selected_text(text)
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                for (i, p) in presets.iter().enumerate() {
+                    let item = ui.selectable_label(current == Some(i), p.name);
+                    if item.on_hover_text(p.description).clicked() {
+                        let on = v.enabled;
+                        *v = p.vinyl;
+                        v.enabled = on;
+                        picked = true;
+                    }
+                }
+            });
+        ui.label(
+            RichText::new("Only ORB-Vinyl changes. Store the whole rack to keep it.")
+                .size(9.5)
+                .color(LABEL),
+        );
+    });
+    picked
+}
+
 fn compressor_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     let mut changed = false;
     let c = &mut rack.settings.compressor;
@@ -1357,7 +2018,7 @@ fn limiter_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     let mut enabled = l.enabled;
     changed |= unit(
         ui,
-        "LOOKAHEAD LIMITER / MAXIMIZER",
+        "ORB-LIMAX  (LOOKAHEAD LIMITER / MAXIMIZER)",
         Some(&mut enabled),
         |ui| {
             let mut changed = false;
@@ -1369,26 +2030,185 @@ fn limiter_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
                 changed |= knob(ui, &spec, &mut l.ceiling_db, None, false);
                 let spec = Spec::log("RELEASE", 10.0, 200.0, 50.0, fmt_ms);
                 changed |= knob(ui, &spec, &mut l.release_ms, None, false);
-                ui.add_space(20.0);
+                ui.add_space(14.0);
+                // the soft clip: its switch over its AMOUNT knob
                 ui.vertical(|ui| {
-                    ui.add_space(10.0);
-                    changed |= led_switch(ui, "TRUE PEAK", &mut l.true_peak);
                     ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(concat!(
-                            "Adds 1.5 ms of latency; the peaks between samples stay under the ",
-                            "ceiling."
-                        ))
-                        .size(9.5)
-                        .color(LABEL),
-                    );
+                    changed |= led_switch(ui, "SOFT CLIP", &mut l.soft_clip);
+                    let spec =
+                        Spec::lin("AMOUNT", 0.0, 1.0, 0.5, |v| format!("{:.0} %", v * 100.0));
+                    changed |= knob(ui, &spec, &mut l.soft_clip_amount, None, !l.soft_clip);
                 });
+                ui.add_space(14.0);
+                // the meter's mode: PEAK or VU
+                ui.vertical(|ui| {
+                    ui.add_space(22.0);
+                    let mut peak = !rack.meter_vu;
+                    if led_switch(ui, "PEAK", &mut peak) {
+                        rack.meter_vu = false;
+                    }
+                    ui.add_space(6.0);
+                    let mut vu = rack.meter_vu;
+                    if led_switch(ui, "VU", &mut vu) {
+                        rack.meter_vu = true;
+                    }
+                });
+                ui.add_space(10.0);
+                output_meter(ui, rack.meter_db, rack.over > 0.0, rack.meter_vu);
+            });
+            ui.horizontal(|ui| {
+                changed |= led_switch(ui, "TRUE PEAK", &mut l.true_peak);
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(concat!(
+                        "Adds 1.5 ms of latency; the peaks between samples stay under the ",
+                        "ceiling. Soft clip rounds the peaks off before the limiter."
+                    ))
+                    .size(9.5)
+                    .color(LABEL),
+                );
             });
             changed
         },
     );
-    l.enabled = enabled;
+    rack.settings.limiter.enabled = enabled;
     changed
+}
+
+/// The scale marks of the limiter's output meter, evenly spaced (so the top of the range, where
+/// mastering happens, gets most of the room).
+const METER_MARKS: [f32; 13] = [
+    -32.0, -24.0, -18.0, -12.0, -10.0, -8.0, -6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0,
+];
+
+/// Where `db` sits on the output meter, 0.0 (left end, -32 dB) to 1.0 (right end, +6 dB):
+/// linear between the marks.
+fn meter_pos(db: f32) -> f32 {
+    let n = (METER_MARKS.len() - 1) as f32;
+    if db <= METER_MARKS[0] {
+        return 0.0;
+    }
+    for (i, w) in METER_MARKS.windows(2).enumerate() {
+        if db <= w[1] {
+            return (i as f32 + (db - w[0]) / (w[1] - w[0])) / n;
+        }
+    }
+    1.0
+}
+
+impl MasterRack {
+    /// Moves the limiter meter one frame of `dt` seconds: a peak meter jumps up and falls
+    /// 20 dB a second; a VU follows the RMS level (+3 dB, a sine's VU reading) with a 300 ms
+    /// time constant both ways. OVER lights for 1.5 s once a peak reaches 0 dBFS.
+    fn meter_step(&mut self, dt: f32) {
+        let m = self.meters;
+        let peaks = [m.output_peak_l, m.output_peak_r];
+        let rms = [m.output_rms_l, m.output_rms_r];
+        for i in 0..2 {
+            let cur = &mut self.meter_db[i];
+            if self.meter_vu {
+                let target = to_db(rms[i]) + 3.0;
+                let k = 1.0 - (-dt / 0.3).exp();
+                *cur += (target - *cur) * k;
+            } else {
+                *cur = to_db(peaks[i]).max(*cur - 20.0 * dt);
+            }
+        }
+        if peaks.iter().any(|&p| p >= 1.0) {
+            self.over = 1.5;
+        } else {
+            self.over = (self.over - dt).max(0.0);
+        }
+    }
+}
+
+/// The limiter's output meter, after the rack meters of the hardware racks: a dark display with
+/// the scale "OUTPUT LEVEL IN dB", an OVER light, and an L and an R row of LEDs from -32 to
+/// +6 dB (green, yellow from -6, red above 0).
+fn output_meter(ui: &mut Ui, db: [f32; 2], over: bool, vu: bool) {
+    const SEGMENTS: usize = 38;
+    let width = ui.available_width().clamp(260.0, 400.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 84.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 4.0, WELL);
+    p.rect_stroke(rect, 4.0, Stroke::new(1.0, PLATE_EDGE), StrokeKind::Inside);
+    let title = if vu {
+        "OUTPUT LEVEL IN dB  (VU)"
+    } else {
+        "OUTPUT LEVEL IN dB"
+    };
+    p.text(
+        rect.min + vec2(12.0, 9.0),
+        Align2::LEFT_TOP,
+        title,
+        FontId::proportional(10.0),
+        LABEL,
+    );
+    // the OVER light
+    let over_rect =
+        Rect::from_min_size(pos2(rect.max.x - 58.0, rect.min.y + 6.0), vec2(46.0, 15.0));
+    p.rect_filled(over_rect, 2.0, if over { RED } else { OFF_LED });
+    p.text(
+        over_rect.center(),
+        Align2::CENTER_CENTER,
+        "OVER",
+        FontId::proportional(10.0),
+        if over { CREAM } else { LABEL },
+    );
+    // the two rows of LEDs, with L and R at their right
+    let bars = Rect::from_min_max(
+        pos2(rect.min.x + 12.0, rect.min.y + 28.0),
+        pos2(rect.max.x - 26.0, rect.min.y + 58.0),
+    );
+    let seg_w = bars.width() / SEGMENTS as f32;
+    let row_h = 12.0;
+    for (row, (level, name)) in db.iter().zip(["L", "R"]).enumerate() {
+        let y = bars.min.y + row as f32 * (row_h + 4.0);
+        for i in 0..SEGMENTS {
+            let f = (i as f32 + 0.5) / SEGMENTS as f32;
+            // the level this segment stands for, by the meter's own scale
+            let lit = meter_pos(*level) >= f;
+            let at = (i as f32 + 1.0) / SEGMENTS as f32;
+            let color = if at > meter_pos(0.0) + 1e-3 {
+                RED
+            } else if at > meter_pos(-6.0) + 1e-3 {
+                YELLOW
+            } else {
+                GREEN
+            };
+            let x = bars.min.x + i as f32 * seg_w;
+            let seg = Rect::from_min_size(pos2(x + 0.75, y), vec2(seg_w - 1.5, row_h));
+            let fill = if lit {
+                color
+            } else {
+                color.gamma_multiply(0.16)
+            };
+            p.rect_filled(seg, 1.0, fill);
+        }
+        p.text(
+            pos2(bars.max.x + 13.0, y + row_h / 2.0),
+            Align2::CENTER_CENTER,
+            name,
+            FontId::proportional(10.0),
+            CREAM,
+        );
+    }
+    // the scale under the rows
+    for mark in METER_MARKS {
+        let x = bars.min.x + meter_pos(mark) * bars.width();
+        let text = if mark > 0.0 {
+            format!("+{mark:.0}")
+        } else {
+            format!("{mark:.0}")
+        };
+        p.text(
+            pos2(x, bars.max.y + 6.0),
+            Align2::CENTER_TOP,
+            text,
+            FontId::proportional(9.0),
+            LABEL,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1426,6 +2246,166 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), names.len(), "preset names are unique");
+    }
+
+    #[test]
+    fn the_eq_presets_are_in_range_named_once_and_the_first_is_flat() {
+        let presets = eq_presets();
+        assert_eq!(presets[0].eq, MasterEqSettings::default());
+        let mut names: Vec<_> = presets.iter().map(|p| p.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), presets.len());
+        for p in &presets {
+            let eq = &p.eq;
+            assert!(eq.enabled, "{}", p.name);
+            for b in &eq.bands {
+                assert!((20.0..=20_000.0).contains(&b.freq), "{}", p.name);
+                assert!((-12.0..=12.0).contains(&b.gain_db), "{}", p.name);
+                assert!((0.3..=10.0).contains(&b.q), "{}", p.name);
+            }
+            assert!((20.0..=400.0).contains(&eq.low_cut.freq), "{}", p.name);
+            assert!(
+                (3_000.0..=20_000.0).contains(&eq.high_cut.freq),
+                "{}",
+                p.name
+            );
+            // every preset is what it says once it is in a rack
+            let s = MasterRackSettings {
+                eq: p.eq,
+                ..Default::default()
+            };
+            assert_eq!(
+                crate::rack_file::from_text(&crate::rack_file::to_text(&s))
+                    .unwrap()
+                    .eq,
+                p.eq
+            );
+        }
+        // every preset but the flat one changes the sound
+        for p in &presets[1..] {
+            let s = MasterRackSettings {
+                eq: p.eq,
+                ..Default::default()
+            };
+            let moved = [60.0, 300.0, 1_500.0, 5_000.0, 12_000.0]
+                .iter()
+                .any(|&f| response_db(&s, f).abs() > 0.5);
+            assert!(moved, "{}", p.name);
+        }
+    }
+
+    #[test]
+    fn the_eq_picker_finds_the_preset_the_eq_has() {
+        let presets = eq_presets();
+        let mut eq = presets[4].eq;
+        assert_eq!(current_eq_preset(&eq, &presets), Some(4));
+        // the on switch does not matter
+        eq.enabled = false;
+        assert_eq!(current_eq_preset(&eq, &presets), Some(4));
+        // a turned knob is no preset's
+        eq.bands[2].gain_db += 0.5;
+        assert_eq!(current_eq_preset(&eq, &presets), None);
+    }
+
+    #[test]
+    fn the_vinyl_presets_are_in_range_named_once_and_survive_a_rbr() {
+        let presets = vinyl_presets();
+        let d = VinylSettings::default();
+        assert_eq!(presets[0].vinyl, VinylSettings { enabled: true, ..d });
+        let mut names: Vec<_> = presets.iter().map(|p| p.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), presets.len());
+        for p in &presets {
+            let v = &p.vinyl;
+            let knobs = [
+                v.crackle, v.density, v.hiss, v.rumble, v.wow, v.flutter, v.wear, v.mix,
+            ];
+            assert!(knobs.iter().all(|k| (0.0..=1.0).contains(k)), "{}", p.name);
+            let s = MasterRackSettings {
+                vinyl: p.vinyl,
+                ..Default::default()
+            };
+            let back = crate::rack_file::from_text(&crate::rack_file::to_text(&s)).unwrap();
+            assert_eq!(back.vinyl, p.vinyl, "{}", p.name);
+        }
+        // every preset is its own sound
+        for (i, a) in presets.iter().enumerate() {
+            for b in &presets[i + 1..] {
+                assert_ne!(a.vinyl, b.vinyl, "{} and {}", a.name, b.name);
+            }
+        }
+        // every cartridge is used
+        for c in Cartridge::ALL {
+            assert!(presets.iter().any(|p| p.vinyl.cartridge == c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn the_vinyl_picker_finds_the_preset_the_unit_has() {
+        let presets = vinyl_presets();
+        let mut v = presets[3].vinyl;
+        assert_eq!(current_vinyl_preset(&v, &presets), Some(3));
+        v.enabled = false;
+        assert_eq!(current_vinyl_preset(&v, &presets), Some(3));
+        v.wow += 0.05;
+        assert_eq!(current_vinyl_preset(&v, &presets), None);
+    }
+
+    #[test]
+    fn the_window_first_opens_38_points_left_of_the_panels_center() {
+        let panel = Rect::from_min_size(pos2(100.0, 50.0), vec2(1200.0, 700.0));
+        assert_eq!(window_start_center(panel), pos2(700.0 - 38.0, 400.0));
+        assert_eq!(WINDOW_LEFT_OF_CENTER, 38.0);
+    }
+
+    #[test]
+    fn a_dragged_screw_turns_and_spins_on_until_it_stops() {
+        let mut t = ScrewTurn::default();
+        // a drag up of 10 points turns it clockwise by 0.6 rad
+        assert!(!t.step(Some(-10.0), 1.0 / 60.0));
+        assert!((t.angle - 10.0 * SCREW_TURN_PER_POINT).abs() < 1e-5);
+        assert!(t.spin > 0.0);
+        // let go: it keeps turning the same way, slower each frame, then stops
+        let mut last = t.angle;
+        let mut speed = f32::MAX;
+        let mut frames = 0;
+        while t.step(None, 1.0 / 60.0) {
+            let moved = (t.angle - last).rem_euclid(std::f32::consts::TAU);
+            assert!(moved > 0.0 && moved <= speed + 1e-6);
+            speed = moved;
+            last = t.angle;
+            frames += 1;
+            assert!(frames < 600, "the screw never stops");
+        }
+        assert!(frames > 10);
+        assert_eq!(t.spin, 0.0);
+        // a drag down turns it the other way
+        let mut t = ScrewTurn::default();
+        t.step(Some(5.0), 1.0 / 60.0);
+        assert!(t.angle > std::f32::consts::PI);
+    }
+
+    #[test]
+    fn some_units_have_phillips_screws_and_the_others_slotted() {
+        assert_eq!(
+            screw_head("ORB-Vinyl  (VINYL SIMULATOR)"),
+            ScrewHead::Phillips
+        );
+        assert_eq!(
+            screw_head("ORB-EQ1  (6-BAND PARAMETRIC, STEREO / MID / SIDE)"),
+            ScrewHead::Phillips
+        );
+        assert_eq!(
+            screw_head("ORB-LIMAX  (LOOKAHEAD LIMITER / MAXIMIZER)"),
+            ScrewHead::Slotted
+        );
+        assert_eq!(screw_head("MASTERING RACK"), ScrewHead::Slotted);
+        assert_eq!(
+            screw_head("TAPE / TRANSFORMER SATURATION"),
+            ScrewHead::Slotted
+        );
     }
 
     #[test]

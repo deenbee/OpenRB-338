@@ -119,6 +119,43 @@ impl ExportFormat {
     }
 }
 
+/// The sample format of a WAV export. Only an export through the Master Rack offers the 24-bit
+/// ones: without the rack the export is the original's render, 16-bit 44.1 kHz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum WavQuality {
+    /// 16-bit 44.1 kHz, as the original exports.
+    Original16,
+    /// 24-bit 44.1 kHz: the rack's output without the rounding to 16 bits.
+    #[default]
+    Hd24k44,
+    /// 24-bit 48 kHz: the same, resampled to 48 kHz (video).
+    Hd24k48,
+}
+
+impl WavQuality {
+    pub const ALL: [WavQuality; 3] = [
+        WavQuality::Original16,
+        WavQuality::Hd24k44,
+        WavQuality::Hd24k48,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WavQuality::Original16 => "16-bit 44.1 kHz",
+            WavQuality::Hd24k44 => "24-bit 44.1 kHz",
+            WavQuality::Hd24k48 => "24-bit 48 kHz",
+        }
+    }
+
+    /// The sample rate of the file, in Hz.
+    pub fn sample_rate(self) -> u32 {
+        match self {
+            WavQuality::Hd24k48 => 48_000,
+            _ => 44_100,
+        }
+    }
+}
+
 /// What a frame of the browser decided.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Poll {
@@ -172,6 +209,8 @@ pub struct Browser {
     path_text: String,
     name: String,
     format: ExportFormat,
+    /// The WAV sample format, when the export offers a choice (the Master Rack is on).
+    wav_quality: Option<WavQuality>,
     show_all: bool,
     entries: Vec<Entry>,
     selected: Option<usize>,
@@ -196,6 +235,16 @@ impl Browser {
     /// A browser for `mode`, starting in the folder of the last file chosen in its kind (songs
     /// and export share one, mods have their own) while it exists, else the songs folder
     /// (songs, export) or the mods folder (mods) of `settings`, else the documents folder.
+    /// Offers the WAV sample formats, `current` chosen (an export through the Master Rack).
+    pub fn offer_wav_quality(&mut self, current: WavQuality) {
+        self.wav_quality = Some(current);
+    }
+
+    /// The WAV sample format chosen, when it was offered.
+    pub fn wav_quality(&self) -> Option<WavQuality> {
+        self.wav_quality
+    }
+
     pub fn new(mode: Mode, settings: &Settings) -> Self {
         let (last, configured) = match mode {
             Mode::ChooseMod => (&settings.last_mod_dir, &settings.mods_dir),
@@ -213,6 +262,7 @@ impl Browser {
             path_text: String::new(),
             name: String::new(),
             format: ExportFormat::Wav,
+            wav_quality: None,
             show_all: false,
             entries: Vec::new(),
             selected: None,
@@ -751,6 +801,18 @@ impl Browser {
                 });
                 if first {
                     ui.memory_mut(|m| m.request_focus(name_id));
+                }
+                if self.format == ExportFormat::Wav
+                    && let Some(current) = self.wav_quality
+                {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("WAV (Master Rack)").color(INK_DIM));
+                        for q in WavQuality::ALL {
+                            if ui.selectable_label(current == q, q.label()).clicked() {
+                                self.wav_quality = Some(q);
+                            }
+                        }
+                    });
                 }
             }
             self.status_and_buttons(ui, settings, &mut poll);

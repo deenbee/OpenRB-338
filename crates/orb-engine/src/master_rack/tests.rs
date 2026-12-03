@@ -794,3 +794,290 @@ fn offline_processing_keeps_the_tail_and_the_ceiling() {
             .all(|v| (v.unsigned_abs() as f64) <= ceiling + 1.0)
     );
 }
+
+// ---- the vinyl simulator ------------------------------------------------------------------
+
+/// A neutral rack with the vinyl unit on, every noise and modulation at `level`.
+fn vinyl_rack(cartridge: Cartridge, level: f32) -> MasterRack {
+    let mut rack = neutral_rack();
+    let v = &mut rack.settings.vinyl;
+    v.enabled = true;
+    v.cartridge = cartridge;
+    v.crackle = level;
+    v.hiss = level;
+    v.rumble = level;
+    v.wow = level;
+    v.flutter = level;
+    v.wear = 0.0;
+    v.mix = 1.0;
+    rack
+}
+
+/// White noise from a fixed seed (for a frequency response).
+fn white(n: usize, amp: f64) -> Vec<f32> {
+    let mut rng = Rng(12345);
+    (0..n).map(|_| (amp * rng.bipolar()) as f32).collect()
+}
+
+#[test]
+fn the_vinyl_unit_is_off_by_default() {
+    assert!(!VinylSettings::default().enabled);
+    assert!(!MasterRackSettings::default().vinyl.enabled);
+}
+
+#[test]
+fn two_vinyl_renders_are_equal() {
+    let render = || {
+        let mut rack = vinyl_rack(Cartridge::Ceramic, 0.8);
+        rack.settings.vinyl.wear = 0.5;
+        let mut l = sine(0.3, 440.0, 0.0, 44_100);
+        let mut r = sine(0.3, 660.0, 0.0, 44_100);
+        run(&mut rack, &mut l, &mut r);
+        (l, r)
+    };
+    let a = render();
+    let b = render();
+    assert!(
+        a.0.iter()
+            .zip(&b.0)
+            .all(|(x, y)| x.to_bits() == y.to_bits())
+    );
+    assert!(
+        a.1.iter()
+            .zip(&b.1)
+            .all(|(x, y)| x.to_bits() == y.to_bits())
+    );
+    // and a reset rack renders the same again
+    let mut rack = vinyl_rack(Cartridge::Ceramic, 0.8);
+    rack.settings.vinyl.wear = 0.5;
+    let mut l = sine(0.3, 440.0, 0.0, 44_100);
+    let mut r = sine(0.3, 660.0, 0.0, 44_100);
+    run(&mut rack, &mut l, &mut r);
+    rack.reset();
+    let mut l2 = sine(0.3, 440.0, 0.0, 44_100);
+    let mut r2 = sine(0.3, 660.0, 0.0, 44_100);
+    run(&mut rack, &mut l2, &mut r2);
+    assert_eq!(l, a.0);
+    assert_eq!(r2, b.1);
+}
+
+#[test]
+fn a_rack_with_the_vinyl_unit_off_is_unchanged() {
+    let input_l = sine(0.4, 220.0, 0.0, 20_000);
+    let input_r = sine(0.4, 330.0, 0.5, 20_000);
+    let mut plain = MasterRack::new();
+    plain.settings.active = true;
+    plain.recalculate_filters();
+    let mut with_off_unit = plain.clone();
+    // settings of a unit that is off do nothing
+    with_off_unit.settings.vinyl = VinylSettings {
+        enabled: false,
+        crackle: 1.0,
+        hiss: 1.0,
+        wear: 1.0,
+        cartridge: Cartridge::Shellac,
+        ..VinylSettings::default()
+    };
+    let (mut a_l, mut a_r) = (input_l.clone(), input_r.clone());
+    let (mut b_l, mut b_r) = (input_l.clone(), input_r.clone());
+    run(&mut plain, &mut a_l, &mut a_r);
+    run(&mut with_off_unit, &mut b_l, &mut b_r);
+    assert_eq!(a_l, b_l);
+    assert_eq!(a_r, b_r);
+    // and a rack in bypass with the unit on leaves the samples alone
+    let mut bypass = vinyl_rack(Cartridge::Shellac, 1.0);
+    bypass.settings.active = false;
+    let (mut c_l, mut c_r) = (input_l.clone(), input_r.clone());
+    run(&mut bypass, &mut c_l, &mut c_r);
+    assert_eq!(c_l, input_l);
+    assert_eq!(c_r, input_r);
+}
+
+#[test]
+fn the_vinyl_unit_delays_the_signal_by_its_latency() {
+    let mut rack = vinyl_rack(Cartridge::MovingCoil, 0.0);
+    rack.settings.vinyl.mix = 0.0;
+    assert_eq!(rack.latency_samples(), VINYL_DELAY);
+    let mut l = vec![0.0f32; 512];
+    l[10] = 0.5;
+    let mut r = l.clone();
+    run(&mut rack, &mut l, &mut r);
+    // dry only, nothing modulated: the impulse moved by exactly the delay
+    assert_eq!(l[10 + VINYL_DELAY], 0.5);
+    assert_eq!(l.iter().filter(|v| **v != 0.0).count(), 1);
+}
+
+#[test]
+fn the_record_makes_noise_while_it_plays_and_none_while_stopped() {
+    let mut rack = vinyl_rack(Cartridge::MovingMagnet, 1.0);
+    let mut l = vec![0.0f32; 44_100];
+    let mut r = l.clone();
+    run(&mut rack, &mut l, &mut r);
+    let playing = rms(&l[22_050..]);
+    assert!(
+        db(playing) > -60.0,
+        "noise while playing: {:.1} dB",
+        db(playing)
+    );
+
+    let mut stopped = vinyl_rack(Cartridge::MovingMagnet, 1.0);
+    stopped.transport_playing = false;
+    let mut l = vec![0.0f32; 44_100];
+    let mut r = l.clone();
+    run(&mut stopped, &mut l, &mut r);
+    assert!(l.iter().chain(&r).all(|v| v.abs() < 1e-6));
+    assert_eq!(stopped.meters.vinyl_turn, 0.0);
+
+    // the record turns while it plays (33 1/3: a turn in 1.8 s; after 1 s, 0.56 of a turn)
+    assert!(
+        (rack.meters.vinyl_turn - 0.5556).abs() < 0.01,
+        "{}",
+        rack.meters.vinyl_turn
+    );
+}
+
+#[test]
+fn each_cartridge_has_its_own_response() {
+    // the level, in dB, of white noise through each cartridge, in three bands
+    let bands = [(100.0, 200.0), (1_000.0, 2_000.0), (8_000.0, 12_000.0)];
+    let response = |c: Cartridge| -> Vec<f64> {
+        let mut rack = vinyl_rack(c, 0.0);
+        let mut l = white(32_768, 0.1);
+        let mut r = l.clone();
+        run(&mut rack, &mut l, &mut r);
+        bands
+            .iter()
+            .map(|&(lo, hi)| {
+                // the band's level: a band-pass of two biquads, then the RMS
+                let mut hp = [Biquad::default(); 2];
+                let mut lp = [Biquad::default(); 2];
+                for b in &mut hp {
+                    b.set_highpass(lo);
+                }
+                for b in &mut lp {
+                    b.set_lowpass(hi);
+                }
+                let y: Vec<f32> = l
+                    .iter()
+                    .map(|&x| cascade(&mut lp, cascade(&mut hp, x as f64)) as f32)
+                    .collect();
+                db(rms(&y[4_096..]))
+            })
+            .collect()
+    };
+    let curves: Vec<Vec<f64>> = Cartridge::ALL.iter().map(|&c| response(c)).collect();
+    for i in 0..curves.len() {
+        for j in i + 1..curves.len() {
+            let diff = curves[i]
+                .iter()
+                .zip(&curves[j])
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                diff > 1.0,
+                "{:?} and {:?} differ by {diff:.2} dB",
+                Cartridge::ALL[i],
+                Cartridge::ALL[j]
+            );
+        }
+    }
+    // the shellac and the ceramic lose the highs against the moving coil
+    assert!(curves[3][2] < curves[1][2] - 6.0);
+    assert!(curves[2][2] < curves[1][2] - 3.0);
+}
+
+#[test]
+fn wow_bends_the_pitch() {
+    // a 1 kHz tone through full wow: its zero crossings drift against the dry tone's
+    let mut rack = vinyl_rack(Cartridge::MovingCoil, 0.0);
+    rack.settings.vinyl.wow = 1.0;
+    let n = 88_200;
+    let mut l = sine(0.3, 1000.0, 0.0, n);
+    let mut r = l.clone();
+    run(&mut rack, &mut l, &mut r);
+    let dry = sine(0.3, 1000.0, 0.0, n);
+    let diff: Vec<f32> = l[VINYL_DELAY..]
+        .iter()
+        .zip(&dry)
+        .map(|(a, b)| a - b)
+        .collect();
+    // moving coil alone colors little; the wow moves the tone by up to about 38 samples
+    assert!(rms(&diff) > 0.1, "{}", rms(&diff));
+}
+
+/// The largest pitch deviation of a 1 kHz tone through the vinyl unit, as a fraction: from the
+/// spacing of its rising zero crossings (linearly interpolated) over `seconds`.
+fn pitch_deviation(wow: f32, flutter: f32, seconds: f64) -> f64 {
+    let mut rack = vinyl_rack(Cartridge::MovingCoil, 0.0);
+    rack.settings.vinyl.wow = wow;
+    rack.settings.vinyl.flutter = flutter;
+    let n = (seconds * SAMPLE_RATE) as usize;
+    let mut l = sine(0.3, 1000.0, 0.0, n);
+    let mut r = l.clone();
+    run(&mut rack, &mut l, &mut r);
+    let mut crossings = Vec::new();
+    for i in 4_096..n - 1 {
+        let (a, b) = (l[i] as f64, l[i + 1] as f64);
+        if a < 0.0 && b >= 0.0 {
+            crossings.push(i as f64 + a / (a - b));
+        }
+    }
+    // the frequency over 20 periods at a time (smooths the cartridge's ripple)
+    let freqs: Vec<f64> = crossings
+        .windows(21)
+        .map(|w| 20.0 * SAMPLE_RATE / (w[20] - w[0]))
+        .collect();
+    let (lo, hi) = freqs
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(lo, hi), &f| (lo.min(f), hi.max(f)));
+    (hi - lo) / 2.0 / 1000.0
+}
+
+#[test]
+fn full_wow_and_flutter_are_clearly_audible() {
+    // full wow: about 1.2 % (some 20 cents) over a turn of the record
+    let wow = pitch_deviation(1.0, 0.0, 4.0);
+    assert!(wow > 0.009 && wow < 0.014, "wow {wow}");
+    // full flutter: around 0.6 %
+    let flutter = pitch_deviation(0.0, 1.0, 1.0);
+    assert!(flutter > 0.003 && flutter < 0.008, "flutter {flutter}");
+    // the knobs at zero leave the pitch alone
+    assert!(pitch_deviation(0.0, 0.0, 1.0) < 1e-4);
+}
+
+#[test]
+fn soft_clip_bends_above_the_knee_and_never_reaches_the_ceiling() {
+    let c = 0.9;
+    // below the knee (0.9 * 0.65 at amount 0.5) and at amount 0: untouched
+    assert_eq!(soft_clip(0.5, c, 0.5), 0.5);
+    assert_eq!(soft_clip(-0.5, c, 0.5), -0.5);
+    assert_eq!(soft_clip(3.0, c, 0.0), 3.0);
+    // above it: under the ceiling, odd, rising, and continuous at the knee
+    let mut last = 0.0;
+    for i in 0..400 {
+        let x = i as f64 * 0.01;
+        let y = soft_clip(x, c, 0.5);
+        assert!(y < c && y >= last, "{x} -> {y}");
+        assert_eq!(soft_clip(-x, c, 0.5), -y);
+        last = y;
+    }
+    let knee = c * 0.65;
+    assert!((soft_clip(knee + 1e-6, c, 0.5) - (knee + 1e-6)).abs() < 1e-9);
+}
+
+#[test]
+fn soft_clip_lowers_the_limiters_gain_reduction() {
+    let gr = |clip: bool| {
+        let mut rack = neutral_rack();
+        rack.settings.limiter.enabled = true;
+        rack.settings.limiter.boost_db = 6.0;
+        rack.settings.limiter.soft_clip = clip;
+        rack.settings.limiter.soft_clip_amount = 1.0;
+        let mut l = sine(0.8, 200.0, 0.0, 8_192);
+        let mut r = l.clone();
+        run(&mut rack, &mut l, &mut r);
+        rack.meters.limiter_gr_db
+    };
+    let (plain, clipped) = (gr(false), gr(true));
+    assert!(clipped < plain - 1.0, "{plain} vs {clipped}");
+}

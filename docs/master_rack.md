@@ -40,7 +40,9 @@ Reglas:
 ### Formato `.rbr`
 
 TOML con `format = "OpenRB-F38 Master Rack"` y `version = 1`, una tabla por etapa
-(`sub_clean`, `eq` con `eq.bands`, `stereo`, `saturation`, `compressor`, `limiter`). `active` no
+(`sub_clean`, `eq` con `eq.bands`, `stereo`, `vinyl`, `saturation`, `compressor`, `limiter`;
+`vinyl.cartridge` es `moving_magnet`, `moving_coil`, `ceramic` o `shellac`, y un preset sin la
+tabla `vinyl` deja la unidad apagada). `active` no
 se guarda: un preset cargado está encendido. El lector parte de los valores por defecto (una
 clave que falta los conserva), limita cada número al rango de su control (un archivo editado a
 mano no puede sacar el rack de rango) e ignora los `NaN`. Una versión mayor que la que conoce la
@@ -50,7 +52,7 @@ app se rechaza con un mensaje. Código: `crates/orb-ui/src/rack_file.rs` (con te
 
 1. **Trim de entrada** ±12 dB.
 2. **Sub Clean**: pasa-altos de 24 dB/oct a 20–40 Hz.
-3. **EQ paramétrico de 6 bandas**: pasa-altos y pasa-bajos opcionales (12 o 24 dB/oct) → banda 1
+3. **ORB-EQ1, EQ paramétrico de 6 bandas**: pasa-altos y pasa-bajos opcionales (12 o 24 dB/oct) → banda 1
    shelf grave, bandas 2–5 campanas, banda 6 shelf agudo → ganancia de salida del EQ. Cada banda
    tiene frecuencia (20 Hz–20 kHz), ganancia (±12 dB), Q (0,3–10; en los shelves es el Q del
    shelf), activa/inactiva y **a qué señal actúa: Estéreo, Mid o Side**. Las bandas estéreo se
@@ -58,16 +60,40 @@ app se rechaza con un mensaje. Código: `crates/orb-ui/src/rack_file.rs` (con te
    banda; la curva de la ventana usa exactamente los mismos filtros que el audio.
 4. **Estéreo**: ancho 0–200 % y *bass mono* (24 dB/oct sobre la señal Side, así que lo que hay
    debajo del cruce es mono de verdad y una señal mono pasa intacta).
-5. **Saturación** cinta/transformador: tanh con antiderivada (ADAA, sin aliasing), asimetría
+5. **ORB-Vinyl, simulador de vinilo** (apagado por defecto, también con el rack encendido; task-189):
+   - *Wow y flutter*: una línea de retardo de 192 muestras leída con interpolación Hermite de 4
+     puntos. El wow va a la velocidad de giro del disco (33⅓ rpm: 0,556 Hz; 45 rpm: 0,75 Hz),
+     hasta ±1,2 % de afinación (unos 20 cents), con una deriva lenta de 0,13 Hz que lo hace
+     irregular; el flutter mezcla 6,2 Hz (70 %) y 10,7 Hz (30 %), hasta 0,6 %, y el desgaste le
+     suma un cuarto de ese rango. Las perillas siguen una curva de potencia 1,5: ajuste fino abajo,
+     disco mareado arriba. (La primera versión llegaba solo a 0,3 % y 0,1 %, y casi no se oía.) La señal seca se lee del mismo retardo, así que
+     la mezcla no hace filtro peine.
+   - *Ruido del disco*, de un generador xorshift64* con **semilla fija** (dos renders iguales dan
+     las mismas muestras; `reset` vuelve a la semilla): crackle (clics con decaimiento de
+     0,35–0,85 ms, nivel al cubo para que haya pocos grandes, 2 a 120 por segundo según DENSITY,
+     repartidos entre los dos canales), hiss (blanco con pasa-altos a 2 kHz, independiente por
+     canal) y rumble (blanco con pasa-bajos de 24 dB/oct a 40 Hz, mono: es el motor).
+   - *Cápsula*: el ruido se suma a la señal antes de la cápsula, que colorea las dos cosas:
+     pasa-altos, campana de resonancia, pasa-bajos (12 dB/oct) y saturación `tanh(g x)/g`.
+     MM 25 Hz–15 kHz, +1,5 dB a 2,5 kHz; MC 20 Hz–19 kHz, +2 dB a 9 kHz; cerámica 120 Hz–7 kHz,
+     +5 dB a 1,5 kHz y más grano; shellac 78 300 Hz–5 kHz, +3 dB a 1,8 kHz y el doble de ruido.
+   - *WEAR*: más ruido y clics más largos, el pasa-bajos baja hasta un 55 %, más flutter y
+     saturación.
+   - *Transporte*: el disco gira y suena solo mientras la canción toca
+     (`MasterRack::transport_playing`, que el reproductor pone en cada llamada; un render
+     offline lo deja en `true`). Al parar, el ruido y la modulación se apagan en unos 150 ms.
+   - *MIX* seco/húmedo suavizado. `meters.vinyl_turn` dice en qué punto de la vuelta está el
+     disco, para el disco que gira en la ventana.
+6. **Saturación** cinta/transformador: tanh con antiderivada (ADAA, sin aliasing), asimetría
    para armónicos pares ("warmth"), compensación de nivel (subir el drive agrega armónicos pero
    no volumen), bloqueo de DC, mezcla seco/húmedo.
-6. **Compresor de bus tipo VCA**: detector en dB, rodilla blanda (0–12 dB), release automático
+7. **Compresor de bus tipo VCA**: detector en dB, rodilla blanda (0–12 dB), release automático
    dependiente del programa (valor negativo = auto), sidechain pasa-altos con frecuencia
    ajustable (20–300 Hz), make-up y mezcla paralela.
-7. **Limitador "lookahead" / maximizer**: 64 muestras de anticipación, ganancia suavizada (sin
+8. **ORB-LIMAX, limitador "lookahead" / maximizer**: 64 muestras de anticipación, ganancia suavizada (sin
    escalones), estimación de *true peak* con interpolación 4x (techo en dBTP; opcional) y techo
    de salida entre –3 y –0,1 dB.
-8. **Medidores**: pico de entrada y salida, reducción de ganancia del compresor y del limitador,
+9. **Medidores**: pico de entrada y salida, reducción de ganancia del compresor y del limitador,
    sonoridad momentánea y de corto plazo (LUFS, K-weighting BS.1770, 100 ms/3 s) y correlación
    de fase.
 
@@ -76,7 +102,8 @@ memoria (todo son arreglos de tamaño fijo): el test `no_alloc` del reproductor 
 válido.
 
 **Latencia:** con el limitador activo el rack retrasa la salida 64 muestras (≈1,45 ms a
-44,1 kHz). Con el rack en bypass es cero.
+44,1 kHz), y con el simulador de vinilo encendido 192 más (`VINYL_DELAY`, ≈4,35 ms). Con el rack en bypass
+es cero. `process_interleaved_i16` compensa la suma (`latency_samples`).
 
 ## 4. Exportación (WAV, FLAC, OGG)
 
@@ -85,7 +112,7 @@ válido.
 - con el rack **en bypass**, escribe exactamente ese render (código sin cambios);
 - con el rack **activo**, pasa el render por `process_interleaved_i16` (mismo DSP que el sonido
   en vivo) antes de codificar. La latencia del limitador se compensa: se descartan las primeras
-  64 muestras y la cola se vacía con silencio, así que el archivo dura lo mismo, queda en
+  64 muestras (256 con el vinilo encendido) y la cola se vacía con silencio, así que el archivo dura lo mismo, queda en
   tiempo y no se corta el final. Los tres formatos salen igual procesados.
 
 ## 5. La ventana (`crates/orb-ui/src/masterrack.rs`)
@@ -93,15 +120,26 @@ válido.
 Consola de mastering de 19" en tema oscuro: placas con tornillos y, a los costados, **los mismos
 SVG de madera del panel principal, en la madera que el usuario eligió en sus ajustes**
 (`art::wood_part_names()`: original, roble, nogal, cerezo o ébano). Los controles son las
-**perillas redondas del TB-303** del panel (`knob_303_body` + `knob_303_pointer` girado): arrastrar
-arriba/abajo, `Shift` para ajuste fino, rueda del ratón, doble clic para el valor por defecto.
+perillas redondas del panel, según `TEXTURE`: con OFF la **roja del TR-808** (`knob_808_red`), con
+1 la del **TR-909** (`knob_909`) y con 2 la del **TB-303** (`knob_303`), cada una con su puntero
+girado: arrastrar arriba/abajo, `Shift` para ajuste fino, rueda del ratón, doble clic para el
+valor por defecto.
+
+**Tamaño y posición:** el ancho es fijo (`WINDOW_W`, 960 puntos) y solo se puede cambiar la
+altura (mínimo 420, al abrir 780 o menos si la pantalla es baja). La primera vez que se abre en la
+sesión queda centrada sobre el panel principal pero 38 puntos a la izquierda
+(`window_start_center`), para que no quede tan centrada; después se queda donde el usuario la
+deje.
 
 Unidades, de arriba abajo: cabecera (POWER, presets, `Load/Save .rbr`), medidores, entrada /
-sub clean / estéreo, EQ (gráfico de respuesta con un punto arrastrable por banda: horizontal =
+sub clean / estéreo, ORB-EQ1 (gráfico de respuesta con un punto arrastrable por banda: horizontal =
 frecuencia, vertical = ganancia, doble clic = ganancia 0; panel de la banda elegida con GAIN /
-FREQ / Q y Estéreo-Mid-Side; cortes y salida), saturación, compresor y limitador.
+FREQ / Q y Estéreo-Mid-Side; cortes y salida), ORB-Vinyl (un disco que gira mientras
+la canción toca, con la etiqueta del color de la cápsula; selector de cápsula MM / MC / CERAMIC /
+SHELLAC 78, RPM 33/45 y las perillas CRACKLE, DENSITY, HISS, RUMBLE, WOW, FLUTTER, WEAR y MIX),
+saturación, compresor y ORB-LIMAX (limitador).
 
-Si la skin es la moderna se usa la perilla `knob_22` en lugar de la 303.
+Si una perilla no está en el arte de la skin se usa la del 303, y si tampoco, `knob_22`.
 
 **Rueda del ratón:** con el puntero sobre una perilla la rueda es de la perilla y la barra de
 desplazamiento vertical de la ventana no se mueve (la entrada de scroll se consume en la perilla,
@@ -112,7 +150,29 @@ escritorio del panel principal, con el patrón y el tono que el usuario eligió 
 (`backdrop::paint_surface`), y las placas son algo translúcidas. Apagada, fondo y placas lisos. Se
 guarda en los ajustes (`rack_texture`, por defecto activada).
 
-Presets de fábrica: Default (bypass), Console Glue (estilo TG), Acid Club Punch, 90s Warehouse
+**Tornillos:** cada placa tiene cuatro. Los de METERS, ORB-EQ1, ORB-Vinyl y el compresor son
+Phillips (cruz) y el resto de ranura plana (`screw_head`). Se giran con el ratón: clic y arrastrar
+arriba (horario) o abajo (antihorario); al soltarlo mientras gira sigue girando y frena solo
+(`ScrewTurn`, fricción exponencial). Es un detalle escondido: el cursor no cambia sobre ellos, no
+se guarda nada en el `.rbr` ni en los ajustes, y cada tornillo empieza en un ángulo distinto
+(derivado de su id).
+
+**Presets del EQ (`EQ PRESET`, arriba del gráfico):** una lista de fábrica solo para el EQ
+(`eq_presets()`): Flat, Smile (Loudness), Warm Low End, Air & Sparkle, Acid Bite (303), 808 Sub
+Boom, 909 Punch, Mud Cleanup, Wide Top (Mid/Side), Dark Tape, Lo-Fi Radio y Telephone. Elegir uno
+cambia solo los ajustes del EQ (bandas, cortes, salida); el resto del rack y el ACTIVE del EQ
+quedan como estaban, y el preset del rack pasa a "(custom)". La lista muestra el preset que el EQ
+tiene ahora, o "(custom)" si se tocó una perilla. No hay presets de EQ del usuario: lo que se
+guarda (STORE, `.rbr`) es el rack entero.
+
+**Presets de ORB-Vinyl (`VINYL PRESET`, arriba del disco):** igual que los del EQ, una lista de
+fábrica solo para la unidad (`vinyl_presets()`): Default, Clean Pressing, Dusty Crate, Lo-Fi Beats,
+Warped Record, Portable Player (cerámica, 45 rpm), Shellac 78 (shellac, 45 rpm: no hay 78), Worn
+Out y Crackle Only. Cambia solo los ajustes de la unidad (cápsula, perillas, RPM, MIX); su ACTIVE
+y el resto del rack quedan como estaban, y el preset del rack pasa a "(custom)". Sin presets del
+usuario.
+
+Presets de fábrica del rack: Default (bypass), Console Glue (estilo TG), Acid Club Punch, 90s Warehouse
 Rave, Wide & Loud (Club, con EQ Mid/Side), Clean & Transparent Master, Warm Analog Tape.
 
 ## 6. Sobre el parecido con TG Mastering de Waves
@@ -131,13 +191,20 @@ El DSP es Rust puro y determinista (sin dependencias de plataforma).
 
 ## 8. Pruebas
 
-- Motor: 35 tests (`master_rack/tests.rs`): bypass exacto, rack neutro transparente, EQ (bandas,
+- Motor: 43 tests (`master_rack/tests.rs`): bypass exacto, rack neutro transparente, EQ (bandas,
   shelves, cortes 12/24 dB, Mid/Side, ganancia de salida), saturación (nivel, DC, armónicos),
   compresor (GR, rodilla, auto release), limitador (techo, true peak, retardo puro, rampas), LUFS
   contra la referencia EBU (–23 LUFS), correlación, sin clics al mover un control, cadena extrema
-  finita y bajo el techo, procesado offline (duración, tiempo, cola).
+  finita y bajo el techo, procesado offline (duración, tiempo, cola). Vinilo: apagado por
+  defecto, dos renders idénticos bit a bit (y tras `reset`), unidad apagada o rack en bypass sin
+  efecto, retardo exacto de `VINYL_DELAY`, ruido solo con el transporte en marcha, cada cápsula
+  con su respuesta (más de 1 dB de diferencia en alguna banda), el wow mueve la afinación, y la
+  desafinación medida en los cruces por cero de un tono de 1 kHz es de ≈1,2 % con WOW al máximo,
+  ≈0,6 % con FLUTTER al máximo y nula con las dos a cero.
 - UI: `rack_file` (ida y vuelta, rangos, errores, ruta hermana, archivo real) y `masterrack`
-  (presets en rango y exportables a `.rbr`, mapeo de perillas y del gráfico).
+  (presets en rango y exportables a `.rbr`, presets del EQ en rango, con nombre único, que
+  cambian la respuesta y se reconocen aunque el EQ esté apagado, mapeo de perillas y del
+  gráfico).
 
 ## 9. Notas de integración
 

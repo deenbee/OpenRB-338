@@ -121,6 +121,19 @@ pub struct StartupUi {
     pub play: bool,
 }
 
+/// The inner size of the startup splash window, in points.
+pub const SPLASH_SIZE: [f32; 2] = [520.0, 230.0];
+/// How long the splash stays at least: the wordmark's animation and a short hold on its end.
+const SPLASH_MIN_S: f64 = logo_anim::END_S as f64 + 0.4;
+
+/// What the splash window becomes once the panel is ready (`App::splash_until_ready`).
+#[derive(Clone, Copy, Debug)]
+pub struct MainWindow {
+    pub inner_size: Vec2,
+    pub min_inner_size: Vec2,
+    pub maximized: bool,
+}
+
 impl Shot {
     pub fn new(path: PathBuf) -> Self {
         Self {
@@ -161,6 +174,10 @@ pub struct App {
     _startup_stop: Option<Sender<()>>,
     startup_ui: Option<StartupUi>,
     startup_logo_start: Option<f64>,
+    /// While the window is the startup splash: what it becomes when the panel is ready.
+    main_window: Option<MainWindow>,
+    /// The WAV sample format of the last export through the Master Rack.
+    pub(crate) export_wav_quality: crate::browser::WavQuality,
     audio_reported: bool,
     /// Where the box's OK button was drawn last (`App::error_ok_rect`).
     pub(crate) error_ok: Option<Rect>,
@@ -277,6 +294,8 @@ impl App {
             _startup_stop: None,
             startup_ui: None,
             startup_logo_start: None,
+            main_window: None,
+            export_wav_quality: Default::default(),
             audio_reported: false,
             error_ok: None,
             batch: None,
@@ -342,7 +361,12 @@ impl App {
     /// Opens the file browser for `mode` over the panel (the menu calls this). Ctrl/Cmd+O opens it
     /// for a song.
     pub fn open_browser(&mut self, mode: Mode) {
-        self.browser = Some(Browser::new(mode, &self.settings));
+        let mut b = Browser::new(mode, &self.settings);
+        // through the Master Rack a WAV export can be 24-bit; without it, the original's 16-bit
+        if mode == Mode::Export && self.master_rack.settings.active {
+            b.offer_wav_quality(self.export_wav_quality);
+        }
+        self.browser = Some(b);
     }
 
     /// Where the open browser drew its part `name` last (for tests; `Browser::hit`).
@@ -378,6 +402,9 @@ impl App {
                 self.after_save = None;
             }
             Poll::Chosen(path) => {
+                if let Some(q) = self.browser.as_ref().and_then(Browser::wav_quality) {
+                    self.export_wav_quality = q;
+                }
                 self.browser = None;
                 self.chosen(mode, path);
             }
@@ -426,7 +453,42 @@ impl App {
         self.startup_ui = Some(ui);
     }
 
+    /// The window is the startup splash (borderless, centered, `SPLASH_SIZE`): it shows the
+    /// animated wordmark at least `SPLASH_MIN_S` and becomes `main` when the panel is ready.
+    pub fn splash_until_ready(&mut self, main: MainWindow) {
+        self.main_window = Some(main);
+    }
+
+    /// Turns the splash window into the main window: decorations, sizes, and maximized or
+    /// centered where the splash was (so it stays on the same monitor).
+    fn leave_splash(&mut self, ctx: &egui::Context) {
+        let Some(main) = self.main_window.take() else {
+            return;
+        };
+        let splash = ctx.input(|i| i.viewport().outer_rect);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(main.min_inner_size));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(main.inner_size));
+        if main.maximized {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        } else if let Some(splash) = splash {
+            let pos = splash.center() - main.inner_size / 2.0;
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
+                pos.max(egui::Pos2::ZERO),
+            ));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
     fn poll_startup(&mut self, ui: &mut Ui) {
+        // the splash plays the whole animation even when the worker is done sooner
+        let now = ui.input(|input| input.time);
+        let start = *self.startup_logo_start.get_or_insert(now);
+        if self.main_window.is_some() && now - start < SPLASH_MIN_S {
+            self.startup_screen(ui);
+            return;
+        }
         let result = self.startup_receiver.as_ref().map(Receiver::try_recv);
         match result {
             Some(Ok(startup)) => {
@@ -457,6 +519,8 @@ impl App {
         }
         if self.startup_receiver.is_some() {
             self.startup_screen(ui);
+        } else {
+            self.leave_splash(&ui.ctx().clone());
         }
     }
 
@@ -482,19 +546,24 @@ impl App {
             .frame(egui::Frame::new().fill(Color32::from_rgb(14, 17, 22)))
             .show(ui, |ui| {
                 let area = ui.max_rect();
-                let scale = (area.width() * 0.62 / logo_anim::LOGO_W)
-                    .min(area.height() * 0.30 / logo_anim::LOGO_H)
+                let splash = self.main_window.is_some();
+                // the splash window is mostly logo; the maximized window keeps it moderate
+                let (fw, fh) = if splash { (0.78, 0.72) } else { (0.62, 0.30) };
+                let scale = (area.width() * fw / logo_anim::LOGO_W)
+                    .min(area.height() * fh / logo_anim::LOGO_H)
                     .min(4.0);
                 let size = Vec2::new(logo_anim::LOGO_W, logo_anim::LOGO_H) * scale;
-                let logo = Rect::from_center_size(area.center() - Vec2::new(0.0, 24.0), size);
+                let logo = Rect::from_center_size(area.center(), size);
                 logo_anim::paint_logo(ui, logo, logo_anim::time_now(now, Some(start)));
-                ui.painter().text(
-                    egui::pos2(area.center().x, logo.max.y + 22.0),
-                    egui::Align2::CENTER_TOP,
-                    "Cargando OpenRB-338...",
-                    egui::FontId::proportional(14.0),
-                    Color32::from_rgb(0x9a, 0xa2, 0xb0),
-                );
+                if splash {
+                    // a thin edge, as the borderless window has no frame of its own
+                    ui.painter().rect_stroke(
+                        ui.ctx().content_rect().shrink(0.5),
+                        0.0,
+                        egui::Stroke::new(1.0, Color32::from_rgb(0x2a, 0x30, 0x3a)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
             });
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
@@ -1291,7 +1360,13 @@ impl App {
         if let Some(link) = &mut self.link {
             self.master_rack.meters = link.player().snapshot().master_rack_meters;
         }
-        if crate::masterrack::show(&ctx, &mut self.master_rack) {
+        // where the panel is drawn: the window below the menu bar (as in `ui`)
+        let mut panel_area = ctx.content_rect();
+        if self.menu {
+            panel_area.min.y += MENU_H;
+        }
+        let panel = View::fit(panel_area, ctx.pixels_per_point()).rect(0.0, 0.0, PANEL_W, PANEL_H);
+        if crate::masterrack::show(&ctx, &mut self.master_rack, panel) {
             self.send_rack();
         }
         if self.master_rack.texture != self.settings.rack_texture {
@@ -1778,7 +1853,9 @@ impl App {
                 || id == "tb303_2.back"
             {
                 self.open_tb303_editor(1);
-            } else if id.starts_with("master.") {
+            } else if id == "master.fader" {
+                // the master fader's right click opens the Master Rack (the COMP button keeps
+                // its automation editor, like every other control)
                 self.master_rack.open = true;
             } else if !(id.starts_with("pattern") && id.ends_with(".shuffle")) {
                 self.open_automation_editor(id);

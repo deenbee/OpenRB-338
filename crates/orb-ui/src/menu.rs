@@ -874,11 +874,21 @@ impl App {
             .settings
             .active
             .then_some(self.master_rack.settings);
+        // a WAV through the rack may be 24-bit (44.1 or 48 kHz); without the rack it is the
+        // original's 16-bit 44.1 kHz
+        let hires_rate = match (rack.is_some(), format) {
+            (true, Format::Wav) => match self.export_wav_quality {
+                crate::browser::WavQuality::Original16 => None,
+                q => Some(q.sample_rate()),
+            },
+            _ => None,
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut r = Renderer::new(mods);
-            let result = match rack {
-                None => r.render_to_file(
+            let result = match (rack, hires_rate) {
+                (Some(rack), Some(rate)) => render_hires(&mut r, &label, &song, &rack, rate, &out),
+                (None, _) => r.render_to_file(
                     &label,
                     &song,
                     DEFAULT_IDLE_BLOCKS,
@@ -886,7 +896,9 @@ impl App {
                     DEFAULT_QUALITY,
                     &out,
                 ),
-                Some(rack) => render_through_rack(&mut r, &label, &song, &rack, format, &out),
+                (Some(rack), None) => {
+                    render_through_rack(&mut r, &label, &song, &rack, format, &out)
+                }
             }
             .map_err(|orb_cli::Fail(_, m)| m);
             let _ = tx.send(result);
@@ -1779,6 +1791,23 @@ fn render_through_rack(
     let samples = orb_engine::master_rack::process_interleaved_i16(rack, &samples);
     let bytes = orb_cli::encode::encode(format, &samples, DEFAULT_QUALITY)
         .map_err(|e| orb_cli::fail(1, format!("encoding failed: {e}")))?;
+    std::fs::write(output, bytes)
+        .map_err(|e| orb_cli::fail(1, format!("{}: cannot write: {e}", output.display())))
+}
+
+/// `render_through_rack` for a 24-bit WAV: the rack's float output is not rounded to 16 bits,
+/// and at `rate` 48000 it is resampled (`hires`).
+fn render_hires(
+    renderer: &mut Renderer,
+    label: &str,
+    song: &orb_engine::song::Song,
+    rack: &orb_engine::master_rack::MasterRackSettings,
+    rate: u32,
+    output: &Path,
+) -> Result<(), orb_cli::Fail> {
+    let samples = renderer.render(label, song, DEFAULT_IDLE_BLOCKS)?;
+    let samples = orb_engine::master_rack::process_interleaved_f32(rack, &samples);
+    let bytes = crate::hires::encode(&samples, rate);
     std::fs::write(output, bytes)
         .map_err(|e| orb_cli::fail(1, format!("{}: cannot write: {e}", output.display())))
 }

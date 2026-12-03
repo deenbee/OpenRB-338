@@ -4,8 +4,8 @@
 //! It is a TOML file (task-107) with the keys `songs_dir` and `mods_dir` (paths, absent when
 //! unset), `recent` (an array of paths, newest first), `last_song_dir` and `last_mod_dir`
 //! (paths, absent until a file is chosen: the folder of the last song chosen in Open, Save As
-//! or Export, and of the last mod; task-144), `startup_sound` (a bool), `rack_texture` (a bool:
-//! the Master Rack window on the desk texture), `drum_auto_play_808`,
+//! or Export, and of the last mod; task-144), `startup_sound` (a bool), `rack_texture` (`off`,
+//! `grain` or `desk`: the Master Rack's module plates), `drum_auto_play_808`,
 //! `drum_auto_play_909`, `tb303_auto_play_1` and `tb303_auto_play_2` (bools), and the table
 //! `preferred_mods` (an INFO name to the file name preferred among mods that share it,
 //! task-151), the UI variant (`ui_variant`), the classic skin's grainy panel tone
@@ -123,15 +123,49 @@ pub type DeskTexture = crate::art::DeskTexture;
 /// [`crate::art`] with the other render state, re-exported here for the settings file.
 pub type WoodBorder = crate::art::WoodBorder;
 
+/// The surface of the Master Rack's module plates (its TEXTURE switch).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RackTexture {
+    /// Flat plates.
+    Off,
+    /// The grain of the panel's gray plates, in the Grain Tone the user chose (TEXTURE 1).
+    Grain,
+    /// The desk's texture and tone (Options > Desk Texture; TEXTURE 2).
+    #[default]
+    Desk,
+}
+
+impl RackTexture {
+    /// The next state of the switch: off, grain, desk, off.
+    pub fn next(self) -> Self {
+        match self {
+            RackTexture::Off => RackTexture::Grain,
+            RackTexture::Grain => RackTexture::Desk,
+            RackTexture::Desk => RackTexture::Off,
+        }
+    }
+
+    /// The switch's label.
+    pub fn label(self) -> &'static str {
+        match self {
+            RackTexture::Off => "SKIN  1",
+            RackTexture::Grain => "SKIN  2",
+            RackTexture::Desk => "SKIN  3",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// The original's preference "Play Mod Startup Sound" (on by default: the preferences'
     /// constructor `sub_41CAA4` sets it, 0x41CB13): a mod change plays the mod's startup
     /// sound. Stored as the bool `startup_sound`.
     pub startup_sound: bool,
-    /// Whether the Master Rack window is drawn on the desk texture of the panel (in the tone
-    /// the user chose) instead of flat plates. Stored as the bool `rack_texture`.
-    pub rack_texture: bool,
+    /// The surface of the Master Rack's module plates: flat, the panel's grain (in the Grain
+    /// Tone) or the desk's texture. Stored as `rack_texture` (`off`, `grain` or `desk`; an old
+    /// file's bool reads as `desk` or `off`).
+    pub rack_texture: RackTexture,
     /// Whether the TR-808 step editor previews hits while editing.
     pub drum_auto_play_808: bool,
     /// Whether the TR-909 step editor previews hits while editing.
@@ -182,7 +216,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             startup_sound: true,
-            rack_texture: true,
+            rack_texture: RackTexture::default(),
             drum_auto_play_808: false,
             drum_auto_play_909: false,
             tb303_auto_play_1: false,
@@ -255,7 +289,7 @@ struct Stored<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     mods_dir: Option<&'a Path>,
     startup_sound: bool,
-    rack_texture: bool,
+    rack_texture: RackTexture,
     drum_auto_play_808: bool,
     drum_auto_play_909: bool,
     tb303_auto_play_1: bool,
@@ -320,8 +354,23 @@ impl Settings {
         if let Some(b) = table.get("startup_sound").and_then(|v| v.as_bool()) {
             s.startup_sound = b;
         }
-        if let Some(b) = table.get("rack_texture").and_then(|v| v.as_bool()) {
-            s.rack_texture = b;
+        match table.get("rack_texture") {
+            Some(toml::Value::String(v)) => {
+                s.rack_texture = match v.as_str() {
+                    "off" => RackTexture::Off,
+                    "grain" => RackTexture::Grain,
+                    _ => RackTexture::Desk,
+                }
+            }
+            // the bool of before the grain choice: on was the desk's texture
+            Some(toml::Value::Boolean(b)) => {
+                s.rack_texture = if *b {
+                    RackTexture::Desk
+                } else {
+                    RackTexture::Off
+                }
+            }
+            _ => {}
         }
         if let Some(b) = table.get("drum_auto_play_808").and_then(|v| v.as_bool()) {
             s.drum_auto_play_808 = b;

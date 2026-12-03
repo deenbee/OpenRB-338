@@ -17,6 +17,7 @@ pub mod crash;
 pub mod document;
 pub mod drum_editor;
 pub mod error_box;
+pub mod hires;
 pub mod info;
 pub mod key_help;
 pub mod keys;

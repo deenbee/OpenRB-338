@@ -1392,6 +1392,26 @@ fn desk_tile(out: &mut Vec<Part>) {
     }));
 }
 
+/// The Master Rack's grain plate (its TEXTURE 1): the face and the speckle of the panel's gray
+/// plates (`gray_plate`, without the seam and the edges, which the rack draws), large enough
+/// that the app cuts each module's plate out of it without stretching. The app recolors it in
+/// the Grain Tone, as it does the panel's plates.
+pub const RACK_GRAIN_W: f32 = 1024.0;
+pub const RACK_GRAIN_H: f32 = 512.0;
+
+fn rack_grain(out: &mut Vec<Part>) {
+    out.push(Part::new("rack_grain", RACK_GRAIN_W, RACK_GRAIN_H, |s| {
+        rect(s, 0.0, 0.0, RACK_GRAIN_W, RACK_GRAIN_H, 0.0, GRAY, "");
+        grain(
+            s,
+            (0.0, 0.0, RACK_GRAIN_W, RACK_GRAIN_H),
+            0.0,
+            0.0,
+            &GRAIN_GRAY,
+        );
+    }));
+}
+
 // ---------------------------------------------------------------- the pattern sections
 
 /// The centers of the pattern keys (x of the columns, y of the two rows) and of the bank
@@ -2680,6 +2700,7 @@ pub fn all_parts() -> Vec<Part> {
     digits(&mut v);
     about_plate(&mut v);
     desk_tile(&mut v);
+    rack_grain(&mut v);
     app_icon(&mut v);
     v
 }

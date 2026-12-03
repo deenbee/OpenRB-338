@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use orb_engine::master_rack::{EQ_BANDS, EqTarget, MasterRackSettings};
+use orb_engine::master_rack::{Cartridge, EQ_BANDS, EqTarget, MasterRackSettings};
 use toml::{Table, Value};
 
 /// The extension of a rack preset file, without the dot.
@@ -79,6 +79,26 @@ pub fn to_text(settings: &MasterRackSettings) -> String {
         w.num("bass_mono_hz", st.bass_mono_freq);
         w.num("width", st.width);
     });
+    let v = &settings.vinyl;
+    w.table("vinyl", |w| {
+        w.flag("enabled", v.enabled);
+        let cartridge = match v.cartridge {
+            Cartridge::MovingMagnet => "moving_magnet",
+            Cartridge::MovingCoil => "moving_coil",
+            Cartridge::Ceramic => "ceramic",
+            Cartridge::Shellac => "shellac",
+        };
+        w.0.insert("cartridge".into(), Value::String(cartridge.into()));
+        w.num("crackle", v.crackle);
+        w.num("density", v.density);
+        w.num("hiss", v.hiss);
+        w.num("rumble", v.rumble);
+        w.num("wow", v.wow);
+        w.num("flutter", v.flutter);
+        w.num("wear", v.wear);
+        w.flag("rpm45", v.rpm45);
+        w.num("mix", v.mix);
+    });
     let sat = &settings.saturation;
     w.table("saturation", |w| {
         w.flag("enabled", sat.enabled);
@@ -107,6 +127,8 @@ pub fn to_text(settings: &MasterRackSettings) -> String {
         w.num("ceiling_db", l.ceiling_db);
         w.num("release_ms", l.release_ms);
         w.flag("true_peak", l.true_peak);
+        w.flag("soft_clip", l.soft_clip);
+        w.num("soft_clip_amount", l.soft_clip_amount);
     });
 
     let body = toml::to_string(&w.0).unwrap_or_default();
@@ -177,6 +199,29 @@ pub fn from_text(text: &str) -> Result<MasterRackSettings, String> {
     st.num("bass_mono_hz", &mut s.stereo.bass_mono_freq, 40.0, 250.0);
     st.num("width", &mut s.stereo.width, 0.0, 2.0);
 
+    let v = r.sub("vinyl");
+    v.flag("enabled", &mut s.vinyl.enabled);
+    s.vinyl.cartridge = match v.0.and_then(|t| t.get("cartridge")).and_then(Value::as_str) {
+        Some("moving_magnet") | None => Cartridge::MovingMagnet,
+        Some("moving_coil") => Cartridge::MovingCoil,
+        Some("ceramic") => Cartridge::Ceramic,
+        Some("shellac") => Cartridge::Shellac,
+        Some(other) => return Err(format!("unknown vinyl cartridge {other:?}")),
+    };
+    for (key, out) in [
+        ("crackle", &mut s.vinyl.crackle),
+        ("density", &mut s.vinyl.density),
+        ("hiss", &mut s.vinyl.hiss),
+        ("rumble", &mut s.vinyl.rumble),
+        ("wow", &mut s.vinyl.wow),
+        ("flutter", &mut s.vinyl.flutter),
+        ("wear", &mut s.vinyl.wear),
+        ("mix", &mut s.vinyl.mix),
+    ] {
+        v.num(key, out, 0.0, 1.0);
+    }
+    v.flag("rpm45", &mut s.vinyl.rpm45);
+
     let sat = r.sub("saturation");
     sat.flag("enabled", &mut s.saturation.enabled);
     sat.num("drive", &mut s.saturation.drive, 0.0, 10.0);
@@ -206,6 +251,13 @@ pub fn from_text(text: &str) -> Result<MasterRackSettings, String> {
     l.num("ceiling_db", &mut s.limiter.ceiling_db, -6.0, 0.0);
     l.num("release_ms", &mut s.limiter.release_ms, 5.0, 500.0);
     l.flag("true_peak", &mut s.limiter.true_peak);
+    l.flag("soft_clip", &mut s.limiter.soft_clip);
+    l.num(
+        "soft_clip_amount",
+        &mut s.limiter.soft_clip_amount,
+        0.0,
+        1.0,
+    );
     Ok(s)
 }
 
@@ -291,6 +343,11 @@ mod tests {
         s.eq.bands[3].gain_db = 1.5;
         s.stereo.width = 1.2;
         s.saturation.drive = 4.5;
+        s.vinyl.enabled = true;
+        s.vinyl.cartridge = Cartridge::Shellac;
+        s.vinyl.crackle = 0.75;
+        s.vinyl.wear = 0.6;
+        s.vinyl.rpm45 = true;
         s.compressor.release_ms = -1.0;
         s.compressor.sidechain_hz = 120.0;
         s.limiter.true_peak = false;
@@ -332,6 +389,22 @@ mod tests {
         assert_eq!(s.saturation.warmth, d.saturation.warmth);
         assert_eq!(s.compressor, d.compressor);
         assert_eq!(s.eq, d.eq);
+        // an older preset (no vinyl table) keeps the unit off
+        assert_eq!(s.vinyl, d.vinyl);
+        assert!(!s.vinyl.enabled);
+    }
+
+    #[test]
+    fn an_unknown_cartridge_is_refused_and_vinyl_values_are_clamped() {
+        let text = "format = \"OpenRB-F38 Master Rack\"\nversion = 1\n[vinyl]\ncartridge = \"x\"\n";
+        assert!(from_text(text).unwrap_err().contains("cartridge"));
+        let text = "format = \"OpenRB-F38 Master Rack\"\nversion = 1\n[vinyl]\nenabled = true\n\
+                    cartridge = \"ceramic\"\nhiss = 4\nwear = -1\n";
+        let s = from_text(text).unwrap();
+        assert!(s.vinyl.enabled);
+        assert_eq!(s.vinyl.cartridge, Cartridge::Ceramic);
+        assert_eq!(s.vinyl.hiss, 1.0);
+        assert_eq!(s.vinyl.wear, 0.0);
     }
 
     #[test]

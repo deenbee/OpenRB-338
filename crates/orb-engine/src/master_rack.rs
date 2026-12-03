@@ -6,6 +6,8 @@
 //! - 6-band parametric mastering EQ (low shelf, four bells with Q, high shelf; each band works on
 //!   the stereo signal, the mid or the side), low and high cut filters (12/24 dB/oct), output gain
 //! - Stereo management (bass mono maker with a 24 dB/oct crossover + stereo width 0..200%)
+//! - Vinyl simulator (off by default): wow and flutter, crackle, hiss and rumble from a fixed-seed
+//!   generator (renders are repeatable), and a choice of four cartridges
 //! - Tape / transformer saturation (first-order antiderivative anti-aliased, level compensated)
 //! - Master bus compressor (VCA style: log-domain detector, soft knee, program-dependent auto
 //!   release, adjustable sidechain high-pass, parallel mix)
@@ -24,8 +26,9 @@
 //!
 //! # Latency
 //!
-//! With the limiter enabled the output is delayed by [`LOOKAHEAD_SAMPLES`] samples (see
-//! [`MasterRack::latency_samples`]); every other stage is zero-latency.
+//! With the limiter enabled the output is delayed by [`LOOKAHEAD_SAMPLES`] samples, and with
+//! the vinyl unit on by [`VINYL_DELAY`] more (see [`MasterRack::latency_samples`]); every other
+//! stage is zero-latency.
 
 use std::f64::consts::{LN_2, PI};
 
@@ -257,6 +260,11 @@ pub struct LimiterSettings {
     pub release_ms: f32,
     /// Also look for the peaks between the samples (4x cubic interpolation).
     pub true_peak: bool,
+    /// Round off the peaks before the brickwall stage ([`soft_clip`]): the limiter then has
+    /// less to pull down, and the loud parts get a warmer, denser edge.
+    pub soft_clip: bool,
+    /// How much of the range below the ceiling the soft clip bends (0.0 to 1.0).
+    pub soft_clip_amount: f32,
 }
 
 impl Default for LimiterSettings {
@@ -267,6 +275,129 @@ impl Default for LimiterSettings {
             ceiling_db: -0.1,
             release_ms: 50.0,
             true_peak: true,
+            soft_clip: false,
+            soft_clip_amount: 0.5,
+        }
+    }
+}
+
+/// The limiter's soft clip: `x` is untouched below the knee `ceiling * (1 - 0.7 * amount)`,
+/// and above it bends on a tanh curve toward `ceiling`, which it never reaches. The slope is 1
+/// at the knee, so the curve has no corner; with `amount` 0 it is the identity.
+pub fn soft_clip(x: f64, ceiling: f64, amount: f64) -> f64 {
+    let knee = ceiling * (1.0 - 0.7 * amount.clamp(0.0, 1.0));
+    let a = x.abs();
+    if a <= knee || ceiling <= knee {
+        return x;
+    }
+    let room = ceiling - knee;
+    let y = knee + room * ((a - knee) / room).tanh();
+    y.copysign(x)
+}
+
+/// The pickup cartridge the vinyl unit plays through: an EQ curve, a light saturation, and the
+/// color the record's noise gets from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Cartridge {
+    /// Classic moving magnet: warm mids, soft highs.
+    #[default]
+    MovingMagnet,
+    /// Moving coil: more detail and air.
+    MovingCoil,
+    /// A cheap ceramic cartridge (a portable player): narrow band, pushed mids, some grit.
+    Ceramic,
+    /// A 78 rpm shellac record: a very narrow band (about 300 Hz to 5 kHz) and much noise.
+    Shellac,
+}
+
+impl Cartridge {
+    /// Every cartridge, in the order of the unit's selector.
+    pub const ALL: [Cartridge; 4] = [
+        Cartridge::MovingMagnet,
+        Cartridge::MovingCoil,
+        Cartridge::Ceramic,
+        Cartridge::Shellac,
+    ];
+
+    /// The cartridge's voicing.
+    fn voice(self) -> CartridgeVoice {
+        let v = |hp_hz, lp_hz, peak_hz, peak_db, peak_q, drive, noise| CartridgeVoice {
+            hp_hz,
+            lp_hz,
+            peak_hz,
+            peak_db,
+            peak_q,
+            drive,
+            noise,
+        };
+        match self {
+            Cartridge::MovingMagnet => v(25.0, 15_000.0, 2_500.0, 1.5, 0.8, 0.15, 1.0),
+            Cartridge::MovingCoil => v(20.0, 19_000.0, 9_000.0, 2.0, 0.7, 0.05, 0.9),
+            Cartridge::Ceramic => v(120.0, 7_000.0, 1_500.0, 5.0, 1.2, 0.6, 1.3),
+            Cartridge::Shellac => v(300.0, 5_000.0, 1_800.0, 3.0, 1.0, 0.4, 2.0),
+        }
+    }
+}
+
+/// What a [`Cartridge`] does to the sound.
+#[derive(Debug, Clone, Copy)]
+struct CartridgeVoice {
+    /// The low end it does not reach (a 12 dB/oct high-pass), Hz.
+    hp_hz: f64,
+    /// Where its highs roll off (a 12 dB/oct low-pass), Hz.
+    lp_hz: f64,
+    /// Its resonance: a bell's frequency, gain and Q.
+    peak_hz: f64,
+    peak_db: f64,
+    peak_q: f64,
+    /// Its saturation (0 is clean).
+    drive: f64,
+    /// How much it brings out the record's noise.
+    noise: f64,
+}
+
+/// Settings for the vinyl simulator: the record's noise (crackle, hiss, rumble), the turntable's
+/// wow and flutter, the cartridge, and the wear of the record.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VinylSettings {
+    /// Off by default, also in a rack that is on: a preset without the unit sounds as before.
+    pub enabled: bool,
+    pub cartridge: Cartridge,
+    /// The crackle's level (0.0 to 1.0).
+    pub crackle: f32,
+    /// How many crackles (0.0 to 1.0: about 2 to 120 a second).
+    pub density: f32,
+    /// The groove's hiss (0.0 to 1.0).
+    pub hiss: f32,
+    /// The motor's rumble (0.0 to 1.0).
+    pub rumble: f32,
+    /// The slow pitch drift, once per turn of the record (0.0 to 1.0: up to 1.2 %, about 20
+    /// cents, on a 1.5 power curve).
+    pub wow: f32,
+    /// The fast pitch wobble, 6.2 and 10.7 Hz (0.0 to 1.0: up to 0.6 %, same curve).
+    pub flutter: f32,
+    /// The record's age (0.0 to 1.0): more noise, fewer highs, more flutter and grit.
+    pub wear: f32,
+    /// The record's speed: 45 rpm when true, 33 1/3 when false (the wow's rate).
+    pub rpm45: bool,
+    /// Dry/wet mix (0.0 to 1.0).
+    pub mix: f32,
+}
+
+impl Default for VinylSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cartridge: Cartridge::MovingMagnet,
+            crackle: 0.4,
+            density: 0.4,
+            hiss: 0.25,
+            rumble: 0.2,
+            wow: 0.35,
+            flutter: 0.3,
+            wear: 0.2,
+            rpm45: false,
+            mix: 1.0,
         }
     }
 }
@@ -281,6 +412,7 @@ pub struct MasterRackSettings {
     pub sub_clean: SubCleanSettings,
     pub eq: MasterEqSettings,
     pub stereo: StereoSettings,
+    pub vinyl: VinylSettings,
     pub saturation: SaturationSettings,
     pub compressor: BusCompressorSettings,
     pub limiter: LimiterSettings,
@@ -294,6 +426,7 @@ impl Default for MasterRackSettings {
             sub_clean: SubCleanSettings::default(),
             eq: MasterEqSettings::default(),
             stereo: StereoSettings::default(),
+            vinyl: VinylSettings::default(),
             saturation: SaturationSettings::default(),
             compressor: BusCompressorSettings::default(),
             limiter: LimiterSettings::default(),
@@ -310,6 +443,9 @@ pub struct MasterRackMeters {
     /// Output peaks (linear) of the last block.
     pub output_peak_l: f32,
     pub output_peak_r: f32,
+    /// Output RMS levels (linear) of the last block, for the VU mode of the output meter.
+    pub output_rms_l: f32,
+    pub output_rms_r: f32,
     /// Largest compressor gain reduction of the last block, in dB (positive).
     pub compressor_gr_db: f32,
     /// Largest limiter gain reduction of the last block, in dB (positive).
@@ -320,6 +456,8 @@ pub struct MasterRackMeters {
     pub lufs_short: f32,
     /// Stereo phase correlation of the output, -1.0 (out of phase) to +1.0 (mono).
     pub correlation: f32,
+    /// Where the vinyl unit's record is in its turn (0.0 to 1.0), for the spinning record.
+    pub vinyl_turn: f32,
 }
 
 impl Default for MasterRackMeters {
@@ -329,11 +467,14 @@ impl Default for MasterRackMeters {
             input_peak_r: 0.0,
             output_peak_l: 0.0,
             output_peak_r: 0.0,
+            output_rms_l: 0.0,
+            output_rms_r: 0.0,
             compressor_gr_db: 0.0,
             limiter_gr_db: 0.0,
             lufs_momentary: LUFS_FLOOR as f32,
             lufs_short: LUFS_FLOOR as f32,
             correlation: 0.0,
+            vinyl_turn: 0.0,
         }
     }
 }
@@ -778,11 +919,286 @@ pub fn response_db(settings: &MasterRackSettings, freq_hz: f64) -> f64 {
     db
 }
 
+/// The vinyl unit's delay, in samples: the dry and the wowed signal are both read this far back,
+/// so the wow can move the read point both ways and the dry/wet mix does not comb.
+pub const VINYL_DELAY: usize = 192;
+/// The vinyl unit's delay line (a power of two, more than twice `VINYL_DELAY`: the read point
+/// swings up to `VINYL_MAX_MOD` both ways).
+const VINYL_BUF: usize = 512;
+/// The largest read offset the wow and flutter may reach, in samples (keeps the 4-point
+/// interpolator inside the samples already written).
+const VINYL_MAX_MOD: f64 = VINYL_DELAY as f64 - 3.0;
+/// The seed of the vinyl unit's noise: fixed, so two renders of the same song are equal.
+const VINYL_SEED: u64 = 0x0338_F38D_1C5E_ED01;
+/// The flutter's rate, Hz, and the rate of its second, faster part (the idler's).
+const FLUTTER_HZ: f64 = 6.2;
+const FLUTTER2_HZ: f64 = 10.7;
+/// The largest pitch deviations: the wow's (1.2 %, about 20 cents) and the flutter's (0.6 %).
+const WOW_MAX_DEV: f64 = 0.012;
+const FLUTTER_MAX_DEV: f64 = 0.006;
+/// The rate of the slow drift that makes the wow irregular, Hz.
+const DRIFT_HZ: f64 = 0.13;
+
+/// The vinyl unit's noise generator (xorshift64*): deterministic from [`VINYL_SEED`].
+#[derive(Debug, Clone, Copy)]
+struct Rng(u64);
+
+impl Rng {
+    #[inline]
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Uniform in `[0, 1)`.
+    #[inline]
+    fn uniform(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Uniform in `[-1, 1)`.
+    #[inline]
+    fn bipolar(&mut self) -> f64 {
+        2.0 * self.uniform() - 1.0
+    }
+}
+
+/// The 4-point Hermite interpolation between `x0` and `x1` at `t` (0 to 1).
+#[inline]
+fn hermite(xm1: f64, x0: f64, x1: f64, x2: f64, t: f64) -> f64 {
+    let c1 = 0.5 * (x1 - xm1);
+    let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+    let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+    ((c3 * t + c2) * t + c1) * t + x0
+}
+
+/// What the vinyl unit does in one block, from its settings.
+#[derive(Debug, Clone, Copy)]
+struct VinylParams {
+    /// The chance of a crackle in a sample, and a crackle's largest level.
+    click_prob: f64,
+    click_amp: f64,
+    /// How fast a crackle dies (per sample).
+    click_decay: f64,
+    hiss_amp: f64,
+    rumble_amp: f64,
+    /// The wow and the flutter: depth in samples and phase step per sample (radians).
+    wow_depth: f64,
+    wow_inc: f64,
+    flutter_depth: f64,
+    flutter_inc: f64,
+    flutter2_depth: f64,
+    flutter2_inc: f64,
+    drift_inc: f64,
+    /// The cartridge's saturation gain (1 is clean).
+    drive_gain: f64,
+    mix: f64,
+    /// 1 while the transport plays (the record turns), 0 while it is stopped.
+    gate: f64,
+}
+
+impl VinylParams {
+    fn new(v: &VinylSettings, playing: bool) -> Self {
+        let voice = v.cartridge.voice();
+        let wear = (v.wear as f64).clamp(0.0, 1.0);
+        let turn_hz = if v.rpm45 { 45.0 } else { 100.0 / 3.0 } / 60.0;
+        // the pitch deviations: the knobs follow a 1.5 power curve (fine control at the low end,
+        // a seasick record at the top); the wear adds a quarter of the flutter's range
+        let curve = |k: f32| (k as f64).clamp(0.0, 1.0).powf(1.5);
+        let wow_dev = WOW_MAX_DEV * curve(v.wow);
+        let flutter_dev = FLUTTER_MAX_DEV * (curve(v.flutter) + 0.25 * wear);
+        // a delay moving by `depth * sin(2 pi f t)` bends the pitch by `depth * 2 pi f / fs`
+        let depth = |dev: f64, hz: f64| dev * SAMPLE_RATE / (2.0 * PI * hz);
+        let rate = 2.0 * 60.0f64.powf((v.density as f64).clamp(0.0, 1.0)) * (1.0 + 2.0 * wear);
+        let click_ms = 0.35 + 0.5 * wear;
+        Self {
+            click_prob: rate / SAMPLE_RATE,
+            click_amp: 0.25 * (v.crackle as f64).clamp(0.0, 1.0) * voice.noise * (1.0 + wear),
+            click_decay: (-1.0 / (click_ms * 0.001 * SAMPLE_RATE)).exp(),
+            hiss_amp: 0.03 * (v.hiss as f64).clamp(0.0, 1.0) * voice.noise * (1.0 + 1.5 * wear),
+            rumble_amp: 0.6 * (v.rumble as f64).clamp(0.0, 1.0) * (1.0 + wear),
+            wow_depth: depth(wow_dev, turn_hz),
+            wow_inc: 2.0 * PI * turn_hz / SAMPLE_RATE,
+            // the flutter is 70 % the capstan's 6.2 Hz and 30 % the idler's 10.7 Hz
+            flutter_depth: depth(0.7 * flutter_dev, FLUTTER_HZ),
+            flutter_inc: 2.0 * PI * FLUTTER_HZ / SAMPLE_RATE,
+            flutter2_depth: depth(0.3 * flutter_dev, FLUTTER2_HZ),
+            flutter2_inc: 2.0 * PI * FLUTTER2_HZ / SAMPLE_RATE,
+            drift_inc: 2.0 * PI * DRIFT_HZ / SAMPLE_RATE,
+            drive_gain: 1.0 + 3.0 * (voice.drive + 0.5 * wear),
+            mix: (v.mix as f64).clamp(0.0, 1.0),
+            gate: if playing { 1.0 } else { 0.0 },
+        }
+    }
+}
+
+/// The vinyl simulator's state: the delay line of the wow and flutter, the noise, and the
+/// cartridge's filters per channel.
+#[derive(Debug, Clone)]
+struct Vinyl {
+    buf: [[f64; VINYL_BUF]; 2],
+    pos: usize,
+    wow_phase: f64,
+    flutter_phase: f64,
+    flutter2_phase: f64,
+    drift_phase: f64,
+    rng: Rng,
+    /// The crackle sounding in each channel.
+    click: [f64; 2],
+    click_hp: [Biquad; 2],
+    hiss_hp: [Biquad; 2],
+    /// The rumble is the motor's: one signal for both channels.
+    rumble_lp: [Biquad; 2],
+    /// Per channel: the cartridge's high-pass, resonance and low-pass.
+    cart: [[Biquad; 3]; 2],
+    sm_mix: Smooth,
+    sm_gate: Smooth,
+    primed: bool,
+}
+
+impl Default for Vinyl {
+    fn default() -> Self {
+        let mut v = Self {
+            buf: [[0.0; VINYL_BUF]; 2],
+            pos: 0,
+            wow_phase: 0.0,
+            flutter_phase: 0.0,
+            flutter2_phase: 0.0,
+            drift_phase: 0.0,
+            rng: Rng(VINYL_SEED),
+            click: [0.0; 2],
+            click_hp: [Biquad::default(); 2],
+            hiss_hp: [Biquad::default(); 2],
+            rumble_lp: [Biquad::default(); 2],
+            cart: [[Biquad::default(); 3]; 2],
+            sm_mix: Smooth::default(),
+            sm_gate: Smooth::default(),
+            primed: false,
+        };
+        for b in &mut v.click_hp {
+            b.set_highpass(800.0);
+        }
+        for b in &mut v.hiss_hp {
+            b.set_highpass(2_000.0);
+        }
+        for b in &mut v.rumble_lp {
+            b.set_lowpass(40.0);
+        }
+        v
+    }
+}
+
+impl Vinyl {
+    /// Sets the cartridge's filters for `v` (the state is kept).
+    fn set_cartridge(&mut self, v: &VinylSettings) {
+        let voice = v.cartridge.voice();
+        let wear = (v.wear as f64).clamp(0.0, 1.0);
+        let lp = (voice.lp_hz * (1.0 - 0.55 * wear)).clamp(1_000.0, EQ_MAX_HZ);
+        for ch in &mut self.cart {
+            ch[0].set_highpass(voice.hp_hz);
+            ch[1].set_peaking(voice.peak_hz, voice.peak_db, voice.peak_q);
+            ch[2].set_lowpass(lp);
+        }
+    }
+
+    /// The sample `delay` samples (fractional) before the one written last in channel `ch`.
+    #[inline]
+    fn read(&self, ch: usize, delay: f64) -> f64 {
+        const MASK: usize = VINYL_BUF - 1;
+        let rp = self.pos as f64 - delay;
+        let ip = rp.floor();
+        let t = rp - ip;
+        // `rp` may be negative: wrap through the buffer's length
+        let i = (ip as i64).rem_euclid(VINYL_BUF as i64) as usize;
+        let b = &self.buf[ch];
+        hermite(
+            b[(i + MASK) & MASK],
+            b[i],
+            b[(i + 1) & MASK],
+            b[(i + 2) & MASK],
+            t,
+        )
+    }
+
+    #[inline]
+    fn process(&mut self, l: f64, r: f64, p: &VinylParams, k: f64, k_gate: f64) -> (f64, f64) {
+        if !self.primed {
+            self.sm_mix.cur = p.mix;
+            self.sm_gate.cur = p.gate;
+            self.primed = true;
+        }
+        let mix = self.sm_mix.step(p.mix, k);
+        let gate = self.sm_gate.step(p.gate, k_gate);
+        self.buf[0][self.pos] = l;
+        self.buf[1][self.pos] = r;
+        let dry_l = self.read(0, VINYL_DELAY as f64);
+        let dry_r = self.read(1, VINYL_DELAY as f64);
+
+        // the turntable: the record turns only while the transport plays
+        let tau = 2.0 * PI;
+        self.wow_phase = (self.wow_phase + p.wow_inc * gate) % tau;
+        self.flutter_phase = (self.flutter_phase + p.flutter_inc * gate) % tau;
+        self.flutter2_phase = (self.flutter2_phase + p.flutter2_inc * gate) % tau;
+        self.drift_phase = (self.drift_phase + p.drift_inc * gate) % tau;
+        let wow = (self.wow_phase.sin() + 0.3 * self.drift_phase.sin()) / 1.3;
+        let flutter = p.flutter_depth * self.flutter_phase.sin()
+            + p.flutter2_depth * self.flutter2_phase.sin();
+        let m = (p.wow_depth * wow + flutter) * gate;
+        let d = VINYL_DELAY as f64 + m.clamp(-VINYL_MAX_MOD, VINYL_MAX_MOD);
+        let wl = self.read(0, d);
+        let wr = self.read(1, d);
+        self.pos = (self.pos + 1) & (VINYL_BUF - 1);
+
+        // the record's noise; the generator runs every sample, so it does not depend on the gate
+        if self.rng.uniform() < p.click_prob {
+            let u = self.rng.uniform();
+            let sign = if self.rng.uniform() < 0.5 { -1.0 } else { 1.0 };
+            let a = sign * p.click_amp * u * u * u;
+            let pan = self.rng.uniform();
+            self.click[0] += a * (1.0 - 0.6 * pan);
+            self.click[1] += a * (0.4 + 0.6 * pan);
+        }
+        let mut noise = [0.0; 2];
+        let rumble = cascade(&mut self.rumble_lp, self.rng.bipolar() * p.rumble_amp);
+        for (c, n) in noise.iter_mut().enumerate() {
+            let click = self.click_hp[c].process(self.click[c]);
+            self.click[c] *= p.click_decay;
+            let hiss = self.hiss_hp[c].process(self.rng.bipolar() * p.hiss_amp);
+            *n = (click + hiss + rumble) * gate;
+        }
+
+        // the cartridge picks up the groove: the music and the noise alike
+        let mut wet = [wl + noise[0], wr + noise[1]];
+        for (x, ch) in wet.iter_mut().zip(self.cart.iter_mut()) {
+            let mut y = *x;
+            for b in ch.iter_mut() {
+                y = b.process(y);
+            }
+            *x = (p.drive_gain * y).tanh() / p.drive_gain;
+        }
+        (
+            dry_l + mix * (wet[0] - dry_l),
+            dry_r + mix * (wet[1] - dry_r),
+        )
+    }
+}
+
 /// The stateful Master Rack processor.
 #[derive(Debug, Clone)]
 pub struct MasterRack {
     pub settings: MasterRackSettings,
     pub meters: MasterRackMeters,
+    /// Whether the transport plays: the vinyl unit's record turns and makes its noise only
+    /// then. The player sets it every call; an offline render leaves it true.
+    pub transport_playing: bool,
+
+    // Vinyl simulator
+    vinyl: Vinyl,
+    vinyl_was_on: bool,
 
     // Sub-clean: two cascaded sections per channel
     sub_clean_l: [Biquad; 2],
@@ -851,6 +1267,9 @@ impl Default for MasterRack {
         let mut rack = Self {
             settings: MasterRackSettings::default(),
             meters: MasterRackMeters::default(),
+            transport_playing: true,
+            vinyl: Vinyl::default(),
+            vinyl_was_on: false,
             sub_clean_l: [Biquad::default(); 2],
             sub_clean_r: [Biquad::default(); 2],
             eq_low_cut: [[Biquad::default(); 2]; 2],
@@ -904,14 +1323,20 @@ impl MasterRack {
         Self::default()
     }
 
-    /// The delay the rack adds to the audio, in samples: the limiter's lookahead while the rack
-    /// is active and the limiter is on, otherwise zero.
+    /// The delay the rack adds to the audio, in samples, while the rack is active: the limiter's
+    /// lookahead when the limiter is on, plus [`VINYL_DELAY`] when the vinyl unit is on.
     pub fn latency_samples(&self) -> usize {
-        if self.settings.active && self.settings.limiter.enabled {
+        let s = &self.settings;
+        if !s.active {
+            return 0;
+        }
+        let limiter = if s.limiter.enabled {
             LOOKAHEAD_SAMPLES
         } else {
             0
-        }
+        };
+        let vinyl = if s.vinyl.enabled { VINYL_DELAY } else { 0 };
+        limiter + vinyl
     }
 
     /// Reset all internal filter memories, delay lines, envelopes and meters.
@@ -945,6 +1370,8 @@ impl MasterRack {
         {
             b.reset();
         }
+        self.vinyl = Vinyl::default();
+        self.vinyl_was_on = false;
         self.sat_l = Adaa::default();
         self.sat_r = Adaa::default();
         self.dc_l = DcBlock::default();
@@ -1062,6 +1489,19 @@ impl MasterRack {
         let stereo_enabled = s.stereo.enabled;
         let bass_mono = s.stereo.bass_mono_enabled;
 
+        let vinyl_enabled = s.vinyl.enabled;
+        let vinyl = VinylParams::new(&s.vinyl, self.transport_playing);
+        // the record starts and stops in about 150 ms
+        let vinyl_gate_k = 1.0 - (-1.0 / (0.150 * SAMPLE_RATE)).exp();
+        if vinyl_enabled && !self.vinyl_was_on {
+            // a unit switched on starts clean: no stale audio in its delay line
+            self.vinyl = Vinyl::default();
+        }
+        self.vinyl_was_on = vinyl_enabled;
+        if vinyl_enabled {
+            self.vinyl.set_cartridge(&s.vinyl);
+        }
+
         let sat_enabled = s.saturation.enabled && s.saturation.drive > 0.01;
         let shaper = Shaper::new(
             (s.saturation.drive as f64).clamp(0.0, 20.0),
@@ -1091,6 +1531,10 @@ impl MasterRack {
         let lim_boost_t = 10.0f64.powf(s.limiter.boost_db as f64 / 20.0);
         let lim_ceiling = 10.0f64.powf(s.limiter.ceiling_db as f64 / 20.0);
         let lim_rel = (-1.0 / ((s.limiter.release_ms as f64).max(5.0) * 0.001 * SAMPLE_RATE)).exp();
+        let lim_clip = s
+            .limiter
+            .soft_clip
+            .then_some(s.limiter.soft_clip_amount as f64);
 
         if !self.primed {
             self.sm_trim.cur = trim_t;
@@ -1189,7 +1633,12 @@ impl MasterRack {
                 }
             }
 
-            // 4. Tape / Transformer Saturation (anti-aliased, level compensated)
+            // 4. Vinyl simulator: wow and flutter, the record's noise, the cartridge
+            if vinyl_enabled {
+                (l, r) = self.vinyl.process(l, r, &vinyl, smooth_k, vinyl_gate_k);
+            }
+
+            // 5. Tape / Transformer Saturation (anti-aliased, level compensated)
             if sat_enabled {
                 let wet_l = self.dc_l.process(self.sat_l.process(l, &shaper));
                 let wet_r = self.dc_r.process(self.sat_r.process(r, &shaper));
@@ -1197,7 +1646,7 @@ impl MasterRack {
                 r = (1.0 - sat_mix) * r + sat_mix * wet_r;
             }
 
-            // 5. Master Bus Compressor
+            // 6. Master Bus Compressor
             if comp_enabled {
                 let (sc_l, sc_r) = if comp_sc_hpf {
                     (
@@ -1230,7 +1679,7 @@ impl MasterRack {
                 r = (1.0 - comp_mix) * r + comp_mix * (r * gain);
             }
 
-            // 6. Lookahead Brickwall Limiter
+            // 7. Lookahead Brickwall Limiter
             //
             // The audio is delayed by LOOKAHEAD_SAMPLES. Each sample gets the gain it needs
             // (ceiling / peak); the gain is the minimum over the lookahead window, released
@@ -1240,8 +1689,12 @@ impl MasterRack {
             // does not replay stale audio.
             {
                 let boost = if lim_enabled { lim_boost } else { 1.0 };
-                let boosted_l = l * boost;
-                let boosted_r = r * boost;
+                let mut boosted_l = l * boost;
+                let mut boosted_r = r * boost;
+                if lim_enabled && let Some(amount) = lim_clip {
+                    boosted_l = soft_clip(boosted_l, lim_ceiling, amount);
+                    boosted_r = soft_clip(boosted_r, lim_ceiling, amount);
+                }
 
                 let pa = self.limiter_audio_pos;
                 self.limiter_audio_l[pa] = boosted_l;
@@ -1334,11 +1787,15 @@ impl MasterRack {
         self.meters.input_peak_r = in_pk_r;
         self.meters.output_peak_l = out_pk_l;
         self.meters.output_peak_r = out_pk_r;
+        let n = left.len().max(1) as f64;
+        self.meters.output_rms_l = (sum_ll / n).sqrt() as f32;
+        self.meters.output_rms_r = (sum_rr / n).sqrt() as f32;
         self.meters.compressor_gr_db = max_comp_gr;
         self.meters.limiter_gr_db = max_lim_gr;
         self.meters.lufs_momentary = self.loudness(4) as f32;
         self.meters.lufs_short = self.loudness(LUFS_RING) as f32;
         self.meters.correlation = self.correlation.clamp(-1.0, 1.0) as f32;
+        self.meters.vinyl_turn = (self.vinyl.wow_phase / (2.0 * PI)) as f32;
     }
 }
 
@@ -1352,11 +1809,30 @@ pub fn process_interleaved_i16(settings: &MasterRackSettings, samples: &[i16]) -
     if !settings.active {
         return samples.to_vec();
     }
+    let mut out: Vec<i16> = process_interleaved_f32(settings, samples)
+        .into_iter()
+        .map(|v| (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
+        .collect();
+    // an odd trailing sample (not a frame) is kept as it was
+    out.extend_from_slice(&samples[samples.len() / 2 * 2..]);
+    out
+}
+
+/// [`process_interleaved_i16`] without the rounding to 16 bits: the rack's output as interleaved
+/// stereo floats (full scale 1.0) of the same number of frames, for a 24-bit export. An odd
+/// trailing sample is dropped. With `settings.active` false the samples are only converted.
+pub fn process_interleaved_f32(settings: &MasterRackSettings, samples: &[i16]) -> Vec<f32> {
+    let frames = samples.len() / 2;
+    if !settings.active {
+        return samples[..frames * 2]
+            .iter()
+            .map(|&v| v as f32 / 32768.0)
+            .collect();
+    }
     let mut rack = MasterRack::new();
     rack.settings = *settings;
     rack.recalculate_filters();
     let delay = rack.latency_samples();
-    let frames = samples.len() / 2;
     let mut left = Vec::with_capacity(frames + delay);
     let mut right = Vec::with_capacity(frames + delay);
     for [l, r] in samples.as_chunks::<2>().0 {
@@ -1368,14 +1844,11 @@ pub fn process_interleaved_i16(settings: &MasterRackSettings, samples: &[i16]) -
     for (l, r) in left.chunks_mut(4096).zip(right.chunks_mut(4096)) {
         rack.process_stereo(l, r);
     }
-    let mut out = Vec::with_capacity(samples.len());
+    let mut out = Vec::with_capacity(frames * 2);
     for i in delay..frames + delay {
-        for v in [left[i], right[i]] {
-            out.push((v * 32768.0).round().clamp(-32768.0, 32767.0) as i16);
-        }
+        out.push(left[i]);
+        out.push(right[i]);
     }
-    // an odd trailing sample (not a frame) is kept as it was
-    out.extend_from_slice(&samples[frames * 2..]);
     out
 }
 

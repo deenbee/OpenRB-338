@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use orb_ui::settings::{MAX_RECENT, Settings};
+use orb_ui::settings::{MAX_RECENT, RackTexture, Settings};
 
 fn p(s: &str) -> PathBuf {
     PathBuf::from(s)
@@ -39,6 +39,27 @@ fn the_settings_round_trip_through_toml() {
     assert_eq!(Settings::load_from(&file), s2);
     // Saving leaves no temporary file behind.
     assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+}
+
+/// The Master Rack's TEXTURE switch is `rack_texture` = `off`, `grain` or `desk`; the bool an
+/// older file holds reads as `desk` (on) or `off`.
+#[test]
+fn the_rack_texture_round_trips_and_reads_the_old_bool() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("ui.toml");
+    assert_eq!(Settings::load_from(&file).rack_texture, RackTexture::Desk);
+    for t in [RackTexture::Off, RackTexture::Grain, RackTexture::Desk] {
+        let mut s = Settings::load_from(&file);
+        s.rack_texture = t;
+        s.save().unwrap();
+        assert_eq!(Settings::load_from(&file).rack_texture, t);
+    }
+    let t: toml::Table = fs::read_to_string(&file).unwrap().parse().unwrap();
+    assert_eq!(t["rack_texture"].as_str(), Some("desk"));
+    for (old, want) in [("true", RackTexture::Desk), ("false", RackTexture::Off)] {
+        fs::write(&file, format!("rack_texture = {old}\n")).unwrap();
+        assert_eq!(Settings::load_from(&file).rack_texture, want);
+    }
 }
 
 /// task-151: the preferred file among mods that share an INFO name is the table

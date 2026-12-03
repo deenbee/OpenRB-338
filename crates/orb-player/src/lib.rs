@@ -113,6 +113,8 @@ pub const GARBAGE: usize = 64;
 pub const GARBAGE_PER_COMMAND: usize = 2;
 
 /// Why [`Player::load`] did not queue a song.
+// `Queue` gives the command back by value (see `Command`)
+#[allow(clippy::large_enum_variant)]
 pub enum LoadError {
     /// The node pool refused a batch of the song's events.
     Refused(LoadRefused),
@@ -140,6 +142,9 @@ impl std::fmt::Display for LoadError {
 
 /// What the UI sends to the newest song (current, or pending: see the crate doc). Each variant
 /// names the engine message it stands for.
+// the Master Rack's settings travel by value: boxing them would hand the audio callback a box
+// to free
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     /// Song msg 35 `{1,1}`: play (on a pending song, the switch of `sub_1001BE74`).
     Play,
@@ -704,6 +709,8 @@ impl Audio {
         }
         // master rack post-master remastering: only when explicitly enabled
         if self.master_rack.settings.active {
+            // the vinyl unit's record turns while the song plays
+            self.master_rack.transport_playing = self.current.playing();
             for i in 0..CALL_FRAMES {
                 self.master_l[i] = self.buf[2 * i] as f32 / 32768.0;
                 self.master_r[i] = self.buf[2 * i + 1] as f32 / 32768.0;

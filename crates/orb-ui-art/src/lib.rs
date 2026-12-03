@@ -17,6 +17,16 @@ use svg::{Part, Svg, defs_for, n};
 pub const SCALES: [u32; 3] = [1, 2, 3];
 
 /// All files of `assets/ui` except the README: (file name, content).
+/// The files of assets/ui drawn by hand, not by [`generate`]: the desk textures besides the
+/// default `desk_tile` (Options > Desk Texture). `gen` keeps them.
+pub const HAND_DRAWN: [&str; 5] = [
+    "desk_tile_brushed.svg",
+    "desk_tile_carbon.svg",
+    "desk_tile_coarse.svg",
+    "desk_tile_dots.svg",
+    "desk_tile_houndstooth.svg",
+];
+
 pub fn generate() -> Vec<(String, String)> {
     let parts = parts::all_parts();
     let l = layout::layout(&parts);

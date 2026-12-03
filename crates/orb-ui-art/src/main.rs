@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use orb_ui_art::{
-    SCALES, check_parts, contact_sheet, generate, iconset_files, modern_wood_files, parts, render,
-    render_size,
+    HAND_DRAWN, SCALES, check_parts, contact_sheet, generate, iconset_files, modern_wood_files,
+    parts, render, render_size,
 };
 
 fn default_dir() -> PathBuf {
@@ -26,10 +26,13 @@ fn main() -> ExitCode {
         "gen" => {
             fs::create_dir_all(&dir).unwrap();
             let files = generate();
-            // Remove parts that no longer exist.
+            // Remove parts that no longer exist (the hand-drawn files stay).
             for e in fs::read_dir(&dir).unwrap().flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".svg") && !files.iter().any(|(f, _)| *f == name) {
+                if name.ends_with(".svg")
+                    && !HAND_DRAWN.contains(&name.as_str())
+                    && !files.iter().any(|(f, _)| *f == name)
+                {
                     fs::remove_file(e.path()).unwrap();
                     println!("removed {name}");
                 }
