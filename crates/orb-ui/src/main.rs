@@ -10,8 +10,10 @@
 //!
 //! ```text
 //! --demo  --size WxH  --ppp S  --browse open|save|export|mod  --about  --info
-//! --screenshot OUT.png  --play
+//! --screenshot OUT.png  --play  --rack  --rack-back
 //! ```
+//!
+//! `--rack` starts with the Master Rack open, `--rack-back` with it turned to its back.
 //!
 //! `-h` is `--help`; an argument `-psn_...` (Finder on old macOS) is ignored; a bad option prints
 //! the usage and exits 2.
@@ -67,6 +69,9 @@ struct Args {
     info: bool,
     /// `--play`: press Play once the song is open (CPU measurements, task-153).
     play: bool,
+    /// `--rack` / `--rack-back`: start with the Master Rack open on its front (false) or its
+    /// back (true), for screenshots.
+    rack: Option<bool>,
     size: [f32; 2],
     sized: bool,
     ppp: Option<f32>,
@@ -103,6 +108,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Exit> {
         about: false,
         info: false,
         play: false,
+        rack: None,
         size: [PANEL_W, PANEL_H],
         sized: false,
         ppp: None,
@@ -119,6 +125,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Exit> {
             "--about" => r.about = true,
             "--info" => r.info = true,
             "--play" => r.play = true,
+            "--rack" => r.rack = Some(false),
+            "--rack-back" => r.rack = Some(true),
             "--debug-panic" => r.debug_panic = Some(DebugPanic::Start),
             "--debug-panic-window" => r.debug_panic = Some(DebugPanic::Window),
             "--debug-panic-thread" => r.debug_panic = Some(DebugPanic::Thread),
@@ -215,6 +223,7 @@ fn main() -> eframe::Result {
         about,
         info,
         play,
+        rack,
         size,
         sized,
         ppp,
@@ -307,6 +316,7 @@ fn main() -> eframe::Result {
                 about,
                 info,
                 play,
+                rack,
             };
             if demo {
                 app.action(|app| app.start(None));

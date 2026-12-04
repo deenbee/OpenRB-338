@@ -158,7 +158,7 @@ impl App {
                 .max_size(egui::vec2(ctx.content_rect().size().x - 16.0, 510.0))
                 .resizable(true)
                 .show(ctx, |ui| {
-                    self.tb303_editor_content(ui, &mut editor);
+                    crate::wood::cheeks(ui, |ui| self.tb303_editor_content(ui, &mut editor));
                 });
 
             if !open {

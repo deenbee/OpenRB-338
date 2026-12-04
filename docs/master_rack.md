@@ -40,9 +40,10 @@ Reglas:
 ### Formato `.rbr`
 
 TOML con `format = "OpenRB-F38 Master Rack"` y `version = 1`, una tabla por etapa
-(`sub_clean`, `eq` con `eq.bands`, `stereo`, `vinyl`, `saturation`, `compressor`, `limiter`;
-`vinyl.cartridge` es `moving_magnet`, `moving_coil`, `ceramic` o `shellac`, y un preset sin la
-tabla `vinyl` deja la unidad apagada). `active` no
+(`sub_clean`, `eq` con `eq.bands`, `stereo`, `vinyl`, `bitcrush`, `saturation`, `compressor`,
+`limiter`; `vinyl.cartridge` es `moving_magnet`, `moving_coil`, `ceramic` o `shellac`,
+`bitcrush.mode` es `bitcrush`, `high_crush` o `sine_crush`, y un preset sin la tabla `vinyl` o
+`bitcrush` deja esa unidad apagada). `active` no
 se guarda: un preset cargado está encendido. El lector parte de los valores por defecto (una
 clave que falta los conserva), limita cada número al rango de su control (un archivo editado a
 mano no puede sacar el rack de rango) e ignora los `NaN`. Una versión mayor que la que conoce la
@@ -84,16 +85,24 @@ app se rechaza con un mensaje. Código: `crates/orb-ui/src/rack_file.rs` (con te
      offline lo deja en `true`). Al parar, el ruido y la modulación se apagan en unos 150 ms.
    - *MIX* seco/húmedo suavizado. `meters.vinyl_turn` dice en qué punto de la vuelta está el
      disco, para el disco que gira en la ventana.
-6. **Saturación** cinta/transformador: tanh con antiderivada (ADAA, sin aliasing), asimetría
+6. **F38-BCSH, bitcrusher** (apagado por defecto, también con el rack encendido): retención de
+   muestra (*sample and hold*) a la frecuencia de RATE (44,1 kHz a 1 kHz, curva exponencial;
+   un acumulador de fase, así que admite frecuencias que no dividen 44,1 kHz) y cuantización a
+   2^BITS escalones (1 a 16 bits, continuo). Tres modos: *Bitcrush* (escalera dura sobre toda la
+   señal), *High Crush* (solo lo que queda por encima de un cruce de un polo a 250 Hz: graves
+   limpios; las dos bandas suman exactamente la entrada) y *Sine Crush* (escalera redondeada
+   `x - sin(2πx/paso)·paso/2π`, continua, con menos armónicos ásperos). MIX seco/húmedo y LEVEL
+   (−24 a +6 dB) suavizados. `meters.crush_peak` alimenta el display de LEDs de la ventana.
+7. **Saturación** cinta/transformador: tanh con antiderivada (ADAA, sin aliasing), asimetría
    para armónicos pares ("warmth"), compensación de nivel (subir el drive agrega armónicos pero
    no volumen), bloqueo de DC, mezcla seco/húmedo.
-7. **Compresor de bus tipo VCA**: detector en dB, rodilla blanda (0–12 dB), release automático
+8. **Compresor de bus tipo VCA**: detector en dB, rodilla blanda (0–12 dB), release automático
    dependiente del programa (valor negativo = auto), sidechain pasa-altos con frecuencia
    ajustable (20–300 Hz), make-up y mezcla paralela.
-8. **ORB-LIMAX, limitador "lookahead" / maximizer**: 64 muestras de anticipación, ganancia suavizada (sin
+9. **ORB-LIMAX, limitador "lookahead" / maximizer**: 64 muestras de anticipación, ganancia suavizada (sin
    escalones), estimación de *true peak* con interpolación 4x (techo en dBTP; opcional) y techo
    de salida entre –3 y –0,1 dB.
-9. **Medidores**: pico de entrada y salida, reducción de ganancia del compresor y del limitador,
+10. **Medidores**: pico de entrada y salida, reducción de ganancia del compresor y del limitador,
    sonoridad momentánea y de corto plazo (LUFS, K-weighting BS.1770, 100 ms/3 s) y correlación
    de fase.
 
@@ -137,6 +146,9 @@ frecuencia, vertical = ganancia, doble clic = ganancia 0; panel de la banda eleg
 FREQ / Q y Estéreo-Mid-Side; cortes y salida), ORB-Vinyl (un disco que gira mientras
 la canción toca, con la etiqueta del color de la cápsula; selector de cápsula MM / MC / CERAMIC /
 SHELLAC 78, RPM 33/45 y las perillas CRACKLE, DENSITY, HISS, RUMBLE, WOW, FLUTTER, WEAR y MIX),
+F38-BCSH (display de LEDs rojos y amarillos que se encienden desde el centro con el nivel de la
+señal triturada, perillas RATE y BITS, selector deslizante Bitcrush / High Crush / Sine Crush,
+perilla MIX y fader LEVEL),
 saturación, compresor y ORB-LIMAX (limitador).
 
 Si una perilla no está en el arte de la skin se usa la del 303, y si tampoco, `knob_22`.

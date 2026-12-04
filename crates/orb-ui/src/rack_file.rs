@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use orb_engine::master_rack::{Cartridge, EQ_BANDS, EqTarget, MasterRackSettings};
+use orb_engine::master_rack::{Cartridge, CrushMode, EQ_BANDS, EqTarget, MasterRackSettings};
 use toml::{Table, Value};
 
 /// The extension of a rack preset file, without the dot.
@@ -98,6 +98,20 @@ pub fn to_text(settings: &MasterRackSettings) -> String {
         w.num("wear", v.wear);
         w.flag("rpm45", v.rpm45);
         w.num("mix", v.mix);
+    });
+    let b = &settings.bitcrush;
+    w.table("bitcrush", |w| {
+        w.flag("enabled", b.enabled);
+        let mode = match b.mode {
+            CrushMode::Bitcrush => "bitcrush",
+            CrushMode::HighCrush => "high_crush",
+            CrushMode::SineCrush => "sine_crush",
+        };
+        w.0.insert("mode".into(), Value::String(mode.into()));
+        w.num("rate", b.rate);
+        w.num("bits", b.bits);
+        w.num("mix", b.mix);
+        w.num("level_db", b.level_db);
     });
     let sat = &settings.saturation;
     w.table("saturation", |w| {
@@ -222,6 +236,19 @@ pub fn from_text(text: &str) -> Result<MasterRackSettings, String> {
     }
     v.flag("rpm45", &mut s.vinyl.rpm45);
 
+    let b = r.sub("bitcrush");
+    b.flag("enabled", &mut s.bitcrush.enabled);
+    s.bitcrush.mode = match b.0.and_then(|t| t.get("mode")).and_then(Value::as_str) {
+        Some("bitcrush") | None => CrushMode::Bitcrush,
+        Some("high_crush") => CrushMode::HighCrush,
+        Some("sine_crush") => CrushMode::SineCrush,
+        Some(other) => return Err(format!("unknown bitcrush mode {other:?}")),
+    };
+    b.num("rate", &mut s.bitcrush.rate, 0.0, 1.0);
+    b.num("bits", &mut s.bitcrush.bits, 1.0, 16.0);
+    b.num("mix", &mut s.bitcrush.mix, 0.0, 1.0);
+    b.num("level_db", &mut s.bitcrush.level_db, -24.0, 6.0);
+
     let sat = r.sub("saturation");
     sat.flag("enabled", &mut s.saturation.enabled);
     sat.num("drive", &mut s.saturation.drive, 0.0, 10.0);
@@ -343,6 +370,10 @@ mod tests {
         s.eq.bands[3].gain_db = 1.5;
         s.stereo.width = 1.2;
         s.saturation.drive = 4.5;
+        s.bitcrush.enabled = true;
+        s.bitcrush.mode = CrushMode::SineCrush;
+        s.bitcrush.bits = 5.5;
+        s.bitcrush.level_db = -3.0;
         s.vinyl.enabled = true;
         s.vinyl.cartridge = Cartridge::Shellac;
         s.vinyl.crackle = 0.75;

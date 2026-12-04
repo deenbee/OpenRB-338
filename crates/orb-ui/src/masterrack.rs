@@ -15,9 +15,11 @@ use eframe::egui::{
     Ui, Vec2, pos2, vec2,
 };
 use orb_engine::master_rack::{
-    Cartridge, CutSettings, EQ_BANDS, EqTarget, MasterEqSettings, MasterRackMeters,
-    MasterRackSettings, VinylSettings, band_response_db, response_db,
+    BitcrushSettings, Cartridge, CrushMode, CutSettings, EQ_BANDS, EqTarget, MasterEqSettings,
+    MasterRackMeters, MasterRackSettings, VinylSettings, band_response_db, response_db,
 };
+
+mod back;
 
 use crate::app::{paint_part, paint_part_rotated};
 use crate::settings::RackTexture;
@@ -81,6 +83,28 @@ pub enum FileRequest {
     Save,
 }
 
+/// The views of the ORB-METER 9700: the input meters only, the output meters only (both make
+/// the unit shorter), or every meter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MeterView {
+    In,
+    Out,
+    #[default]
+    All,
+}
+
+impl MeterView {
+    pub const ALL: [MeterView; 3] = [MeterView::In, MeterView::Out, MeterView::All];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MeterView::In => "IN",
+            MeterView::Out => "OUT",
+            MeterView::All => "ALL",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MasterRack {
     pub open: bool,
@@ -100,10 +124,20 @@ pub struct MasterRack {
     hold: [f32; 2],
     /// The limiter's output meter shows VU (RMS, slow) instead of peaks.
     meter_vu: bool,
+    /// What the ORB-METER 9700 shows (its IN / OUT / ALL switch).
+    pub meter_view: MeterView,
     /// The limiter meter's levels (dB) with their ballistics: left, right.
     meter_db: [f32; 2],
     /// How long the OVER light stays on, in seconds.
     over: f32,
+    /// The rack shows its back: the jacks and the cables between the units (Tab, or the FLIP
+    /// RACK button).
+    pub flipped: bool,
+    /// The heights of the units as the front last drew them, in the order of `UNITS`: the back
+    /// draws its plates at the same heights, so the units stay where they are.
+    unit_heights: [f32; back::UNITS],
+    /// When the last flip started (egui time), for the turning animation.
+    flip_start: Option<f64>,
 }
 
 impl Default for MasterRack {
@@ -121,9 +155,22 @@ impl Default for MasterRack {
             texture: RackTexture::default(),
             hold: [-90.0; 2],
             meter_vu: false,
+            meter_view: MeterView::All,
             meter_db: [-90.0; 2],
             over: 0.0,
+            flipped: false,
+            unit_heights: back::DEFAULT_HEIGHTS,
+            // no turning animation when the window first opens
+            flip_start: Some(f64::NEG_INFINITY),
         }
+    }
+}
+
+impl MasterRack {
+    /// Turns the rack around: front to back or back to front.
+    pub fn flip(&mut self) {
+        self.flipped = !self.flipped;
+        self.flip_start = None;
     }
 }
 
@@ -910,6 +957,18 @@ fn unit(
     on: Option<&mut bool>,
     add: impl FnOnce(&mut Ui) -> bool,
 ) -> bool {
+    unit_with(ui, title, on, |_| false, add)
+}
+
+/// [`unit`] with `header`: controls drawn at the right of the title row (after the on/off
+/// switch, if any), such as the meter's view switch. It says whether one changed.
+fn unit_with(
+    ui: &mut Ui,
+    title: &str,
+    on: Option<&mut bool>,
+    header: impl FnOnce(&mut Ui) -> bool,
+    add: impl FnOnce(&mut Ui) -> bool,
+) -> bool {
     let mut changed = false;
     let texture = ui
         .data(|d| d.get_temp::<RackTexture>(texture_id()))
@@ -931,13 +990,14 @@ fn unit(
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new(title).size(12.0).strong().color(AMBER));
-                if let Some(on) = on {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if led_switch(ui, "ACTIVE", on) {
-                            changed = true;
-                        }
-                    });
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(on) = on
+                        && led_switch(ui, "ACTIVE", on)
+                    {
+                        changed = true;
+                    }
+                    changed |= header(ui);
+                });
             });
             ui.add_space(2.0);
             add(ui)
@@ -1431,15 +1491,28 @@ fn rack_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
-            changed |= header_unit(ui, rack);
-            changed |= meters_unit(ui, rack);
-            changed |= input_unit(ui, rack);
-            changed |= eq_unit(ui, rack);
-            changed |= vinyl_unit(ui, rack);
-            changed |= saturation_unit(ui, rack);
-            changed |= compressor_unit(ui, rack);
-            changed |= limiter_unit(ui, rack);
+            if rack.flipped {
+                back::back_ui(ui, rack);
+                return;
+            }
+            let units: [fn(&mut Ui, &mut MasterRack) -> bool; back::UNITS] = [
+                header_unit,
+                meters_unit,
+                input_unit,
+                eq_unit,
+                vinyl_unit,
+                bitcrush_unit,
+                saturation_unit,
+                compressor_unit,
+                limiter_unit,
+            ];
+            for (i, f) in units.into_iter().enumerate() {
+                let top = ui.cursor().top();
+                changed |= f(ui, rack);
+                rack.unit_heights[i] = ui.cursor().top() - top;
+            }
         });
+    back::flip_animation(ui, rack, frame.response.rect);
     let r = frame.response.rect;
     // the wood cheeks, in the wood the user chose
     paint_part(
@@ -1474,6 +1547,14 @@ fn header_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
             let mut lit = rack.texture != RackTexture::Off;
             if led_switch(ui, rack.texture.label(), &mut lit) {
                 rack.texture = rack.texture.next();
+            }
+            ui.add_space(10.0);
+            if ui
+                .button("FLIP RACK")
+                .on_hover_text("Turn the rack around to see the cables (Tab)")
+                .clicked()
+            {
+                rack.flip();
             }
             ui.add_space(10.0);
             ui.label(RichText::new("PRESET").size(10.0).color(LABEL));
@@ -1570,33 +1651,65 @@ fn meters_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     let mut changed = false;
     let m = rack.meters;
     let hold = rack.hold;
-    changed |= unit(ui, "METERS", None, |ui| {
+    // a click on the switch shows from the next frame
+    let shown = rack.meter_view;
+    let view = &mut rack.meter_view;
+    // the view switch, in the title row: the views right to left, so they read IN OUT ALL
+    let header = |ui: &mut Ui| {
+        for v in MeterView::ALL.into_iter().rev() {
+            let mut on = *view == v;
+            if led_switch(ui, v.label(), &mut on) {
+                *view = v;
+            }
+            ui.add_space(4.0);
+        }
+        ui.label(RichText::new("VIEW").size(10.0).color(LABEL));
+        false
+    };
+    changed |= unit_with(ui, "ORB-METER 9700", None, header, |ui| {
         let changed = false;
+        let in_bars = |ui: &mut Ui| {
+            led_bar(ui, "IN L", to_db(m.input_peak_l), -60.0, 0.0, false, None);
+            ui.add_space(3.0);
+            led_bar(ui, "IN R", to_db(m.input_peak_r), -60.0, 0.0, false, None);
+        };
+        let out_bars = |ui: &mut Ui| {
+            led_bar(
+                ui,
+                "OUT L",
+                to_db(m.output_peak_l),
+                -60.0,
+                0.0,
+                false,
+                Some(hold[0]),
+            );
+            ui.add_space(3.0);
+            led_bar(
+                ui,
+                "OUT R",
+                to_db(m.output_peak_r),
+                -60.0,
+                0.0,
+                false,
+                Some(hold[1]),
+            );
+        };
+        match shown {
+            MeterView::In => {
+                in_bars(ui);
+                return changed;
+            }
+            MeterView::Out => {
+                out_bars(ui);
+                return changed;
+            }
+            MeterView::All => {}
+        }
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                led_bar(ui, "IN L", to_db(m.input_peak_l), -60.0, 0.0, false, None);
+                in_bars(ui);
                 ui.add_space(3.0);
-                led_bar(ui, "IN R", to_db(m.input_peak_r), -60.0, 0.0, false, None);
-                ui.add_space(3.0);
-                led_bar(
-                    ui,
-                    "OUT L",
-                    to_db(m.output_peak_l),
-                    -60.0,
-                    0.0,
-                    false,
-                    Some(hold[0]),
-                );
-                ui.add_space(3.0);
-                led_bar(
-                    ui,
-                    "OUT R",
-                    to_db(m.output_peak_r),
-                    -60.0,
-                    0.0,
-                    false,
-                    Some(hold[1]),
-                );
+                out_bars(ui);
             });
             ui.add_space(16.0);
             ui.vertical(|ui| {
@@ -1794,6 +1907,232 @@ fn saturation_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
         },
     );
     sat.enabled = enabled;
+    changed
+}
+
+/// The names of the bitcrusher's modes on its slide switch, in [`CrushMode::ALL`] order.
+const CRUSH_NAMES: [&str; 3] = ["Bitcrush", "High Crush", "Sine Crush"];
+
+/// The F38-BCSH's display: three rows of red and yellow LEDs in a dark capsule. They light from
+/// the middle outwards with the level of the crushed signal, and they step at the unit's
+/// sample rate (slower as the RATE goes down), coarser as the BITS go down.
+fn crush_display(ui: &mut Ui, peak: f32, rate_hz: f64, bits: f32, on: bool) {
+    let size = vec2(214.0, 62.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect.translate(vec2(1.0, 1.5)),
+        22.0,
+        Color32::from_black_alpha(80),
+    );
+    painter.rect_filled(rect, 22.0, Color32::from_rgb(0x15, 0x15, 0x17));
+    painter.rect_stroke(rect, 22.0, Stroke::new(1.5, PLATE_EDGE), StrokeKind::Inside);
+    // the steps of the display: the bits set how many levels it shows, the rate how often
+    let levels = 2.0f32.powf(bits.clamp(1.0, 16.0)).min(6.0);
+    let shown = if on {
+        let lit = (to_db(peak) + 36.0).clamp(0.0, 36.0) / 36.0;
+        (lit * levels).round() / levels
+    } else {
+        0.0
+    };
+    let t = ui.input(|i| i.time);
+    let tick = (t * (rate_hz / 1_000.0).clamp(1.0, 44.1) * 2.0).floor() as u64;
+    for (row, count) in [9usize, 10, 9].into_iter().enumerate() {
+        let y = rect.top() + 15.0 + row as f32 * 16.0;
+        let span = (count - 1) as f32 * 19.0;
+        for i in 0..count {
+            let x = rect.center().x - span / 2.0 + i as f32 * 19.0;
+            // the distance from the middle, 0 to 1
+            let d = ((i as f32 - (count - 1) as f32 / 2.0).abs() / (count as f32 / 2.0)).min(1.0);
+            let flicker = (tick + (row * 7 + i * 3) as u64).is_multiple_of(5) && shown > 0.2;
+            let lit = on && d <= shown && !flicker;
+            let base = if (i + row) % 3 == 1 { YELLOW } else { RED };
+            let c = pos2(x, y);
+            if lit {
+                painter.circle_filled(c, 7.5, base.gamma_multiply(0.22));
+                painter.circle_filled(c, 5.0, base);
+                painter.circle_filled(c + vec2(-1.5, -1.5), 1.6, Color32::from_white_alpha(140));
+            } else {
+                painter.circle_filled(c, 5.0, base.gamma_multiply(0.22));
+                painter.circle_stroke(c, 5.0, Stroke::new(0.8, Color32::from_black_alpha(120)));
+            }
+        }
+    }
+}
+
+/// The F38-BCSH's mode switch: a slide switch with the three modes beside it, top to bottom.
+/// Clicking a name or a third of the switch picks that mode. Returns the mode picked.
+fn crush_mode_switch(ui: &mut Ui, current: usize) -> Option<usize> {
+    let size = vec2(110.0, 66.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let painter = ui.painter();
+    let slot = Rect::from_min_size(rect.min + vec2(0.0, 3.0), vec2(18.0, size.y - 6.0));
+    painter.rect_filled(slot, 2.0, Color32::from_rgb(0x0c, 0x0c, 0x0d));
+    painter.rect_stroke(slot, 2.0, Stroke::new(1.0, PLATE_EDGE), StrokeKind::Inside);
+    let third = slot.height() / 3.0;
+    let cap = Rect::from_min_size(
+        pos2(slot.left() + 2.0, slot.top() + 2.0 + current as f32 * third),
+        vec2(slot.width() - 4.0, third - 4.0),
+    );
+    painter.rect_filled(cap, 1.5, Color32::from_gray(0x3a));
+    for k in 0..4 {
+        let y = cap.top() + 3.0 + k as f32 * (cap.height() - 6.0) / 3.0;
+        painter.line_segment(
+            [pos2(cap.left() + 2.0, y), pos2(cap.right() - 2.0, y)],
+            Stroke::new(1.0, Color32::from_gray(0x5a)),
+        );
+    }
+    for (i, name) in CRUSH_NAMES.iter().enumerate() {
+        let y = slot.top() + third * (i as f32 + 0.5);
+        painter.text(
+            pos2(slot.right() + 8.0, y),
+            Align2::LEFT_CENTER,
+            *name,
+            FontId::proportional(12.0),
+            if i == current { CREAM } else { LABEL },
+        );
+    }
+    let picked = resp
+        .clicked()
+        .then(|| resp.interact_pointer_pos())
+        .flatten()
+        .map(|p| (((p.y - slot.top()) / third).floor().max(0.0) as usize).min(2));
+    resp.on_hover_text("Bitcrush: all of it. High Crush: only the highs. Sine Crush: smoother.");
+    picked.filter(|&k| k != current)
+}
+
+/// A vertical fader for a level in dB, `min` to `max` (the F38-BCSH's LEVEL). Drag the cap
+/// (Shift: fine), the wheel moves it too, a double click sets `default`. Returns whether the
+/// value changed.
+fn fader(ui: &mut Ui, label: &str, value: &mut f32, min: f32, max: f32, default: f32) -> bool {
+    let size = vec2(CELL.x, 104.0);
+    let (cell, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let before = *value;
+    let track = Rect::from_center_size(pos2(cell.center().x, cell.top() + 42.0), vec2(30.0, 80.0));
+    let travel = track.height() - 16.0;
+    let mut t = ((*value - min) / (max - min)).clamp(0.0, 1.0);
+    let fine = ui.input(|i| i.modifiers.shift);
+    if resp.dragged() {
+        t -= resp.drag_delta().y / travel * if fine { 0.2 } else { 1.0 };
+    }
+    if resp.hovered() {
+        t += ui.input(|i| i.smooth_scroll_delta.y) * if fine { 0.0004 } else { 0.0016 };
+    }
+    t = t.clamp(0.0, 1.0);
+    if resp.double_clicked() {
+        *value = default;
+    } else if t != ((before - min) / (max - min)).clamp(0.0, 1.0) {
+        *value = min + t * (max - min);
+    }
+    let t = ((*value - min) / (max - min)).clamp(0.0, 1.0);
+    let painter = ui.painter();
+    painter.rect_filled(track, 14.0, Color32::from_black_alpha(50));
+    let slot = Rect::from_center_size(track.center(), vec2(4.0, travel + 6.0));
+    painter.rect_filled(slot, 2.0, Color32::from_rgb(0x0c, 0x0c, 0x0d));
+    // the 0 dB mark
+    let y_of = |t: f32| track.bottom() - 8.0 - t * travel;
+    let zero = y_of((0.0 - min) / (max - min));
+    for dx in [-1.0f32, 1.0] {
+        painter.circle_filled(pos2(track.center().x + dx * 12.0, zero), 1.6, LABEL);
+    }
+    let cap = Rect::from_center_size(pos2(track.center().x, y_of(t)), vec2(26.0, 13.0));
+    painter.rect_filled(
+        cap.translate(vec2(0.5, 1.5)),
+        2.0,
+        Color32::from_black_alpha(110),
+    );
+    painter.rect_filled(cap, 2.0, Color32::from_gray(0xd8));
+    painter.rect_stroke(
+        cap,
+        2.0,
+        Stroke::new(1.0, Color32::from_gray(0x70)),
+        StrokeKind::Inside,
+    );
+    painter.line_segment(
+        [
+            cap.left_center() + vec2(3.0, 0.0),
+            cap.right_center() - vec2(3.0, 0.0),
+        ],
+        Stroke::new(1.5, Color32::from_gray(0x30)),
+    );
+    painter.text(
+        pos2(cell.center().x, track.bottom() + 4.0),
+        Align2::CENTER_TOP,
+        label,
+        FontId::proportional(10.0),
+        LABEL,
+    );
+    painter.text(
+        pos2(cell.center().x, track.bottom() + 16.0),
+        Align2::CENTER_TOP,
+        fmt_db(*value),
+        FontId::monospace(10.5),
+        AMBER,
+    );
+    resp.on_hover_text("Drag or wheel: move. Shift: fine. Double click: reset.");
+    *value != before
+}
+
+fn bitcrush_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+    let mut changed = false;
+    let peak = rack.meters.crush_peak;
+    let b = &mut rack.settings.bitcrush;
+    let mut enabled = b.enabled;
+    changed |= unit(ui, "F38-BCSH  (BITCRUSH)", Some(&mut enabled), |ui| {
+        let mut changed = false;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.vertical(|ui| {
+                ui.add_space(4.0);
+                crush_display(ui, peak, b.rate_hz(), b.bits, b.enabled);
+                ui.add_space(4.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let spec = Spec::lin("RATE", 0.0, 1.0, 0.35, |v| {
+                        let hz = BitcrushSettings {
+                            rate: v,
+                            ..Default::default()
+                        }
+                        .rate_hz();
+                        format!("{:.1} kHz", hz / 1000.0)
+                    });
+                    changed |= knob(ui, &spec, &mut b.rate, None, false);
+                    let spec = Spec::lin("BITS", 1.0, 16.0, 8.0, |v| format!("{v:.1}"));
+                    changed |= knob(ui, &spec, &mut b.bits, None, false);
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        ui.add_space(10.0);
+                        let cur = CrushMode::ALL
+                            .iter()
+                            .position(|m| *m == b.mode)
+                            .unwrap_or(0);
+                        if let Some(k) = crush_mode_switch(ui, cur) {
+                            b.mode = CrushMode::ALL[k];
+                            changed = true;
+                        }
+                    });
+                });
+            });
+            ui.add_space(18.0);
+            ui.vertical(|ui| {
+                let pct: fn(f32) -> String = |x| format!("{:.0} %", x * 100.0);
+                let spec = Spec::lin("MIX", 0.0, 1.0, 0.5, pct);
+                changed |= knob(ui, &spec, &mut b.mix, None, false);
+                changed |= fader(ui, "LEVEL", &mut b.level_db, -24.0, 6.0, 0.0);
+            });
+            ui.add_space(16.0);
+            ui.label(
+                RichText::new(
+                    "Rate: the sample rate it holds the sound at. Bits: how many steps it has. \
+                     High Crush leaves the bass clean.",
+                )
+                .size(9.5)
+                .color(LABEL),
+            );
+        });
+        changed
+    });
+    b.enabled = enabled;
     changed
 }
 

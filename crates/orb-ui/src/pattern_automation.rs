@@ -354,7 +354,7 @@ impl App {
                 .default_size(default_size)
                 .min_size(min_size)
                 .show(ctx, |ui| {
-                    self.pattern_automation_contents(ui, &mut editor);
+                    crate::wood::cheeks(ui, |ui| self.pattern_automation_contents(ui, &mut editor));
                 });
 
             if open {
@@ -677,54 +677,61 @@ impl App {
             .default_size(Vec2::new(720.0, 560.0))
             .min_size(Vec2::new(480.0, 300.0))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("View:").color(crate::palette::INK_DIM));
-                    for bars in [4, 8, 16, 32] {
-                        if ui
-                            .selectable_label(overview.window_bars == bars, format!("{bars} Bars"))
-                            .clicked()
-                        {
-                            overview.window_bars = bars;
-                        }
-                    }
-                    ui.separator();
-                    ui.label(
-                        RichText::new(format!("Bars {start_bar_1}–{end_bar_1}"))
-                            .color(crate::palette::AMBER),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Song position:").color(crate::palette::INK_DIM));
-                    self.transport_bar_control(ui, ("all_patterns", overview.serial));
-                });
-                ui.add_space(4.0);
-                let start_bar = (tick_start / BAR + 1) as f32;
-                let bars = (tick_end - tick_start) / BAR;
-                for row in 0..4 {
+                crate::wood::cheeks(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(device_name(row)).strong());
-                        if ui.small_button("Edit…").clicked() {
-                            edit_row = Some(row);
+                        ui.label(RichText::new("View:").color(crate::palette::INK_DIM));
+                        for bars in [4, 8, 16, 32] {
+                            if ui
+                                .selectable_label(
+                                    overview.window_bars == bars,
+                                    format!("{bars} Bars"),
+                                )
+                                .clicked()
+                            {
+                                overview.window_bars = bars;
+                            }
                         }
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!("Bars {start_bar_1}–{end_bar_1}"))
+                                .color(crate::palette::AMBER),
+                        );
                     });
-                    let (rect, _) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 64.0), Sense::hover());
-                    let mut values = self.panel.pattern_automation[row].clone();
-                    values.entry(1).or_insert(1);
-                    let _ = paint_pattern_blocks(
-                        ui,
-                        rect,
-                        &values,
-                        start_bar,
-                        bars,
-                        None,
-                        playing.then_some(playhead as f32 / BAR as f32 + 1.0),
-                        false,
-                        false,
-                        overview.serial,
-                    );
-                    ui.add_space(2.0);
-                }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Song position:").color(crate::palette::INK_DIM));
+                        self.transport_bar_control(ui, ("all_patterns", overview.serial));
+                    });
+                    ui.add_space(4.0);
+                    let start_bar = (tick_start / BAR + 1) as f32;
+                    let bars = (tick_end - tick_start) / BAR;
+                    for row in 0..4 {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(device_name(row)).strong());
+                            if ui.small_button("Edit…").clicked() {
+                                edit_row = Some(row);
+                            }
+                        });
+                        let (rect, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 64.0),
+                            Sense::hover(),
+                        );
+                        let mut values = self.panel.pattern_automation[row].clone();
+                        values.entry(1).or_insert(1);
+                        let _ = paint_pattern_blocks(
+                            ui,
+                            rect,
+                            &values,
+                            start_bar,
+                            bars,
+                            None,
+                            playing.then_some(playhead as f32 / BAR as f32 + 1.0),
+                            false,
+                            false,
+                            overview.serial,
+                        );
+                        ui.add_space(2.0);
+                    }
+                })
             });
         if !open {
             self.patterns_overview = None;

@@ -119,6 +119,8 @@ pub struct StartupUi {
     pub about: bool,
     pub info: bool,
     pub play: bool,
+    /// `--rack` / `--rack-back`: the Master Rack open, on its front or its back (screenshots).
+    pub rack: Option<bool>,
 }
 
 /// The inner size of the startup splash window, in points.
@@ -536,6 +538,10 @@ impl App {
         }
         if ui.play {
             self.panel.press("transport.play", 0.0);
+        }
+        if let Some(back) = ui.rack {
+            self.master_rack.open = true;
+            self.master_rack.flipped = back;
         }
     }
 
@@ -1448,6 +1454,16 @@ impl App {
                 continue;
             }
             if repeat || modifiers.command || modifiers.ctrl {
+                continue;
+            }
+            // with the Master Rack open, Tab turns the rack around (as in Reason); with it
+            // closed Tab stays the 303's tap key. A text field with the focus keeps its Tab.
+            if k == egui::Key::Tab
+                && !modifiers.shift
+                && self.master_rack.open
+                && !ui.ctx().egui_wants_keyboard_input()
+            {
+                self.master_rack.flip();
                 continue;
             }
             if let Some(a) = keys::map(k, modifiers.shift, self.key_mode, self.panel.focus) {

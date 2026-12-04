@@ -1081,3 +1081,82 @@ fn soft_clip_lowers_the_limiters_gain_reduction() {
     let (plain, clipped) = (gr(false), gr(true));
     assert!(clipped < plain - 1.0, "{plain} vs {clipped}");
 }
+
+/// A rack with only the bitcrusher on, fully wet.
+fn crush_rack(mode: CrushMode, rate: f32, bits: f32) -> MasterRack {
+    let mut rack = neutral_rack();
+    rack.settings.bitcrush = BitcrushSettings {
+        enabled: true,
+        mode,
+        rate,
+        bits,
+        mix: 1.0,
+        level_db: 0.0,
+    };
+    rack
+}
+
+#[test]
+fn the_bitcrusher_is_off_by_default_and_transparent_when_dry() {
+    assert!(!BitcrushSettings::default().enabled);
+    let mut rack = crush_rack(CrushMode::Bitcrush, 1.0, 1.0);
+    rack.settings.bitcrush.mix = 0.0;
+    let input = sine(0.5, 440.0, 0.0, 4096);
+    let (mut l, mut r) = (input.clone(), input.clone());
+    run(&mut rack, &mut l, &mut r);
+    for (a, b) in l.iter().zip(&input) {
+        assert!((a - b).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn the_bitcrusher_quantizes_to_its_bits_and_holds_at_its_rate() {
+    // 3 bits at the full rate: every sample is on the 8-step grid
+    let mut rack = crush_rack(CrushMode::Bitcrush, 0.0, 3.0);
+    let input = sine(0.9, 440.0, 0.3, 4096);
+    let (mut l, mut r) = (input.clone(), input);
+    run(&mut rack, &mut l, &mut r);
+    let step = 2.0 / 8.0;
+    for &v in &l {
+        let k = v as f64 / step;
+        assert!((k - k.round()).abs() < 1e-5, "{v}");
+    }
+    // the lowest rate holds each sample for about 44 samples
+    let mut rack = crush_rack(CrushMode::Bitcrush, 1.0, 16.0);
+    assert!((rack.settings.bitcrush.rate_hz() - CRUSH_MIN_HZ).abs() < 1e-6);
+    let input = sine(0.9, 110.0, 0.3, 8192);
+    let (mut l, mut r) = (input.clone(), input);
+    run(&mut rack, &mut l, &mut r);
+    let changes = l.windows(2).filter(|w| w[0] != w[1]).count();
+    let expected = 8192.0 * CRUSH_MIN_HZ / SAMPLE_RATE;
+    assert!(
+        (changes as f64 - expected).abs() <= 2.0,
+        "{changes} vs {expected}"
+    );
+}
+
+#[test]
+fn high_crush_keeps_the_bass_and_sine_crush_is_smoother() {
+    // at 1 bit plain bitcrush wrecks a 50 Hz tone; high crush loses only the little of it that
+    // is above its one-pole crossover (about 0.2 of it at 50 Hz)
+    let input = sine(0.5, 50.0, 0.0, 44_100);
+    let err = |mode| {
+        let mut rack = crush_rack(mode, 0.0, 1.0);
+        let (mut l, mut r) = (input.clone(), input.clone());
+        run(&mut rack, &mut l, &mut r);
+        let diff: Vec<f32> = l[4410..]
+            .iter()
+            .zip(&input[4410..])
+            .map(|(a, b)| a - b)
+            .collect();
+        rms(&diff) / rms(&input[4410..])
+    };
+    let (hard, high) = (err(CrushMode::Bitcrush), err(CrushMode::HighCrush));
+    assert!(high < 0.25 && hard > 0.9, "high {high}, hard {hard}");
+    // the rounded staircase is continuous where the hard one jumps
+    let step = 2.0 / 16.0;
+    let jump = |sine| {
+        crush_sample(step / 2.0 + 1e-9, 16.0, sine) - crush_sample(step / 2.0 - 1e-9, 16.0, sine)
+    };
+    assert!(jump(false) > step * 0.9 && jump(true).abs() < 1e-6);
+}

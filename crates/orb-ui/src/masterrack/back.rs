@@ -1,0 +1,875 @@
+//! The back of the Master Rack (Tab, or the FLIP RACK button), after the back of a hardware
+//! rack: each unit's rear plate at the height of its front, with vents (the EQ a fan, the
+//! bitcrusher a grille over its F38-BCSH chip), a serial sticker, a BYPASS light and its audio
+//! jacks, and the patch cables that carry the signal from unit to
+//! unit in the order the engine processes it (`master_rack.rs`): ReBirth's mix into the input
+//! unit, then the EQ, the vinyl unit, the F38-BCSH bitcrusher, the saturation, the compressor and
+//! the limiter, whose output goes back to the audio output and to the meters. The cables hang on a
+//! curve that sags with their length and sway a little.
+
+use eframe::egui::epaint::CubicBezierShape;
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, vec2};
+
+use super::{
+    AMBER, BG, CREAM, LABEL, MasterRack, OFF_LED, PLATE_EDGE, PLATE_LIGHT, WELL, screw, screw_head,
+};
+
+/// The units, top to bottom: the header, the meters, the input, the EQ, the vinyl unit, the
+/// bitcrusher, the saturation, the compressor and the limiter (the order of the front,
+/// `rack_ui`).
+pub const UNITS: usize = 9;
+
+/// The unit heights used until the front has been drawn once.
+pub const DEFAULT_HEIGHTS: [f32; UNITS] = [
+    120.0, 130.0, 150.0, 260.0, 230.0, 200.0, 160.0, 160.0, 170.0,
+];
+
+/// The names printed on the back plates.
+const NAMES: [&str; UNITS] = [
+    "MASTERING RACK",
+    "ORB-METER 9700",
+    "INPUT / SUB CLEAN / STEREO",
+    "ORB-EQ1",
+    "VINYL SIMULATOR",
+    "F38-BCSH BITCRUSH",
+    "TAPE / TRANSFORMER SATURATION",
+    "VCA BUS COMPRESSOR",
+    "ORB-LIMAX",
+];
+
+/// The EQ, whose back has the cooling fan and the warning label.
+const EQ_UNIT: usize = 3;
+
+/// The bitcrusher, whose back has a grille over a window onto its circuit board.
+const CRUSH_UNIT: usize = 5;
+
+/// The rear plate's color: darker than the front's.
+const BACK_PLATE: Color32 = Color32::from_rgb(0x1c, 0x1d, 0x20);
+const STICKER: Color32 = Color32::from_rgb(0xd8, 0xd2, 0xc0);
+const STICKER_INK: Color32 = Color32::from_rgb(0x30, 0x2c, 0x26);
+
+/// A stereo pair of jacks on a unit's back: its label and where its middle is, as a fraction of
+/// the plate's width.
+#[derive(Clone, Copy)]
+struct Group {
+    label: &'static str,
+    x: f32,
+}
+
+const fn g(label: &'static str, x: f32) -> Group {
+    Group { label, x }
+}
+
+/// The jack groups of each unit.
+fn groups(unit: usize) -> &'static [Group] {
+    const HEADER: [Group; 2] = [g("FROM REBIRTH MIXER", 0.24), g("TO AUDIO OUTPUT", 0.76)];
+    const METERS: [Group; 1] = [g("METER INPUT", 0.62)];
+    const PROCESSOR: [Group; 2] = [g("AUDIO OUT", 0.30), g("AUDIO IN", 0.62)];
+    const LIMITER: [Group; 3] = [
+        g("AUDIO OUT", 0.30),
+        g("METER OUT", 0.46),
+        g("AUDIO IN", 0.62),
+    ];
+    match unit {
+        0 => &HEADER,
+        1 => &METERS,
+        LIMITER_UNIT => &LIMITER,
+        _ => &PROCESSOR,
+    }
+}
+
+/// The limiter, the last unit, whose back also has the meter output.
+const LIMITER_UNIT: usize = UNITS - 1;
+
+/// The patch cables: (from unit, its group, to unit, its group, color).
+const CABLES: [(usize, usize, usize, usize, Color32); 9] = [
+    (0, 0, 2, 1, Color32::from_rgb(0xd8, 0x3a, 0x32)),
+    (2, 0, 3, 1, Color32::from_rgb(0xe8, 0xb4, 0x2c)),
+    (3, 0, 4, 1, Color32::from_rgb(0x3c, 0xa8, 0x4c)),
+    (4, 0, 5, 1, Color32::from_rgb(0x34, 0x7c, 0xd8)),
+    (5, 0, 6, 1, Color32::from_rgb(0xd0, 0xd0, 0xd0)),
+    (6, 0, 7, 1, Color32::from_rgb(0xe0, 0x74, 0x2a)),
+    (7, 0, 8, 2, Color32::from_rgb(0x9c, 0x5c, 0xd0)),
+    (8, 0, 0, 1, Color32::from_rgb(0xd8, 0x3a, 0x32)),
+    (8, 1, 1, 0, Color32::from_rgb(0x2c, 0xb8, 0xb8)),
+];
+
+/// The distance between a pair's L and R jacks.
+const PAIR: f32 = 30.0;
+
+/// Whether each unit is bypassed (its BYPASS light): the whole rack in bypass, or the unit off.
+fn bypassed(rack: &MasterRack) -> [bool; UNITS] {
+    let s = &rack.settings;
+    let off = !s.active;
+    [
+        off,
+        false,
+        off,
+        off || !s.eq.enabled,
+        off || !s.vinyl.enabled,
+        off || !s.bitcrush.enabled,
+        off || !s.saturation.enabled,
+        off || !s.compressor.enabled,
+        off || !s.limiter.enabled,
+    ]
+}
+
+/// Draws the back of the rack in place of its units.
+pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) {
+    let bypass = bypassed(rack);
+    let mut plates = [Rect::NOTHING; UNITS];
+    for (i, plate) in plates.iter_mut().enumerate() {
+        let h = (rack.unit_heights[i] - 6.0).max(60.0);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        rear_plate(ui, i, r, bypass[i]);
+        if i == 0 && flip_button(ui, r) {
+            rack.flip();
+        }
+        *plate = r;
+        ui.add_space(6.0);
+    }
+    let t = ui.input(|i| i.time) as f32;
+    for (k, &(from, fg, to, tg, color)) in CABLES.iter().enumerate() {
+        for side in 0..2 {
+            let a = jack_pos(&plates, from, fg, side);
+            let b = jack_pos(&plates, to, tg, side);
+            let shade = if side == 0 {
+                color
+            } else {
+                color.gamma_multiply(0.8)
+            };
+            cable(ui, a, b, shade, t + k as f32 * 1.3 + side as f32 * 0.4);
+        }
+    }
+    ui.ctx().request_repaint();
+}
+
+/// The header plate's FLIP TO FRONT button, drawn by hand so it takes no room in the layout
+/// (the plates keep the heights of the front). True when clicked.
+fn flip_button(ui: &Ui, plate: Rect) -> bool {
+    let r = Rect::from_center_size(
+        egui::pos2(plate.center().x, plate.top() + 22.0),
+        vec2(150.0, 22.0),
+    );
+    let resp = ui
+        .interact(
+            r,
+            egui::Id::unique("master_rack_flip_front"),
+            Sense::click(),
+        )
+        .on_hover_text("Turn the rack back to its front (Tab)");
+    let fill = if resp.hovered() {
+        PLATE_LIGHT
+    } else {
+        Color32::from_rgb(0x2c, 0x2e, 0x33)
+    };
+    let p = ui.painter();
+    p.rect_filled(r, 3.0, fill);
+    p.rect_stroke(
+        r,
+        3.0,
+        Stroke::new(1.0, PLATE_EDGE),
+        egui::StrokeKind::Inside,
+    );
+    p.text(
+        r.center(),
+        Align2::CENTER_CENTER,
+        "FLIP TO FRONT",
+        FontId::proportional(11.0),
+        CREAM,
+    );
+    resp.clicked()
+}
+
+/// Where a jack is: unit `unit`'s group `group`, L (`side` 0) or R (1).
+fn jack_pos(plates: &[Rect; UNITS], unit: usize, group: usize, side: usize) -> Pos2 {
+    let r = plates[unit];
+    let gr = groups(unit)[group];
+    let x = r.left() + r.width() * gr.x + (side as f32 - 0.5) * PAIR;
+    egui::pos2(x, r.center().y + 6.0)
+}
+
+/// One unit's rear plate: the plate, its screws, vents, name, serial sticker, BYPASS light and
+/// jacks.
+fn rear_plate(ui: &mut Ui, unit: usize, r: Rect, bypass: bool) {
+    let p = ui.painter().clone();
+    p.rect_filled(r, 3.0, BACK_PLATE);
+    p.rect_stroke(
+        r,
+        3.0,
+        Stroke::new(1.0, PLATE_EDGE),
+        egui::StrokeKind::Inside,
+    );
+    p.line_segment(
+        [
+            r.left_top() + vec2(3.0, 1.0),
+            r.right_top() + vec2(-3.0, 1.0),
+        ],
+        Stroke::new(1.0, PLATE_LIGHT),
+    );
+    // the vents, at the left (the back of the front's right end); the EQ has a fan there
+    if unit == EQ_UNIT {
+        let s = (r.height() - 36.0).clamp(80.0, 170.0);
+        let fan_rect = Rect::from_min_size(
+            egui::pos2(r.left() + 30.0, r.center().y - s / 2.0),
+            vec2(s, s),
+        );
+        let t = ui.input(|i| i.time) as f32;
+        fan(ui, fan_rect, if bypass { 0.0 } else { t * 9.0 });
+    } else if unit == CRUSH_UNIT {
+        // the window ends short of the AUDIO OUT jacks
+        let right = r.left() + r.width() * groups(unit)[0].x - PAIR / 2.0 - 44.0;
+        let window = Rect::from_min_max(
+            egui::pos2(r.left() + 26.0, r.top() + 16.0),
+            egui::pos2(right.max(r.left() + 180.0), r.bottom() - 16.0),
+        );
+        crush_window(ui, window, !bypass);
+    } else {
+        let vent_x = r.left() + 28.0;
+        let mut y = r.top() + 16.0;
+        while y < r.bottom() - 16.0 {
+            let slot = Rect::from_min_size(egui::pos2(vent_x, y), vec2(70.0, 4.0));
+            p.rect_filled(slot, 2.0, WELL);
+            y += 9.0;
+        }
+    }
+    // the name and the BYPASS light, at the right (the back of the front's title)
+    p.text(
+        egui::pos2(r.right() - 26.0, r.top() + 12.0),
+        Align2::RIGHT_TOP,
+        NAMES[unit],
+        FontId::proportional(11.0),
+        LABEL,
+    );
+    let led = egui::pos2(r.right() - 32.0, r.top() + 34.0);
+    p.circle_filled(led, 4.0, if bypass { AMBER } else { OFF_LED });
+    p.text(
+        led - vec2(10.0, 0.0),
+        Align2::RIGHT_CENTER,
+        "BYPASS",
+        FontId::proportional(9.0),
+        LABEL,
+    );
+    // the EQ's warning label (with its serial) at the bottom right, when the plate is tall
+    // enough to keep it clear of the jacks; else, as on the other units, the serial sticker
+    let serial = 101 + unit * 37;
+    let label = Rect::from_min_size(
+        egui::pos2(r.right() - 26.0 - 360.0, r.bottom() - 22.0 - 66.0),
+        vec2(360.0, 66.0),
+    );
+    if unit == EQ_UNIT && label.top() > r.center().y + 34.0 {
+        warning_label(ui, label, serial);
+    } else {
+        sticker(&p, r, serial);
+    }
+    // the jacks
+    for gr in groups(unit) {
+        let cx = r.left() + r.width() * gr.x;
+        let cy = r.center().y + 6.0;
+        p.text(
+            egui::pos2(cx, cy - 22.0),
+            Align2::CENTER_BOTTOM,
+            gr.label,
+            FontId::proportional(9.0),
+            CREAM,
+        );
+        let well = Rect::from_center_size(egui::pos2(cx, cy + 2.0), vec2(PAIR + 34.0, 40.0));
+        p.rect_stroke(
+            well,
+            3.0,
+            Stroke::new(1.0, PLATE_EDGE),
+            egui::StrokeKind::Inside,
+        );
+        for (side, name) in ["L", "R"].into_iter().enumerate() {
+            let c = egui::pos2(cx + (side as f32 - 0.5) * PAIR, cy);
+            p.circle_filled(c, 8.0, Color32::from_rgb(0x8c, 0x8e, 0x92));
+            p.circle_filled(c, 6.0, Color32::from_rgb(0x2a, 0x2b, 0x2e));
+            p.circle_filled(c, 3.0, Color32::BLACK);
+            p.text(
+                c + vec2(0.0, 12.0),
+                Align2::CENTER_TOP,
+                name,
+                FontId::proportional(8.5),
+                LABEL,
+            );
+        }
+    }
+    let head = screw_head(NAMES[unit]);
+    for (k, c) in [
+        r.left_top() + vec2(8.0, 8.0),
+        r.right_top() + vec2(-8.0, 8.0),
+        r.left_bottom() + vec2(8.0, -8.0),
+        r.right_bottom() + vec2(-8.0, -8.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        screw(
+            ui,
+            c,
+            egui::Id::unique(("master_rack_back_screw", unit, k)),
+            head,
+        );
+    }
+}
+
+/// The small serial sticker at a plate's bottom right.
+fn sticker(p: &egui::Painter, r: Rect, serial: usize) {
+    let s = Rect::from_min_size(
+        egui::pos2(r.right() - 150.0, r.bottom() - 30.0),
+        vec2(118.0, 18.0),
+    );
+    p.rect_filled(s, 1.5, STICKER);
+    p.text(
+        s.center(),
+        Align2::CENTER_CENTER,
+        format!("OpenRB-F38  S/N 338-{serial:04}"),
+        FontId::monospace(8.0),
+        STICKER_INK,
+    );
+}
+
+/// The EQ's cooling fan in `r` (a square): a dark housing with a screw in each corner, the
+/// blades at `angle` (radians; they turn while the EQ runs), and over them a wire guard of
+/// rings crossed by an X.
+fn fan(ui: &mut Ui, r: Rect, angle: f32) {
+    use std::f32::consts::TAU;
+    let p = ui.painter().clone();
+    let c = r.center();
+    let radius = r.width() * 0.46;
+    p.rect_filled(r, 6.0, Color32::from_rgb(0x15, 0x16, 0x18));
+    p.rect_stroke(
+        r,
+        6.0,
+        Stroke::new(1.0, PLATE_EDGE),
+        egui::StrokeKind::Inside,
+    );
+    p.circle_filled(c, radius, Color32::from_rgb(0x07, 0x07, 0x08));
+    // seven blades, each a curved quad from the hub to the rim
+    const BLADES: usize = 7;
+    let blade = Color32::from_rgb(0x24, 0x25, 0x28);
+    for k in 0..BLADES {
+        let a = angle + k as f32 * TAU / BLADES as f32;
+        let at = |rr: f32, da: f32| c + rr * radius * vec2((a + da).cos(), (a + da).sin());
+        p.add(Shape::convex_polygon(
+            vec![
+                at(0.24, -0.20),
+                at(0.92, -0.05),
+                at(0.92, 0.42),
+                at(0.24, 0.22),
+            ],
+            blade,
+            Stroke::new(1.0, Color32::from_rgb(0x30, 0x31, 0x35)),
+        ));
+    }
+    p.circle_filled(c, radius * 0.24, Color32::from_rgb(0x1c, 0x1d, 0x20));
+    // the wire guard
+    let wire = Stroke::new(1.6, Color32::from_rgb(0x9a, 0x9c, 0xa0));
+    for k in [1.0, 0.74, 0.5, 0.27] {
+        p.circle_stroke(c, radius * k, wire);
+    }
+    let d = radius * std::f32::consts::FRAC_1_SQRT_2 * 1.32;
+    for (a, b) in [
+        (c + vec2(-d, -d), c + vec2(d, d)),
+        (c + vec2(d, -d), c + vec2(-d, d)),
+    ] {
+        p.line_segment([a, b], wire);
+    }
+    let head = super::ScrewHead::Phillips;
+    for (k, s) in [
+        r.left_top() + vec2(9.0, 9.0),
+        r.right_top() + vec2(-9.0, 9.0),
+        r.left_bottom() + vec2(9.0, -9.0),
+        r.right_bottom() + vec2(-9.0, -9.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        screw(ui, s, egui::Id::unique(("master_rack_fan_screw", k)), head);
+    }
+}
+
+/// The bitcrusher's window in `r`: a box sunk into the plate whose floor is the circuit board,
+/// with its capacitors far back, the F38-BCSH chip a little behind the opening and a wire grille
+/// in front. The layers shift with the pointer, the far ones most, so the box has depth; the
+/// board's LED flickers while the unit runs (`active`).
+fn crush_window(ui: &Ui, r: Rect, active: bool) {
+    let p = ui.painter().with_clip_rect(r);
+    // where the pointer is, -1..1 each way, from about 400 points around the window
+    let look = ui
+        .input(|i| i.pointer.hover_pos())
+        .map_or(egui::Vec2::ZERO, |m| {
+            let d = (m - r.center()) / 400.0;
+            vec2(d.x.clamp(-1.0, 1.0), d.y.clamp(-1.0, 1.0))
+        });
+    // the box: the board inset and shifted most, the four walls between it and the opening
+    let floor = r.shrink2(vec2(20.0, 15.0)).translate(look * 8.0);
+    let walls = [
+        (
+            [
+                r.left_top(),
+                r.right_top(),
+                floor.right_top(),
+                floor.left_top(),
+            ],
+            0x0b,
+        ),
+        (
+            [
+                r.left_top(),
+                floor.left_top(),
+                floor.left_bottom(),
+                r.left_bottom(),
+            ],
+            0x13,
+        ),
+        (
+            [
+                r.right_top(),
+                r.right_bottom(),
+                floor.right_bottom(),
+                floor.right_top(),
+            ],
+            0x13,
+        ),
+        (
+            [
+                floor.left_bottom(),
+                floor.right_bottom(),
+                r.right_bottom(),
+                r.left_bottom(),
+            ],
+            0x1d,
+        ),
+    ];
+    for (quad, v) in walls {
+        p.add(Shape::convex_polygon(
+            quad.to_vec(),
+            Color32::from_rgb(v, v, v + 2),
+            Stroke::NONE,
+        ));
+    }
+    // the board, far back and in the dark: dull green with a few traces and vias
+    p.rect_filled(floor, 1.0, Color32::from_rgb(0x0e, 0x22, 0x18));
+    let at = |fx: f32, fy: f32| floor.lerp_inside(vec2(fx, fy));
+    let trace = Stroke::new(1.2, Color32::from_rgb(0x1a, 0x3a, 0x29));
+    for path in [
+        [(0.04, 0.20), (0.30, 0.20), (0.38, 0.34), (0.62, 0.34)],
+        [(0.04, 0.80), (0.22, 0.80), (0.30, 0.66), (0.56, 0.66)],
+        [(0.96, 0.24), (0.80, 0.24), (0.72, 0.40), (0.60, 0.40)],
+        [(0.96, 0.86), (0.74, 0.86), (0.66, 0.72), (0.44, 0.72)],
+    ] {
+        let pts: Vec<Pos2> = path.iter().map(|&(x, y)| at(x, y)).collect();
+        p.add(Shape::line(pts, trace));
+    }
+    for (x, y) in [(0.04, 0.20), (0.04, 0.80), (0.96, 0.24), (0.96, 0.86)] {
+        p.circle_filled(at(x, y), 1.8, Color32::from_rgb(0x50, 0x56, 0x4a));
+    }
+    // the capacitors, seen from above: electrolytics (sleeve, can top, vent cross), a few
+    // ceramic discs and two film boxes, all dimmed by the distance
+    let shadow = Color32::from_black_alpha(110);
+    for &(x, y, rad, sleeve) in &[
+        (0.10, 0.30, 11.0, Color32::from_rgb(0x1c, 0x2c, 0x5a)),
+        (0.10, 0.70, 8.5, Color32::from_rgb(0x1a, 0x1a, 0x1c)),
+        (0.90, 0.62, 12.0, Color32::from_rgb(0x1c, 0x2c, 0x5a)),
+        (0.91, 0.30, 8.0, Color32::from_rgb(0x1a, 0x1a, 0x1c)),
+        (0.50, 0.10, 7.0, Color32::from_rgb(0x48, 0x1a, 0x1c)),
+    ] {
+        let c = at(x, y);
+        p.circle_filled(c + vec2(2.0, 3.0), rad, shadow);
+        p.circle_filled(c, rad, sleeve.gamma_multiply(0.8));
+        p.circle_filled(c, rad * 0.78, Color32::from_rgb(0x5a, 0x5c, 0x60));
+        let k = rad * 0.5;
+        let vent = Stroke::new(1.0, Color32::from_rgb(0x30, 0x32, 0x36));
+        p.line_segment([c + vec2(-k, 0.0), c + vec2(k, 0.0)], vent);
+        p.line_segment([c + vec2(0.0, -k), c + vec2(0.0, k)], vent);
+        // the minus band on the sleeve
+        p.circle_stroke(
+            c,
+            rad - 1.0,
+            Stroke::new(
+                1.0,
+                Color32::from_rgb(0x70, 0x74, 0x7a).gamma_multiply(0.35),
+            ),
+        );
+    }
+    for (x, y) in [(0.28, 0.12), (0.34, 0.88), (0.62, 0.90), (0.70, 0.10)] {
+        let c = at(x, y);
+        p.circle_filled(c + vec2(1.5, 2.0), 3.6, shadow);
+        p.circle_filled(c, 3.6, Color32::from_rgb(0x7a, 0x4a, 0x22));
+    }
+    for (x, y) in [(0.08, 0.90), (0.92, 0.12)] {
+        let b = Rect::from_center_size(at(x, y), vec2(14.0, 7.0));
+        p.rect_filled(b.translate(vec2(2.0, 2.5)), 1.0, shadow);
+        p.rect_filled(b, 1.0, Color32::from_rgb(0x8a, 0x6a, 0x1c));
+    }
+    // the board's LED, beside the chip
+    let t = ui.input(|i| i.time);
+    let led = at(0.80, 0.80);
+    let lit = active && (t * 23.0).sin() + (t * 7.0).sin() > -0.6;
+    if lit {
+        p.circle_filled(
+            led,
+            5.0,
+            Color32::from_rgba_unmultiplied(0xff, 0x30, 0x20, 40),
+        );
+    }
+    p.circle_filled(
+        led,
+        2.2,
+        if lit {
+            Color32::from_rgb(0xff, 0x40, 0x30)
+        } else {
+            Color32::from_rgb(0x40, 0x14, 0x12)
+        },
+    );
+    // the chip, a 20-pin DIP standing a little off the board: legs, a shadow on the board,
+    // the black body with its notch and pin-1 dot, and the printing
+    let size = vec2((floor.width() * 0.66).min(160.0), 56.0);
+    let chip = Rect::from_center_size(floor.center() - look * 4.0, size);
+    p.rect_filled(
+        chip.translate(vec2(6.0, 8.0)),
+        3.0,
+        Color32::from_black_alpha(140),
+    );
+    let pins = 10;
+    let leg = Color32::from_rgb(0x8a, 0x8c, 0x90);
+    for k in 0..pins {
+        let x = chip.left() + chip.width() * (k as f32 + 0.5) / pins as f32;
+        for (y0, y1) in [
+            (chip.top() - 6.0, chip.top()),
+            (chip.bottom(), chip.bottom() + 6.0),
+        ] {
+            let l = Rect::from_min_max(egui::pos2(x - 2.0, y0), egui::pos2(x + 2.0, y1));
+            p.rect_filled(l, 0.5, leg);
+        }
+    }
+    p.rect_filled(chip, 2.5, Color32::from_rgb(0x12, 0x12, 0x14));
+    p.rect_stroke(
+        chip,
+        2.5,
+        Stroke::new(1.0, Color32::from_rgb(0x2c, 0x2d, 0x30)),
+        egui::StrokeKind::Inside,
+    );
+    p.line_segment(
+        [
+            chip.left_top() + vec2(3.0, 1.5),
+            chip.right_top() + vec2(-3.0, 1.5),
+        ],
+        Stroke::new(1.0, Color32::from_rgb(0x34, 0x35, 0x39)),
+    );
+    p.circle_filled(
+        egui::pos2(chip.left(), chip.center().y),
+        5.0,
+        Color32::from_rgb(0x08, 0x08, 0x09),
+    );
+    p.circle_filled(
+        chip.left_bottom() + vec2(10.0, -9.0),
+        2.2,
+        Color32::from_rgb(0x22, 0x22, 0x25),
+    );
+    let ink = Color32::from_rgb(0xe0, 0xde, 0xd2);
+    p.text(
+        chip.center() + vec2(4.0, -10.0),
+        Align2::CENTER_CENTER,
+        "F38-BCSH",
+        FontId::monospace(15.0),
+        ink,
+    );
+    p.text(
+        chip.center() + vec2(4.0, 6.0),
+        Align2::CENTER_CENTER,
+        "by ORB-F38",
+        FontId::proportional(11.0),
+        ink.gamma_multiply(0.9),
+    );
+    p.text(
+        chip.center() + vec2(4.0, 19.0),
+        Align2::CENTER_CENTER,
+        "2648  8-BIT",
+        FontId::monospace(7.0),
+        ink.gamma_multiply(0.45),
+    );
+    // the grille in front: an open diagonal wire mesh, each wire with its shadow, in a metal
+    // frame
+    let wire = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x9a, 0x9c, 0xa0, 0xa0));
+    let wire_shadow = Stroke::new(1.0, Color32::from_black_alpha(90));
+    let h = r.height();
+    let mut x = r.left() - h;
+    while x < r.right() + h {
+        for (a, b) in [
+            (egui::pos2(x, r.top()), egui::pos2(x + h, r.bottom())),
+            (egui::pos2(x, r.bottom()), egui::pos2(x + h, r.top())),
+        ] {
+            p.line_segment([a + vec2(1.5, 2.0), b + vec2(1.5, 2.0)], wire_shadow);
+            p.line_segment([a, b], wire);
+        }
+        x += 15.0;
+    }
+    let frame = ui.painter();
+    frame.rect_stroke(
+        r,
+        3.0,
+        Stroke::new(3.0, Color32::from_rgb(0x4a, 0x4c, 0x50)),
+        egui::StrokeKind::Inside,
+    );
+    frame.rect_stroke(
+        r.expand(1.0),
+        4.0,
+        Stroke::new(1.0, Color32::from_rgb(0x0a, 0x0a, 0x0b)),
+        egui::StrokeKind::Inside,
+    );
+    for c in [
+        r.left_top() + vec2(6.0, 6.0),
+        r.right_top() + vec2(-6.0, 6.0),
+        r.left_bottom() + vec2(6.0, -6.0),
+        r.right_bottom() + vec2(-6.0, -6.0),
+    ] {
+        frame.circle_filled(c, 3.0, Color32::from_rgb(0xa0, 0xa2, 0xa6));
+        frame.circle_filled(
+            c + vec2(-0.6, -0.6),
+            1.2,
+            Color32::from_rgb(0xd8, 0xda, 0xde),
+        );
+    }
+}
+
+/// The EQ's warning label in `r`: a riveted metal plate with the WARNING notice, the serial
+/// number in a box, and a CAUTION box with lightning marks.
+fn warning_label(ui: &Ui, r: Rect, serial: usize) {
+    let p = ui.painter();
+    let metal = Color32::from_rgb(0x3a, 0x3c, 0x40);
+    let line = Stroke::new(1.0, Color32::from_rgb(0x8a, 0x8c, 0x90));
+    let ink = Color32::from_rgb(0xd6, 0xd8, 0xdc);
+    p.rect_filled(r, 4.0, metal);
+    p.rect_stroke(
+        r,
+        4.0,
+        Stroke::new(1.0, Color32::from_rgb(0x55, 0x58, 0x5d)),
+        egui::StrokeKind::Inside,
+    );
+    for c in [
+        r.left_top() + vec2(6.0, 6.0),
+        r.right_top() + vec2(-6.0, 6.0),
+        r.left_bottom() + vec2(6.0, -6.0),
+        r.right_bottom() + vec2(-6.0, -6.0),
+    ] {
+        p.circle_filled(c, 2.6, Color32::from_rgb(0x9a, 0x9c, 0xa0));
+        p.circle_filled(
+            c + vec2(-0.7, -0.7),
+            1.0,
+            Color32::from_rgb(0xd0, 0xd2, 0xd6),
+        );
+    }
+    let inner = r.shrink2(vec2(14.0, 8.0));
+    let w = inner.width();
+    let warn = Rect::from_min_size(inner.min, vec2(w * 0.58, inner.height()));
+    let ser = Rect::from_min_size(
+        egui::pos2(warn.right() + 6.0, inner.top()),
+        vec2(w * 0.15, inner.height()),
+    );
+    let caut = Rect::from_min_max(egui::pos2(ser.right() + 6.0, inner.top()), inner.max);
+    for b in [warn, ser, caut] {
+        p.rect_stroke(b, 2.0, line, egui::StrokeKind::Inside);
+    }
+    p.text(
+        warn.left_top() + vec2(6.0, 4.0),
+        Align2::LEFT_TOP,
+        "WARNING",
+        FontId::proportional(11.0),
+        ink,
+    );
+    for (k, text) in [
+        "RISK OF ELECTRIC SHOCK. DO NOT OPEN.",
+        "KEEP AWAY FROM RAIN AND MOISTURE.",
+        "NO USER-SERVICEABLE PARTS INSIDE.",
+        "REFER SERVICING TO QUALIFIED PERSONNEL.",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p.text(
+            warn.left_top() + vec2(6.0, 19.0 + k as f32 * 8.5),
+            Align2::LEFT_TOP,
+            text,
+            FontId::proportional(7.0),
+            ink.gamma_multiply(0.85),
+        );
+    }
+    let field = Rect::from_center_size(
+        ser.center() - vec2(0.0, 6.0),
+        vec2(ser.width() - 10.0, 15.0),
+    );
+    p.rect_filled(field, 1.5, STICKER);
+    p.text(
+        field.center(),
+        Align2::CENTER_CENTER,
+        format!("{serial:04}"),
+        FontId::monospace(9.0),
+        STICKER_INK,
+    );
+    p.text(
+        egui::pos2(ser.center().x, field.bottom() + 4.0),
+        Align2::CENTER_TOP,
+        "SERIAL",
+        FontId::proportional(7.0),
+        ink.gamma_multiply(0.85),
+    );
+    let head = Rect::from_min_size(caut.min + vec2(4.0, 4.0), vec2(caut.width() - 8.0, 16.0));
+    p.rect_filled(head, 1.5, ink);
+    p.text(
+        head.center(),
+        Align2::CENTER_CENTER,
+        "CAUTION",
+        FontId::proportional(10.0),
+        metal,
+    );
+    // a lightning mark each side of the word
+    for x in [head.left() + 10.0, head.right() - 10.0] {
+        let y = head.center().y;
+        p.add(Shape::line(
+            vec![
+                egui::pos2(x + 2.0, y - 6.0),
+                egui::pos2(x - 2.0, y + 0.5),
+                egui::pos2(x + 2.0, y - 0.5),
+                egui::pos2(x - 2.0, y + 6.0),
+            ],
+            Stroke::new(1.4, metal),
+        ));
+    }
+    for (k, text) in ["RISK OF ELECTRIC SHOCK", "DO NOT OPEN"]
+        .into_iter()
+        .enumerate()
+    {
+        p.text(
+            egui::pos2(caut.center().x, head.bottom() + 8.0 + k as f32 * 10.0),
+            Align2::CENTER_TOP,
+            text,
+            FontId::proportional(7.5),
+            ink,
+        );
+    }
+}
+
+/// A patch cable from `a` to `b` in `color`: its shadow, the cable hanging on a curve that sags
+/// with its length (and sways with `phase`), a highlight along it, and a plug at each end.
+fn cable(ui: &Ui, a: Pos2, b: Pos2, color: Color32, phase: f32) {
+    let p = ui.painter();
+    let d = (b - a).length();
+    let sag = (40.0 + d * 0.35).min(240.0) + 3.0 * (phase * 1.1).sin();
+    let dx = (b.x - a.x) * 0.15;
+    let pts = |off: egui::Vec2| {
+        [
+            a + off,
+            a + vec2(dx, sag) + off,
+            b + vec2(-dx, sag) + off,
+            b + off,
+        ]
+    };
+    let curve = |points: [Pos2; 4], stroke: Stroke| {
+        Shape::CubicBezier(CubicBezierShape::from_points_stroke(
+            points,
+            false,
+            Color32::TRANSPARENT,
+            stroke,
+        ))
+    };
+    let dark = Color32::from_rgb(color.r() / 3, color.g() / 3, color.b() / 3);
+    let light = Color32::from_rgb(
+        color.r().saturating_add(70),
+        color.g().saturating_add(70),
+        color.b().saturating_add(70),
+    );
+    p.add(curve(
+        pts(vec2(3.0, 6.0)),
+        Stroke::new(6.0, Color32::from_black_alpha(70)),
+    ));
+    p.add(curve(pts(vec2(0.0, 0.0)), Stroke::new(6.5, dark)));
+    p.add(curve(pts(vec2(0.0, 0.0)), Stroke::new(4.5, color)));
+    p.add(curve(
+        pts(vec2(-0.8, -1.2)),
+        Stroke::new(1.2, light.gamma_multiply(0.7)),
+    ));
+    for c in [a, b] {
+        p.circle_filled(c, 7.5, dark);
+        p.circle_filled(c, 6.0, color);
+        p.circle_filled(c + vec2(-1.8, -1.8), 2.0, light);
+    }
+}
+
+/// The turning of the rack after a flip: for 0.3 s the side now shown opens from a strip in
+/// the middle, as a rack turned on its vertical axis would.
+pub fn flip_animation(ui: &Ui, rack: &mut MasterRack, rect: Rect) {
+    const TURN_S: f64 = 0.3;
+    let now = ui.input(|i| i.time);
+    let start = *rack.flip_start.get_or_insert(now);
+    let t = ((now - start) / TURN_S) as f32;
+    if !(0.0..1.0).contains(&t) {
+        return;
+    }
+    ui.ctx().request_repaint();
+    let open = 1.0 - (1.0 - t).powi(3);
+    let half = rect.width() * open / 2.0;
+    let cx = rect.center().x;
+    let p = ui.painter();
+    p.rect_filled(
+        Rect::from_min_max(rect.min, egui::pos2(cx - half, rect.max.y)),
+        0.0,
+        BG,
+    );
+    p.rect_filled(
+        Rect::from_min_max(egui::pos2(cx + half, rect.min.y), rect.max),
+        0.0,
+        BG,
+    );
+    // the edges of the turning rack catch a little light
+    for x in [cx - half, cx + half] {
+        p.line_segment(
+            [egui::pos2(x, rect.min.y), egui::pos2(x, rect.max.y)],
+            Stroke::new(2.0, PLATE_LIGHT),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every cable joins an output to an input of an existing group, and the signal visits the
+    /// processing units in the engine's order.
+    #[test]
+    fn the_cables_follow_the_signal() {
+        for &(from, fg, to, tg, _) in &CABLES {
+            assert!(fg < groups(from).len() && tg < groups(to).len());
+            let out = groups(from)[fg].label;
+            let inp = groups(to)[tg].label;
+            assert!(out.contains("OUT") || out.starts_with("FROM"), "{out}");
+            assert!(inp.contains("IN") || inp.starts_with("TO"), "{inp}");
+        }
+        // REBIRTH -> input -> EQ -> vinyl -> bitcrush -> saturation -> compressor -> limiter ->
+        // output
+        let mut unit = 0;
+        let mut path = vec![];
+        while let Some(&(_, _, to, _, _)) = CABLES
+            .iter()
+            .find(|c| c.0 == unit && groups(c.0)[c.1].label != "METER OUT")
+        {
+            path.push(to);
+            if to == 0 {
+                break;
+            }
+            unit = to;
+        }
+        assert_eq!(path, vec![2, 3, 4, 5, 6, 7, 8, 0]);
+    }
+
+    #[test]
+    fn a_flip_turns_around_and_back() {
+        let mut rack = MasterRack::default();
+        assert!(!rack.flipped);
+        rack.flip();
+        assert!(rack.flipped && rack.flip_start.is_none());
+        rack.flip();
+        assert!(!rack.flipped);
+    }
+}

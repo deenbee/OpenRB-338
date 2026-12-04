@@ -75,7 +75,9 @@ impl App {
                 .default_pos(win_pos)
                 .default_size(win_size)
                 .min_size(Vec2::new(600.0, 360.0))
-                .show(ctx, |ui| self.drum_editor_content(ui, &mut editor));
+                .show(ctx, |ui| {
+                    crate::wood::cheeks(ui, |ui| self.drum_editor_content(ui, &mut editor))
+                });
             if !open {
                 self.drum_editor[i] = None;
             } else {

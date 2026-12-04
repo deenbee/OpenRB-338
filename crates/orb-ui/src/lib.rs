@@ -36,3 +36,4 @@ pub mod settings;
 pub mod shortcuts;
 pub mod tb303_editor;
 pub mod version;
+pub mod wood;

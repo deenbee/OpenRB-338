@@ -8,6 +8,8 @@
 //! - Stereo management (bass mono maker with a 24 dB/oct crossover + stereo width 0..200%)
 //! - Vinyl simulator (off by default): wow and flutter, crackle, hiss and rumble from a fixed-seed
 //!   generator (renders are repeatable), and a choice of four cartridges
+//! - F38-BCSH bitcrusher (off by default): sample rate and bit depth reduction, in three modes
+//!   (hard steps, highs only, rounded sine steps), with mix and level
 //! - Tape / transformer saturation (first-order antiderivative anti-aliased, level compensated)
 //! - Master bus compressor (VCA style: log-domain detector, soft knee, program-dependent auto
 //!   release, adjustable sidechain high-pass, parallel mix)
@@ -402,6 +404,77 @@ impl Default for VinylSettings {
     }
 }
 
+/// The F38-BCSH bitcrusher's three ways of crushing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CrushMode {
+    /// The whole signal: sample and hold at the RATE, a hard staircase of 2^BITS steps.
+    #[default]
+    Bitcrush,
+    /// Only what is above [`HIGH_CRUSH_HZ`]: the bass stays clean and solid.
+    HighCrush,
+    /// A rounded staircase (`x - sin(2 pi x / step) * step / 2 pi`): softer, fewer harsh
+    /// harmonics than the hard steps.
+    SineCrush,
+}
+
+impl CrushMode {
+    pub const ALL: [CrushMode; 3] = [Self::Bitcrush, Self::HighCrush, Self::SineCrush];
+}
+
+/// The crossover of [`CrushMode::HighCrush`], in Hz.
+pub const HIGH_CRUSH_HZ: f64 = 250.0;
+/// The lowest and the highest sample rate of the bitcrusher's RATE, in Hz.
+pub const CRUSH_MIN_HZ: f64 = 1_000.0;
+pub const CRUSH_MAX_HZ: f64 = SAMPLE_RATE;
+
+/// Settings for the F38-BCSH bitcrusher: sample rate and bit depth reduction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BitcrushSettings {
+    /// Off by default, also in a rack that is on: a preset without the unit sounds as before.
+    pub enabled: bool,
+    pub mode: CrushMode,
+    /// The sample rate it holds the signal at (0.0 to 1.0: 44.1 kHz down to 1 kHz, on an
+    /// exponential curve).
+    pub rate: f32,
+    /// The bit depth (1.0 to 16.0; fractional depths step smoothly between the whole ones).
+    pub bits: f32,
+    /// Dry/wet mix (0.0 to 1.0).
+    pub mix: f32,
+    /// Output level of the unit, in dB (-24.0 to +6.0).
+    pub level_db: f32,
+}
+
+impl Default for BitcrushSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: CrushMode::Bitcrush,
+            rate: 0.35,
+            bits: 8.0,
+            mix: 0.5,
+            level_db: 0.0,
+        }
+    }
+}
+
+impl BitcrushSettings {
+    /// The sample rate the RATE knob holds the signal at, in Hz.
+    pub fn rate_hz(&self) -> f64 {
+        let t = (self.rate as f64).clamp(0.0, 1.0);
+        CRUSH_MAX_HZ * (CRUSH_MIN_HZ / CRUSH_MAX_HZ).powf(t)
+    }
+}
+
+/// Quantizes `x` to `levels` steps over -1..1, hard (a staircase) or rounded (sine crush).
+pub fn crush_sample(x: f64, levels: f64, sine: bool) -> f64 {
+    let step = 2.0 / levels.max(2.0);
+    if sine {
+        x - (2.0 * PI * x / step).sin() * step / (2.0 * PI)
+    } else {
+        (x / step).round() * step
+    }
+}
+
 /// Overall Master Rack Settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MasterRackSettings {
@@ -413,6 +486,7 @@ pub struct MasterRackSettings {
     pub eq: MasterEqSettings,
     pub stereo: StereoSettings,
     pub vinyl: VinylSettings,
+    pub bitcrush: BitcrushSettings,
     pub saturation: SaturationSettings,
     pub compressor: BusCompressorSettings,
     pub limiter: LimiterSettings,
@@ -427,6 +501,7 @@ impl Default for MasterRackSettings {
             eq: MasterEqSettings::default(),
             stereo: StereoSettings::default(),
             vinyl: VinylSettings::default(),
+            bitcrush: BitcrushSettings::default(),
             saturation: SaturationSettings::default(),
             compressor: BusCompressorSettings::default(),
             limiter: LimiterSettings::default(),
@@ -458,6 +533,8 @@ pub struct MasterRackMeters {
     pub correlation: f32,
     /// Where the vinyl unit's record is in its turn (0.0 to 1.0), for the spinning record.
     pub vinyl_turn: f32,
+    /// Peak (linear) of the bitcrusher's crushed signal in the last block, for its LEDs.
+    pub crush_peak: f32,
 }
 
 impl Default for MasterRackMeters {
@@ -475,6 +552,7 @@ impl Default for MasterRackMeters {
             lufs_short: LUFS_FLOOR as f32,
             correlation: 0.0,
             vinyl_turn: 0.0,
+            crush_peak: 0.0,
         }
     }
 }
@@ -1200,6 +1278,11 @@ pub struct MasterRack {
     vinyl: Vinyl,
     vinyl_was_on: bool,
 
+    // Bitcrusher: the held samples, the hold phase, the high crush's crossover low-pass
+    crush_hold: [f64; 2],
+    crush_phase: f64,
+    crush_low: [f64; 2],
+
     // Sub-clean: two cascaded sections per channel
     sub_clean_l: [Biquad; 2],
     sub_clean_r: [Biquad; 2],
@@ -1247,6 +1330,8 @@ pub struct MasterRack {
     sm_comp_mix: Smooth,
     sm_boost: Smooth,
     sm_eq_out: Smooth,
+    sm_crush_mix: Smooth,
+    sm_crush_level: Smooth,
     primed: bool,
 
     // Loudness meter (BS.1770 K-weighting, 100 ms sub-blocks)
@@ -1270,6 +1355,9 @@ impl Default for MasterRack {
             transport_playing: true,
             vinyl: Vinyl::default(),
             vinyl_was_on: false,
+            crush_hold: [0.0; 2],
+            crush_phase: 1.0,
+            crush_low: [0.0; 2],
             sub_clean_l: [Biquad::default(); 2],
             sub_clean_r: [Biquad::default(); 2],
             eq_low_cut: [[Biquad::default(); 2]; 2],
@@ -1301,6 +1389,8 @@ impl Default for MasterRack {
             sm_comp_mix: Smooth::default(),
             sm_boost: Smooth::default(),
             sm_eq_out: Smooth::default(),
+            sm_crush_mix: Smooth::default(),
+            sm_crush_level: Smooth::default(),
             primed: false,
             k_shelf_l: Biquad::default(),
             k_shelf_r: Biquad::default(),
@@ -1372,6 +1462,9 @@ impl MasterRack {
         }
         self.vinyl = Vinyl::default();
         self.vinyl_was_on = false;
+        self.crush_hold = [0.0; 2];
+        self.crush_phase = 1.0;
+        self.crush_low = [0.0; 2];
         self.sat_l = Adaa::default();
         self.sat_r = Adaa::default();
         self.dc_l = DcBlock::default();
@@ -1502,6 +1595,14 @@ impl MasterRack {
             self.vinyl.set_cartridge(&s.vinyl);
         }
 
+        let crush_enabled = s.bitcrush.enabled;
+        let crush_step = s.bitcrush.rate_hz() / SAMPLE_RATE;
+        let crush_levels = 2.0f64.powf((s.bitcrush.bits as f64).clamp(1.0, 16.0));
+        let crush_mode = s.bitcrush.mode;
+        let crush_mix_t = (s.bitcrush.mix as f64).clamp(0.0, 1.0);
+        let crush_level_t = 10.0f64.powf((s.bitcrush.level_db as f64).clamp(-24.0, 6.0) / 20.0);
+        let crush_lp_k = 1.0 - (-2.0 * PI * HIGH_CRUSH_HZ / SAMPLE_RATE).exp();
+
         let sat_enabled = s.saturation.enabled && s.saturation.drive > 0.01;
         let shaper = Shaper::new(
             (s.saturation.drive as f64).clamp(0.0, 20.0),
@@ -1544,6 +1645,8 @@ impl MasterRack {
             self.sm_comp_mix.cur = comp_mix_t;
             self.sm_boost.cur = lim_boost_t;
             self.sm_eq_out.cur = eq_out_t;
+            self.sm_crush_mix.cur = crush_mix_t;
+            self.sm_crush_level.cur = crush_level_t;
             self.primed = true;
         }
         if !sat_enabled {
@@ -1557,6 +1660,7 @@ impl MasterRack {
         let mut out_pk_r = 0.0f32;
         let mut max_comp_gr = 0.0f32;
         let mut max_lim_gr = 0.0f32;
+        let mut crush_pk = 0.0f32;
         let (mut sum_ll, mut sum_rr, mut sum_lr) = (0.0f64, 0.0f64, 0.0f64);
 
         for (l_sample, r_sample) in left.iter_mut().zip(right.iter_mut()) {
@@ -1567,6 +1671,8 @@ impl MasterRack {
             let comp_mix = self.sm_comp_mix.step(comp_mix_t, smooth_k);
             let lim_boost = self.sm_boost.step(lim_boost_t, smooth_k);
             let eq_out = self.sm_eq_out.step(eq_out_t, smooth_k);
+            let crush_mix = self.sm_crush_mix.step(crush_mix_t, smooth_k);
+            let crush_level = self.sm_crush_level.step(crush_level_t, smooth_k);
 
             let mut l = *l_sample as f64 * trim;
             let mut r = *r_sample as f64 * trim;
@@ -1638,7 +1744,38 @@ impl MasterRack {
                 (l, r) = self.vinyl.process(l, r, &vinyl, smooth_k, vinyl_gate_k);
             }
 
-            // 5. Tape / Transformer Saturation (anti-aliased, level compensated)
+            // 5. F38-BCSH bitcrusher: sample and hold at the RATE, then the bit depth
+            if crush_enabled {
+                let dry = [l, r];
+                // high crush crushes only what is above the crossover (a one-pole split, which
+                // sums back to the input exactly)
+                let mut src = dry;
+                if crush_mode == CrushMode::HighCrush {
+                    for ch in 0..2 {
+                        self.crush_low[ch] += crush_lp_k * (dry[ch] - self.crush_low[ch]);
+                        src[ch] = dry[ch] - self.crush_low[ch];
+                    }
+                }
+                self.crush_phase += crush_step;
+                if self.crush_phase >= 1.0 {
+                    self.crush_phase -= self.crush_phase.floor();
+                    let sine = crush_mode == CrushMode::SineCrush;
+                    for (hold, x) in self.crush_hold.iter_mut().zip(src) {
+                        *hold = crush_sample(x, crush_levels, sine);
+                    }
+                }
+                let mut wet = self.crush_hold;
+                if crush_mode == CrushMode::HighCrush {
+                    for (w, low) in wet.iter_mut().zip(self.crush_low) {
+                        *w += low;
+                    }
+                }
+                crush_pk = crush_pk.max(wet[0].abs().max(wet[1].abs()) as f32);
+                l = (dry[0] + crush_mix * (wet[0] - dry[0])) * crush_level;
+                r = (dry[1] + crush_mix * (wet[1] - dry[1])) * crush_level;
+            }
+
+            // 6. Tape / Transformer Saturation (anti-aliased, level compensated)
             if sat_enabled {
                 let wet_l = self.dc_l.process(self.sat_l.process(l, &shaper));
                 let wet_r = self.dc_r.process(self.sat_r.process(r, &shaper));
@@ -1646,7 +1783,7 @@ impl MasterRack {
                 r = (1.0 - sat_mix) * r + sat_mix * wet_r;
             }
 
-            // 6. Master Bus Compressor
+            // 7. Master Bus Compressor
             if comp_enabled {
                 let (sc_l, sc_r) = if comp_sc_hpf {
                     (
@@ -1679,7 +1816,7 @@ impl MasterRack {
                 r = (1.0 - comp_mix) * r + comp_mix * (r * gain);
             }
 
-            // 7. Lookahead Brickwall Limiter
+            // 8. Lookahead Brickwall Limiter
             //
             // The audio is delayed by LOOKAHEAD_SAMPLES. Each sample gets the gain it needs
             // (ceiling / peak); the gain is the minimum over the lookahead window, released
@@ -1796,6 +1933,7 @@ impl MasterRack {
         self.meters.lufs_short = self.loudness(LUFS_RING) as f32;
         self.meters.correlation = self.correlation.clamp(-1.0, 1.0) as f32;
         self.meters.vinyl_turn = (self.vinyl.wow_phase / (2.0 * PI)) as f32;
+        self.meters.crush_peak = crush_pk;
     }
 }
 
