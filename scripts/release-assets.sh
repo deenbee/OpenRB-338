@@ -3,14 +3,17 @@
 #
 #   scripts/release-assets.sh DIR v2026.1028.1930
 #
-# DIR holds the downloaded artifacts of release.yml, flat. The 14 files that a release has
-# must all be there, and nothing else (a missing package fails the release instead of
-# shipping without it):
+# DIR holds the downloaded artifacts of release.yml, flat. First the app of each Windows .zip
+# is copied out of it, beside it, as OpenRB-F38-<version>-<x64|arm64>.exe (the bare program,
+# for those who want no installer and no archive). Then the 16 files that a release has must
+# all be there, and nothing else (a missing package fails the release instead of shipping
+# without it):
 #   OpenRB-F38-<version>-<target>.tar.gz   x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu,
 #                                          x86_64-apple-darwin, aarch64-apple-darwin
 #   OpenRB-F38-<version>-<target>.zip      x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
 #   OpenRB-F38-<version>-<target>.dmg     x86_64-apple-darwin, aarch64-apple-darwin
 #   OpenRB-F38-<version>-<x64|arm64>-setup.exe
+#   OpenRB-F38-<version>-<x64|arm64>.exe       from the .zip above
 #   OpenRB-F38-<version>-<x86_64|aarch64>.AppImage
 #   OpenRB-F38-<version>-<amd64|arm64>.snap
 # SHA256SUMS.txt lists them by name, sorted, in the format of `sha256sum -c`.
@@ -36,11 +39,24 @@ expected=(
     "$p-aarch64-apple-darwin.dmg"
     "$p-x64-setup.exe"
     "$p-arm64-setup.exe"
+    "$p-x64.exe"
+    "$p-arm64.exe"
     "$p-x86_64.AppImage"
     "$p-aarch64.AppImage"
     "$p-amd64.snap"
     "$p-arm64.snap"
 )
+
+# the bare app out of each Windows zip (<name>/OpenRB-F38.exe inside it, scripts/package.sh)
+for pair in x86_64-pc-windows-msvc:x64 aarch64-pc-windows-msvc:arm64; do
+    target=${pair%%:*}
+    zip=$dir/$p-$target.zip
+    [ -f "$zip" ] || continue
+    unzip -p "$zip" "$p-$target/OpenRB-F38.exe" >"$dir/$p-${pair##*:}.exe" || {
+        echo "no OpenRB-F38.exe in $zip" >&2
+        rm -f "$dir/$p-${pair##*:}.exe"
+    }
+done
 
 fail=0
 for f in "${expected[@]}"; do
