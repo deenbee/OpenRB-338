@@ -391,19 +391,12 @@ fn fan(ui: &mut Ui, r: Rect, angle: f32) {
 
 /// The bitcrusher's window in `r`: a box sunk into the plate whose floor is the circuit board,
 /// with its capacitors far back, the F38-BCSH chip a little behind the opening and a wire grille
-/// in front. The layers shift with the pointer, the far ones most, so the box has depth; the
-/// board's LED flickers while the unit runs (`active`).
+/// in front. The layers stay put (they do not follow the pointer); the board's LED flickers
+/// while the unit runs (`active`).
 fn crush_window(ui: &Ui, r: Rect, active: bool) {
     let p = ui.painter().with_clip_rect(r);
-    // where the pointer is, -1..1 each way, from about 400 points around the window
-    let look = ui
-        .input(|i| i.pointer.hover_pos())
-        .map_or(egui::Vec2::ZERO, |m| {
-            let d = (m - r.center()) / 400.0;
-            vec2(d.x.clamp(-1.0, 1.0), d.y.clamp(-1.0, 1.0))
-        });
-    // the box: the board inset and shifted most, the four walls between it and the opening
-    let floor = r.shrink2(vec2(20.0, 15.0)).translate(look * 8.0);
+    // the box: the board inset, the four walls between it and the opening
+    let floor = r.shrink2(vec2(20.0, 15.0));
     let walls = [
         (
             [
@@ -526,7 +519,7 @@ fn crush_window(ui: &Ui, r: Rect, active: bool) {
     // the chip, a 20-pin DIP standing a little off the board: legs, a shadow on the board,
     // the black body with its notch and pin-1 dot, and the printing
     let size = vec2((floor.width() * 0.66).min(160.0), 56.0);
-    let chip = Rect::from_center_size(floor.center() - look * 4.0, size);
+    let chip = Rect::from_center_size(floor.center(), size);
     p.rect_filled(
         chip.translate(vec2(6.0, 8.0)),
         3.0,
