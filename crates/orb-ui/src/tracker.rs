@@ -127,6 +127,9 @@ pub struct Tracker {
     pub edit_step: u8,
     /// Song view: keep the playing row in sight.
     pub follow: bool,
+    /// Song view: the bars of a page (4, 8 or 16); `None` shows the whole song (All). The page
+    /// shown is the one of the cursor, or of the song position while it plays and is followed.
+    pub page_bars: Option<i32>,
     /// Play the note or the drum that is entered.
     pub audition: bool,
     /// Narrow the drum channels and automation tracks that hold nothing.
@@ -155,6 +158,7 @@ impl Default for Tracker {
             octave: 1,
             edit_step: 1,
             follow: true,
+            page_bars: None,
             audition: true,
             compact: true,
             pinned: HashSet::new(),
@@ -177,6 +181,26 @@ impl Tracker {
     fn grid_id(&self) -> Id {
         Id::unique(("orb_tkr_grid", self.serial))
     }
+
+    /// Song view with pages: the rows of a page.
+    fn page_rows(&self, sheet: &Sheet) -> Option<i32> {
+        self.page_bars.filter(|_| sheet.song).map(|bars| bars * 16)
+    }
+}
+
+/// The rows `lo..hi` the grid shows: every row without pages, else the page of the song
+/// position while it plays and is followed, or the page of the cursor.
+fn page_range(t: &Tracker, sheet: &Sheet) -> (i32, i32) {
+    let Some(n) = t.page_rows(sheet) else {
+        return (0, sheet.rows);
+    };
+    let at = sheet
+        .play_row
+        .filter(|_| t.follow && sheet.playing)
+        .unwrap_or(t.row)
+        .clamp(0, sheet.rows - 1);
+    let lo = at / n * n;
+    (lo, (lo + n).min(sheet.rows))
 }
 
 /// An edit the grid asks for, applied by the app after the window is drawn.
@@ -835,6 +859,9 @@ fn toolbar(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet) {
         ui.checkbox(&mut t.audition, "Audition");
         ui.checkbox(&mut t.compact, "Compact");
     });
+    if sheet.song {
+        page_bar(ui, t, sheet);
+    }
     let pos = if sheet.song {
         format!("Bar {} step {:02}", t.row / 16 + 1, t.row % 16 + 1)
     } else {
@@ -869,6 +896,61 @@ fn toolbar(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet) {
     ui.add_space(2.0);
 }
 
+/// Song view: the bars of a page (4, 8, 16 or All) and, while the transport is stopped, the
+/// buttons that turn the page (the cursor goes with it, to the same place of the page).
+fn page_bar(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Bars per page").color(INK_DIM));
+        for (bars, name) in [
+            (Some(4), "4"),
+            (Some(8), "8"),
+            (Some(16), "16"),
+            (None, "All"),
+        ] {
+            if ui.selectable_value(&mut t.page_bars, bars, name).clicked() {
+                t.scroll_to_cursor = true;
+            }
+        }
+        let Some(n) = t.page_rows(sheet) else {
+            return;
+        };
+        ui.separator();
+        let (lo, hi) = page_range(t, sheet);
+        let pages = (sheet.rows + n - 1) / n;
+        let page = lo / n;
+        let stopped = !sheet.playing;
+        let mut to = None;
+        if ui
+            .add_enabled(stopped && page > 0, egui::Button::new("◀"))
+            .on_hover_text("Previous page")
+            .on_disabled_hover_text("Stop the transport to turn the page")
+            .clicked()
+        {
+            to = Some((t.row - n).max(0));
+        }
+        ui.label(
+            RichText::new(format!("Page {}/{pages}", page + 1))
+                .monospace()
+                .color(AMBER),
+        );
+        if ui
+            .add_enabled(stopped && page + 1 < pages, egui::Button::new("▶"))
+            .on_hover_text("Next page")
+            .on_disabled_hover_text("Stop the transport to turn the page")
+            .clicked()
+        {
+            to = Some((t.row + n).min(sheet.rows - 1));
+        }
+        ui.label(RichText::new(format!("Bars {}–{}", lo / 16 + 1, hi / 16)).color(INK_DIM));
+        if let Some(row) = to {
+            t.row = row;
+            t.typed = None;
+            t.letter = None;
+            t.scroll_to_cursor = true;
+        }
+    });
+}
+
 fn grid(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet, edits: &mut Vec<Edit>) {
     let font = FontId::monospace(FONT);
     let cw = ui
@@ -885,15 +967,18 @@ fn grid(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet, edits: &mut Vec<Edit>) {
         t.sub = 0;
     }
     t.row = t.row.clamp(0, sheet.rows - 1);
-    let total = vec2(total_w, HEAD_H + sheet.rows as f32 * ROW_H);
+    let (lo, hi) = page_range(t, sheet);
+    t.row = t.row.clamp(lo, hi - 1);
+    let total = vec2(total_w, HEAD_H + (hi - lo) as f32 * ROW_H);
     egui::ScrollArea::both()
         .id_salt(("orb_tkr_scroll", t.serial))
         .auto_shrink([false, false])
         .show_viewport(ui, |ui, viewport| {
             let (rect, _) = ui.allocate_exact_size(total, Sense::hover());
             let resp = ui.interact(rect, t.grid_id(), Sense::click());
-            let o = rect.min;
-            let vis = viewport.translate(o.to_vec2());
+            let vis = viewport.translate(rect.min.to_vec2());
+            // where row 0 would be: the page's first row is at the top
+            let o = rect.min - vec2(0.0, lo as f32 * ROW_H);
             let col_at = |x: f32| {
                 cols.iter()
                     .position(|c| (c.x..c.x + c.w).contains(&(x - o.x)))
@@ -911,7 +996,7 @@ fn grid(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet, edits: &mut Vec<Edit>) {
                     }
                 } else {
                     let row = ((p.y - o.y - HEAD_H) / ROW_H).floor() as i32;
-                    t.row = row.clamp(0, sheet.rows - 1);
+                    t.row = row.clamp(lo, hi - 1);
                     if let Some(i) = col_at(p.x).filter(|_| p.x > vis.min.x + ROWNUM_W) {
                         let c = &cols[i];
                         t.col = c.key;
@@ -984,7 +1069,7 @@ fn grid(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet, edits: &mut Vec<Edit>) {
                 t.followed_row = None;
             }
 
-            paint(ui, t, sheet, &cols, &groups, o, vis, cw, &font);
+            paint(ui, t, sheet, &cols, &groups, o, vis, (lo, hi), cw, &font);
             if let Some(p) = resp.hover_pos().filter(|p| p.y < vis.min.y + HEAD_H)
                 && let Some(i) = col_at(p.x).filter(|_| p.x > vis.min.x + ROWNUM_W)
             {
@@ -1337,13 +1422,14 @@ fn paint(
     groups: &[Group],
     o: egui::Pos2,
     vis: Rect,
+    (lo, hi): (i32, i32),
     cw: f32,
     font: &FontId,
 ) {
     let p = ui.painter().with_clip_rect(vis.intersect(ui.clip_rect()));
     p.rect_filled(vis, 0.0, BG);
-    let first = (((vis.min.y - o.y) / ROW_H).floor() as i32 - 1).max(0);
-    let last = (((vis.max.y - o.y - HEAD_H) / ROW_H).ceil() as i32 + 1).min(sheet.rows);
+    let first = (((vis.min.y - o.y) / ROW_H).floor() as i32 - 1).max(lo);
+    let last = (((vis.max.y - o.y - HEAD_H) / ROW_H).ceil() as i32 + 1).min(hi);
     let visible: Vec<&Col> = cols
         .iter()
         .filter(|c| o.x + c.x + c.w >= vis.min.x + ROWNUM_W && o.x + c.x <= vis.max.x)
@@ -1730,5 +1816,47 @@ mod tests {
         assert!(ctrls.contains(&0) && ctrls.contains(&3) && ctrls.contains(&40));
         // the mixer's own controller 1 (the compressor's input) stays
         assert!(track_ctrls(0, &HashMap::new()).contains(&1));
+    }
+
+    fn song_sheet(bars: i32, playing: bool, play_row: Option<i32>) -> Sheet {
+        Sheet {
+            song: true,
+            rows: bars * 16,
+            playing,
+            play_row,
+            play_steps: [None; 4],
+            view_pats: [0; 4],
+            init_pat: [0; 4],
+            pat_changes: Default::default(),
+            init_on: [true; 4],
+            on_changes: Default::default(),
+            synth: [Vec::new(), Vec::new()],
+            lens: [[16; 32]; 4],
+            drums: [Vec::new(), Vec::new()],
+            auto: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_page_holds_the_cursor_or_the_followed_song_position() {
+        let mut t = Tracker::default();
+        let stopped = song_sheet(18, false, Some(0));
+        assert_eq!(page_range(&t, &stopped), (0, 18 * 16));
+        t.page_bars = Some(8);
+        t.row = 8 * 16 + 3;
+        assert_eq!(page_range(&t, &stopped), (8 * 16, 16 * 16));
+        // the last page is short
+        t.row = 17 * 16;
+        assert_eq!(page_range(&t, &stopped), (16 * 16, 18 * 16));
+        // playing and followed: the song position's page
+        let playing = song_sheet(18, true, Some(5 * 16));
+        assert_eq!(page_range(&t, &playing), (0, 8 * 16));
+        t.follow = false;
+        assert_eq!(page_range(&t, &playing), (16 * 16, 18 * 16));
+        // the Pattern view has no pages
+        let mut pattern = song_sheet(1, false, None);
+        pattern.song = false;
+        t.row = 3;
+        assert_eq!(page_range(&t, &pattern), (0, 16));
     }
 }

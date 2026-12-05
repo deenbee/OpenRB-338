@@ -324,118 +324,132 @@ impl App {
             .min_size(min_size)
             .max_size(max_size)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("View:").color(INK_DIM));
-                    for bars in [4, 8, 16, 32] {
-                        if ui
-                            .selectable_label(editor.window_bars == bars, format!("{bars} Bars"))
-                            .clicked()
-                        {
-                            editor.window_bars = bars;
-                        }
-                    }
-                    ui.add(
-                        egui::DragValue::new(&mut editor.window_bars)
-                            .range(ALL_AUTO_MIN_BARS..=ALL_AUTO_MAX_BARS)
-                            .suffix(" bars"),
-                    );
-                    ui.separator();
-                    ui.label(RichText::new(format!("Bars {start_bar_1}–{end_bar_1}")).color(AMBER));
-                    ui.separator();
-                    ui.label(RichText::new(format!("{} active lanes", lanes.len())).color(INK_DIM));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Song position:").color(INK_DIM));
-                    self.transport_bar_control(ui, "all_automation");
-                });
-                ui.add_space(5.0);
-
-                if lanes.is_empty() {
-                    ui.centered_and_justified(|ui| {
-                        ui.label(RichText::new("No active song automation").color(INK_DIM));
-                    });
-                    return;
-                }
-
-                let footer_h = if !playing { 32.0 } else { 0.0 };
-                let list_h = (ui.available_height() - footer_h).max(120.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("all_automation_lanes")
-                    .max_height(list_h)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for lane in &lanes {
-                            let lane_events: Vec<_> = lane
-                                .events
-                                .iter()
-                                .copied()
-                                .filter(|event| event.tick >= tick_start && event.tick < tick_end)
-                                .collect();
-                            egui::Frame::group(ui.style()).show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&lane.title).strong());
-                                    ui.label(
-                                        RichText::new(format!("{} points", lane.events.len()))
-                                            .color(INK_DIM),
-                                    );
-                                    if ui.small_button("Edit…").clicked() {
-                                        edit_control = Some(lane.id.clone());
-                                    }
-                                });
-                                let (rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(ui.available_width(), 112.0),
-                                    Sense::hover(),
-                                );
-                                paint_lane(
-                                    ui,
-                                    rect,
-                                    lane,
-                                    &lane_events,
-                                    tick_start,
-                                    tick_end,
-                                    playhead,
-                                );
-                            });
-                            ui.add_space(3.0);
-                        }
-                    });
-
-                if !playing {
-                    ui.separator();
-                    let max_start_bar = (999 - editor.window_bars).max(0);
-                    let total_bars = ((range_end / BAR)
-                        .max(self.panel.transport.loop_end / BAR)
-                        .max(editor.scroll_bar + editor.window_bars)
-                        .max(32))
-                    .clamp(editor.window_bars, 999);
-                    let slider_max_bar = (total_bars - editor.window_bars + 1).max(1);
-                    let mut bar_1 = (editor.scroll_bar + 1).clamp(1, slider_max_bar);
+                crate::wood::cheeks(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Scroll:").color(INK_DIM));
-                        if ui
-                            .add_enabled(editor.scroll_bar > 0, egui::Button::new("◀"))
-                            .clicked()
-                        {
-                            editor.scroll_bar = (editor.scroll_bar - 1).max(0);
-                            bar_1 = editor.scroll_bar + 1;
+                        ui.label(RichText::new("View:").color(INK_DIM));
+                        for bars in [4, 8, 16, 32] {
+                            if ui
+                                .selectable_label(
+                                    editor.window_bars == bars,
+                                    format!("{bars} Bars"),
+                                )
+                                .clicked()
+                            {
+                                editor.window_bars = bars;
+                            }
                         }
-                        let slider_w = (ui.available_width() - 90.0).max(80.0);
-                        ui.spacing_mut().slider_width = slider_w;
-                        if ui
-                            .add(egui::Slider::new(&mut bar_1, 1..=slider_max_bar).prefix("Bar "))
-                            .changed()
-                        {
-                            editor.scroll_bar = (bar_1 - 1).clamp(0, max_start_bar);
-                        }
-                        let right_btn = egui::Button::new("▶");
-                        if ui
-                            .add_enabled(editor.scroll_bar < max_start_bar, right_btn)
-                            .clicked()
-                        {
-                            editor.scroll_bar = (editor.scroll_bar + 1).min(max_start_bar);
-                        }
+                        ui.add(
+                            egui::DragValue::new(&mut editor.window_bars)
+                                .range(ALL_AUTO_MIN_BARS..=ALL_AUTO_MAX_BARS)
+                                .suffix(" bars"),
+                        );
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!("Bars {start_bar_1}–{end_bar_1}")).color(AMBER),
+                        );
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!("{} active lanes", lanes.len())).color(INK_DIM),
+                        );
                     });
-                }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Song position:").color(INK_DIM));
+                        self.transport_bar_control(ui, "all_automation");
+                    });
+                    ui.add_space(5.0);
+
+                    if lanes.is_empty() {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(RichText::new("No active song automation").color(INK_DIM));
+                        });
+                        return;
+                    }
+
+                    let footer_h = if !playing { 32.0 } else { 0.0 };
+                    let list_h = (ui.available_height() - footer_h).max(120.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("all_automation_lanes")
+                        .max_height(list_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for lane in &lanes {
+                                let lane_events: Vec<_> = lane
+                                    .events
+                                    .iter()
+                                    .copied()
+                                    .filter(|event| {
+                                        event.tick >= tick_start && event.tick < tick_end
+                                    })
+                                    .collect();
+                                egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(&lane.title).strong());
+                                        ui.label(
+                                            RichText::new(format!("{} points", lane.events.len()))
+                                                .color(INK_DIM),
+                                        );
+                                        if ui.small_button("Edit…").clicked() {
+                                            edit_control = Some(lane.id.clone());
+                                        }
+                                    });
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), 112.0),
+                                        Sense::hover(),
+                                    );
+                                    paint_lane(
+                                        ui,
+                                        rect,
+                                        lane,
+                                        &lane_events,
+                                        tick_start,
+                                        tick_end,
+                                        playhead,
+                                    );
+                                });
+                                ui.add_space(3.0);
+                            }
+                        });
+
+                    if !playing {
+                        ui.separator();
+                        let max_start_bar = (999 - editor.window_bars).max(0);
+                        let total_bars = ((range_end / BAR)
+                            .max(self.panel.transport.loop_end / BAR)
+                            .max(editor.scroll_bar + editor.window_bars)
+                            .max(32))
+                        .clamp(editor.window_bars, 999);
+                        let slider_max_bar = (total_bars - editor.window_bars + 1).max(1);
+                        let mut bar_1 = (editor.scroll_bar + 1).clamp(1, slider_max_bar);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Scroll:").color(INK_DIM));
+                            if ui
+                                .add_enabled(editor.scroll_bar > 0, egui::Button::new("◀"))
+                                .clicked()
+                            {
+                                editor.scroll_bar = (editor.scroll_bar - 1).max(0);
+                                bar_1 = editor.scroll_bar + 1;
+                            }
+                            let slider_w = (ui.available_width() - 90.0).max(80.0);
+                            ui.spacing_mut().slider_width = slider_w;
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut bar_1, 1..=slider_max_bar)
+                                        .prefix("Bar "),
+                                )
+                                .changed()
+                            {
+                                editor.scroll_bar = (bar_1 - 1).clamp(0, max_start_bar);
+                            }
+                            let right_btn = egui::Button::new("▶");
+                            if ui
+                                .add_enabled(editor.scroll_bar < max_start_bar, right_btn)
+                                .clicked()
+                            {
+                                editor.scroll_bar = (editor.scroll_bar + 1).min(max_start_bar);
+                            }
+                        });
+                    }
+                })
             });
 
         if !open {
@@ -547,79 +561,81 @@ impl App {
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(screen.center())
             .default_size(default_size)
-            .min_size(Vec2::new(380.0, 220.0))
+            .min_size(Vec2::new(440.0, 220.0))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    for (mode, icon, help) in [
-                        (
-                            EditMode::Draw,
-                            "✎",
-                            "Draw and move points; right click to delete",
-                        ),
-                        (EditMode::Move, "↔", "Move existing points only"),
-                        (EditMode::Add, "+", "Add points on empty positions only"),
-                        (EditMode::Delete, "−", "Delete existing points only"),
-                    ] {
-                        let response = ui.selectable_label(editor.edit_mode == mode, icon);
-                        if response.clicked() {
-                            editor.edit_mode = mode;
-                            editor.dragging = None;
+                crate::wood::cheeks(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (mode, icon, help) in [
+                            (
+                                EditMode::Draw,
+                                "✎",
+                                "Draw and move points; right click to delete",
+                            ),
+                            (EditMode::Move, "↔", "Move existing points only"),
+                            (EditMode::Add, "+", "Add points on empty positions only"),
+                            (EditMode::Delete, "−", "Delete existing points only"),
+                        ] {
+                            let response = ui.selectable_label(editor.edit_mode == mode, icon);
+                            if response.clicked() {
+                                editor.edit_mode = mode;
+                                editor.dragging = None;
+                            }
+                            response.on_hover_text(help);
                         }
-                        response.on_hover_text(help);
-                    }
-                    ui.separator();
-                    let loop_avail = self.panel.transport.looping;
-                    if ui
-                        .selectable_label(!editor.loop_mode, "Current Bar")
-                        .clicked()
-                    {
-                        editor.loop_mode = false;
-                    }
-                    ui.add_enabled_ui(loop_avail, |ui| {
+                        ui.separator();
+                        let loop_avail = self.panel.transport.looping;
                         if ui
-                            .selectable_label(editor.loop_mode, "Loop Range")
+                            .selectable_label(!editor.loop_mode, "Current Bar")
                             .clicked()
                         {
-                            editor.loop_mode = true;
+                            editor.loop_mode = false;
+                        }
+                        ui.add_enabled_ui(loop_avail, |ui| {
+                            if ui
+                                .selectable_label(editor.loop_mode, "Loop Range")
+                                .clicked()
+                            {
+                                editor.loop_mode = true;
+                            }
+                        });
+                        ui.separator();
+                        ui.label(RichText::new("Snap:").color(INK_DIM));
+                        for &snap in &[
+                            SnapMode::Snap4,
+                            SnapMode::Snap8,
+                            SnapMode::Snap16,
+                            SnapMode::Snap32,
+                        ] {
+                            if ui
+                                .selectable_label(editor.snap == snap, snap.label())
+                                .clicked()
+                            {
+                                editor.snap = snap;
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Clear Range").clicked() {
+                            let (start, end) = self.editor_tick_range(&editor);
+                            if let Some(link) = &mut self.link {
+                                link.delete_track_events(
+                                    editor.device.id() as usize,
+                                    start,
+                                    end,
+                                    Some(editor.ctrl),
+                                );
+                                self.doc.modified = true;
+                            }
                         }
                     });
-                    ui.separator();
-                    ui.label(RichText::new("Snap:").color(INK_DIM));
-                    for &snap in &[
-                        SnapMode::Snap4,
-                        SnapMode::Snap8,
-                        SnapMode::Snap16,
-                        SnapMode::Snap32,
-                    ] {
-                        if ui
-                            .selectable_label(editor.snap == snap, snap.label())
-                            .clicked()
-                        {
-                            editor.snap = snap;
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("Clear Range").clicked() {
-                        let (start, end) = self.editor_tick_range(&editor);
-                        if let Some(link) = &mut self.link {
-                            link.delete_track_events(
-                                editor.device.id() as usize,
-                                start,
-                                end,
-                                Some(editor.ctrl),
-                            );
-                            self.doc.modified = true;
-                        }
-                    }
-                });
 
-                ui.add_space(4.0);
+                    ui.add_space(4.0);
 
-                // Main automation drawing canvas
-                let avail = ui.available_size();
-                let canvas_size = Vec2::new(avail.x, avail.y - 4.0);
-                let (rect, resp) = ui.allocate_exact_size(canvas_size, Sense::click_and_drag());
-                self.paint_and_edit_canvas(ui, &resp, rect, &mut editor);
+                    // Main automation drawing canvas
+                    let avail = ui.available_size();
+                    let canvas_size = Vec2::new(avail.x, avail.y - 4.0);
+                    let (rect, resp) = ui.allocate_exact_size(canvas_size, Sense::click_and_drag());
+                    self.paint_and_edit_canvas(ui, &resp, rect, &mut editor);
+                })
             });
 
         if !open {

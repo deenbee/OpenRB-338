@@ -1,7 +1,7 @@
 //! The wood cheeks of the editor windows (the piano roll, the drum step editors, the pattern
-//! windows), as the Master Rack has them: the wood border the user chose (Options, the
-//! `wood_border` setting; [`art::wood_part_names`]) down the left and the right side of the
-//! window's content.
+//! and automation windows, ORB-TKR), as the Master Rack has them: the wood border the user chose
+//! (Options, the `wood_border` setting; [`art::wood_part_names`]) down the left and the right side
+//! of the window's content.
 
 use eframe::egui::{self, Margin, Rect, Ui, pos2, vec2};
 
