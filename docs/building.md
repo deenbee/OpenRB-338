@@ -378,7 +378,8 @@ Actions are pinned to a commit SHA (the version in a comment). No workflow uses 
     result (a stock `ubuntu:22.04` container), and uploads the artifact `appimage-x86_64` or
     `appimage-aarch64` (`OpenRB-338-<YYYY.MMDD.HHMM>-<x86_64|aarch64>.AppImage`). It takes the
     `prepare` build time. Not run yet (the first release run is the check, task-134).
-  - `release` (task-113), "draft release", only on a tag, after all the jobs above: see "Cutting a
+  - `release` (task-113), "draft release", only on a tag, after all the jobs above (also when
+    some of them failed): see "Cutting a
     release" below. It is the one job with `contents: write`; the workflow's own permission is
     `contents: read`.
 
@@ -404,17 +405,25 @@ git push origin v2026.1028.1930
 - The push starts `release.yml`. `prepare` checks the tag against
   `^v[0-9]{4}\.[0-9]{4}\.[0-9]{4}$` (and that the date exists); another tag (`v1`, `vfoo`) fails
   there with a message, the other jobs are skipped and no release is created.
-- When `package`, `dmg`, `installer`, `appimage` and `snap` all pass, the `release` job:
+- A failed or cancelled job holds back only what is built from it. `dmg`, `installer`,
+  `appimage` and `snap` run when `prepare` passed, whatever the other targets' `package` jobs
+  did, and each needs only its own target's `bin-` artifact (so the Windows installers do not
+  wait for a macOS arm64 runner GitHub could not provide, "The job was not acquired by Runner
+  of type hosted"). The `release` job then runs too, unless the run was cancelled:
   1. downloads `package-*`, `dmg-*`, `installer-*`, `appimage-*` and `snap-*`;
   2. `scripts/release-assets.sh` copies `OpenRB-F38.exe` out of each Windows `.zip` as
-     `OpenRB-F38-<version>-<x64|arm64>.exe` (the bare program), then checks that exactly the 16
-     files of a release are there (four `.tar.gz`, two `.zip`, the two `.dmg`, the two
-     `-setup.exe`, the two bare `.exe`, the two `.AppImage`, the two `.snap`, all named with the
-     tag's version) and writes `SHA256SUMS.txt` over them (`sha256sum -c` form, sorted);
-     a missing or foreign file fails the job, so a release never ships without a package;
-  3. `scripts/changelog.sh` writes the release body;
+     `OpenRB-F38-<version>-<x64|arm64>.exe` (the bare program), then checks the files against
+     the 16 of a release (four `.tar.gz`, two `.zip`, the two `.dmg`, the two `-setup.exe`, the
+     two bare `.exe`, the two `.AppImage`, the two `.snap`, all named with the tag's version)
+     and writes `SHA256SUMS.txt` over the ones there (`sha256sum -c` form, sorted). A missing
+     one is a warning on the run's page and goes to `missing.txt`; a foreign file, or none of
+     the 16, fails the job;
+  3. `scripts/changelog.sh` writes the release body, and a "Not in this release" section lists
+     the missing packages when there are any;
   4. creates a draft release with `gh release create --draft --verify-tag`, titled
-     `OpenRB-F38 <version>`, with the 16 files and `SHA256SUMS.txt` attached (17 assets).
+     `OpenRB-F38 <version>`, with the files and `SHA256SUMS.txt` attached (17 assets when
+     nothing is missing). To complete a release that misses packages, re-run the failed jobs:
+     the draft is made anew with them.
 - It never publishes. The release is a draft that only the user can see: read the body and the
   assets on the Releases page, then press "Publish release" (or `gh release edit TAG --draft=false`).
   Nothing is signed (Gatekeeper and SmartScreen: "What the system shows for an unsigned

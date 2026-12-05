@@ -144,6 +144,9 @@ jobs:
     # target's own tools check it and no job needs the other build.
     name: dmg (${{ matrix.target }})
     needs: [prepare, package]
+    # also when another target's package job failed or was cancelled (a macOS arm64 runner
+    # GitHub could not provide): this job needs only its own target's `bin-` artifact
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -184,6 +187,9 @@ jobs:
     # needs no Windows runner and no Rust. The installers are not signed.
     name: installer (${{ matrix.arch }})
     needs: [prepare, package]
+    # also when another target's package job failed or was cancelled (a macOS arm64 runner
+    # GitHub could not provide): this job needs only its own target's `bin-` artifact
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -225,6 +231,9 @@ jobs:
     # container. The AppImages are not signed.
     name: appimage (${{ matrix.arch }})
     needs: [prepare, package]
+    # also when another target's package job failed or was cancelled (a macOS arm64 runner
+    # GitHub could not provide): this job needs only its own target's `bin-` artifact
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -269,6 +278,9 @@ jobs:
     # LXD). The snaps are uploaded to the release only, not to the Snap Store.
     name: snap (${{ matrix.arch }})
     needs: [prepare, package]
+    # also when another target's package job failed or was cancelled (a macOS arm64 runner
+    # GitHub could not provide): this job needs only its own target's `bin-` artifact
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -314,7 +326,11 @@ jobs:
     # publishes it by hand. Re-running replaces the draft of the tag (body and assets); a
     # release already published is not touched.
     name: draft release
-    if: github.ref_type == 'tag' && github.event_name != 'pull_request' && !inputs.pr
+    # It runs when some of the jobs above failed too: the draft has the packages that were
+    # built and its notes list the missing ones (scripts/release-assets.sh).
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success'
+      && github.ref_type == 'tag' && github.event_name != 'pull_request' && !inputs.pr }}
     needs: [prepare, package, dmg, installer, appimage, snap]
     runs-on: ubuntu-latest
     permissions:
@@ -335,9 +351,21 @@ jobs:
           path: release-in
           merge-multiple: true
       - name: Check the packages and write SHA256SUMS.txt
-        run: scripts/release-assets.sh release-in "$TAG"
+        run: scripts/release-assets.sh release-in "$TAG" missing.txt
       - name: Write the changelog
-        run: scripts/changelog.sh "$TAG" | tee release-notes.md
+        run: |
+          scripts/changelog.sh "$TAG" >release-notes.md
+          if [ -s missing.txt ]; then
+            {
+              echo
+              echo "### Not in this release"
+              echo
+              echo "These packages were not built (see the workflow run):"
+              echo
+              sed 's/^/- /' missing.txt
+            } >>release-notes.md
+          fi
+          cat release-notes.md
       - name: Create or replace the draft release
         run: |
           ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
