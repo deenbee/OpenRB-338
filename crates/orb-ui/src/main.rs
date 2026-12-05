@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! --demo  --size WxH  --ppp S  --browse open|save|export|mod  --about  --info
-//! --screenshot OUT.png  --play  --rack  --rack-back
+//! --screenshot OUT.png  --play  --rack  --rack-back  --tracker
 //! ```
 //!
 //! `--rack` starts with the Master Rack open, `--rack-back` with it turned to its back.
@@ -72,6 +72,8 @@ struct Args {
     /// `--rack` / `--rack-back`: start with the Master Rack open on its front (false) or its
     /// back (true), for screenshots.
     rack: Option<bool>,
+    /// `--tracker`: start with ORB-TKR open, for screenshots.
+    tracker: bool,
     size: [f32; 2],
     sized: bool,
     ppp: Option<f32>,
@@ -109,6 +111,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Exit> {
         info: false,
         play: false,
         rack: None,
+        tracker: false,
         size: [PANEL_W, PANEL_H],
         sized: false,
         ppp: None,
@@ -127,6 +130,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Exit> {
             "--play" => r.play = true,
             "--rack" => r.rack = Some(false),
             "--rack-back" => r.rack = Some(true),
+            "--tracker" => r.tracker = true,
             "--debug-panic" => r.debug_panic = Some(DebugPanic::Start),
             "--debug-panic-window" => r.debug_panic = Some(DebugPanic::Window),
             "--debug-panic-thread" => r.debug_panic = Some(DebugPanic::Thread),
@@ -224,6 +228,7 @@ fn main() -> eframe::Result {
         info,
         play,
         rack,
+        tracker,
         size,
         sized,
         ppp,
@@ -317,6 +322,7 @@ fn main() -> eframe::Result {
                 info,
                 play,
                 rack,
+                tracker,
             };
             if demo {
                 app.action(|app| app.start(None));

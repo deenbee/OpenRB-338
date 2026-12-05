@@ -1082,7 +1082,7 @@ impl App {
         }
     }
 
-    fn preview_tb303_note(&mut self, synth: usize, step: Step303) {
+    pub(crate) fn preview_tb303_note(&mut self, synth: usize, step: Step303) {
         let mut params = orb_engine::tb303::DEFAULT_PARAMS;
         for (offset, name) in [
             "tune", "cutoff", "reso", "envmod", "decay", "accent", "wave",

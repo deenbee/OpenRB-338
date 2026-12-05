@@ -35,5 +35,6 @@ pub mod session;
 pub mod settings;
 pub mod shortcuts;
 pub mod tb303_editor;
+pub mod tracker;
 pub mod version;
 pub mod wood;

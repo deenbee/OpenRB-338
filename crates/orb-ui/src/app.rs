@@ -121,6 +121,8 @@ pub struct StartupUi {
     pub play: bool,
     /// `--rack` / `--rack-back`: the Master Rack open, on its front or its back (screenshots).
     pub rack: Option<bool>,
+    /// `--tracker`: ORB-TKR open (screenshots).
+    pub tracker: bool,
 }
 
 /// The inner size of the startup splash window, in points.
@@ -254,6 +256,8 @@ pub struct App {
     pub(crate) drum_editor_serial: [u32; 2],
     /// The visual prototype of the stereo output mastering rack.
     pub(crate) master_rack: crate::masterrack::MasterRack,
+    /// ORB-TKR, the tracker-style editor of the song.
+    pub(crate) tracker: crate::tracker::Tracker,
     /// What the info window drew last (`App::info_shown`).
     pub(crate) info_shown: Option<crate::info::SongInfo>,
     pub(crate) events_seen: usize,
@@ -338,6 +342,7 @@ impl App {
             drum_editor: [None, None],
             drum_editor_serial: [0, 0],
             master_rack: crate::masterrack::MasterRack::default(),
+            tracker: crate::tracker::Tracker::default(),
             info_shown: None,
             events_seen: 0,
             allow_close: false,
@@ -542,6 +547,9 @@ impl App {
         if let Some(back) = ui.rack {
             self.master_rack.open = true;
             self.master_rack.flipped = back;
+        }
+        if ui.tracker {
+            self.open_tracker();
         }
     }
 
@@ -1277,9 +1285,9 @@ impl App {
                 if shortcuts::consume(ui, &shortcuts::KEYS_PATTERNS) {
                     self.key_mode = KeyMode::Patterns;
                 }
-                if ui.ctx().text_edit_focused() {
-                    // typing in a text field (File > Info, task-117): the other keys are the
-                    // field's, not the panel's
+                if ui.ctx().text_edit_focused() || self.tracker.wants_keys() {
+                    // typing in a text field (File > Info, task-117) or in ORB-TKR's grid: the
+                    // other keys are the field's, not the panel's
                     self.holds.clear();
                 } else {
                     self.keyboard(ui);
@@ -1363,6 +1371,7 @@ impl App {
         self.patterns_overview_ui(&ctx);
         self.tb303_editor_ui(&ctx);
         self.drum_editor_ui(&ctx);
+        self.tracker_ui(&ctx);
         if let Some(link) = &mut self.link {
             self.master_rack.meters = link.player().snapshot().master_rack_meters;
         }

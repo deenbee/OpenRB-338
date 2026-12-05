@@ -115,7 +115,12 @@ impl App {
     }
 
     /// Stores pattern selection in the original song track format (controller 1).
-    fn set_pattern_automation_bar(&mut self, row: usize, bar: i32, pattern: Option<u8>) -> bool {
+    pub(crate) fn set_pattern_automation_bar(
+        &mut self,
+        row: usize,
+        bar: i32,
+        pattern: Option<u8>,
+    ) -> bool {
         if !self.panel.transport.song_mode || row >= 4 || !(1..=999).contains(&bar) {
             return false;
         }

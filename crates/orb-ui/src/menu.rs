@@ -77,6 +77,8 @@ pub enum Cmd {
     Export,
     /// Opens the output mastering rack prototype.
     MasterRack,
+    /// Opens ORB-TKR, the tracker-style editor of the song.
+    Tracker,
     /// File > Info: the current song's information window.
     Info,
     /// Help > Keyboard Shortcuts.
@@ -1024,6 +1026,7 @@ impl App {
                     let _ = link.player().set_master_rack(self.master_rack.settings);
                 }
             }
+            Cmd::Tracker => self.open_tracker(),
             Cmd::New => self.new_song(),
             Cmd::Open => self.open_browser(Mode::OpenSong),
             Cmd::Save => self.save(),
@@ -1753,6 +1756,9 @@ impl App {
                         // Master Rack before Help, so Help is the last item in the bar.
                         if ui.button("Master Rack").clicked() {
                             cmd = Some(Cmd::MasterRack);
+                        }
+                        if ui.button("ORB-TKR").clicked() {
+                            cmd = Some(Cmd::Tracker);
                         }
                         // Last in the bar. An item is one line of `HELP_ITEMS`.
                         ui.menu_button("Help", |ui| {
