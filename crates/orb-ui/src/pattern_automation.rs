@@ -84,6 +84,27 @@ fn follow_view_start(start: f32, zoom_bars: i32, playhead: f32, min: i32, max: i
     }
 }
 
+/// The first bar the editor shows. While playing, the view stays still and the playhead crosses
+/// it to the right edge; only then does the view turn the page, to start at the playhead's bar.
+/// While stopped, a move of the song position (`bar_changed`) brings its bar to the left edge.
+fn editor_view_start(
+    start: f32,
+    zoom_bars: i32,
+    playhead: f32,
+    playing: bool,
+    bar_changed: bool,
+    min: i32,
+    max: i32,
+) -> f32 {
+    if playing {
+        follow_view_start(start, zoom_bars, playhead, min, max)
+    } else if bar_changed {
+        playhead.floor().clamp(min as f32, max as f32)
+    } else {
+        start
+    }
+}
+
 impl App {
     /// Clears the selected bar's pattern override, or all overrides with Ctrl/Cmd.
     pub(crate) fn reset_pattern_automation(&mut self, ui: &Ui, id: &str) {
@@ -461,17 +482,15 @@ impl App {
         let mut max_start = (full_end - editor.zoom_bars + 1).max(full_start);
         editor.view_start = editor.view_start.clamp(full_start as f32, max_start as f32);
         let playhead = (playhead_tick.max(0) as f32 / BAR as f32) + 1.0;
-        if transport_bar != editor.last_song_bar {
-            editor.view_start = playhead.floor().clamp(full_start as f32, max_start as f32);
-        } else if is_playing {
-            editor.view_start = follow_view_start(
-                editor.view_start,
-                editor.zoom_bars,
-                playhead,
-                full_start,
-                max_start,
-            );
-        }
+        editor.view_start = editor_view_start(
+            editor.view_start,
+            editor.zoom_bars,
+            playhead,
+            is_playing,
+            transport_bar != editor.last_song_bar,
+            full_start,
+            max_start,
+        );
         editor.last_song_bar = transport_bar;
         ui.label(if editor.resize_mode {
             concat!(
@@ -1049,8 +1068,8 @@ fn pattern_runs(
 #[cfg(test)]
 mod tests {
     use super::{
-        HashMap, PatternsOverview, block_bar_at, block_plot, follow_view_start, pattern_color,
-        pattern_runs, patterns_tick_range,
+        HashMap, PatternsOverview, block_bar_at, block_plot, editor_view_start, follow_view_start,
+        pattern_color, pattern_runs, patterns_tick_range,
     };
     use crate::model::BAR;
     use eframe::egui::{Pos2, Rect};
@@ -1107,5 +1126,19 @@ mod tests {
         assert_eq!(follow_view_start(1.0, 16, 16.9, 1, 984), 1.0);
         assert_eq!(follow_view_start(1.0, 16, 17.0, 1, 984), 17.0);
         assert_eq!(follow_view_start(20.0, 16, 19.0, 1, 984), 19.0);
+    }
+
+    #[test]
+    fn playing_editor_turns_the_page_only_at_the_right_edge() {
+        // playing: a new bar inside the view leaves it still, the playhead walks to the edge
+        assert_eq!(editor_view_start(1.0, 8, 2.0, true, true, 1, 984), 1.0);
+        assert_eq!(editor_view_start(1.0, 8, 8.5, true, true, 1, 984), 1.0);
+        // past the right edge: the next page starts at the playhead's bar
+        assert_eq!(editor_view_start(1.0, 8, 9.0, true, true, 1, 984), 9.0);
+        // a loop back to the start turns back to it
+        assert_eq!(editor_view_start(9.0, 8, 1.0, true, true, 1, 984), 1.0);
+        // stopped: a moved song position comes to the left edge, else the view stays
+        assert_eq!(editor_view_start(1.0, 8, 4.0, false, true, 1, 984), 4.0);
+        assert_eq!(editor_view_start(1.0, 8, 4.0, false, false, 1, 984), 1.0);
     }
 }

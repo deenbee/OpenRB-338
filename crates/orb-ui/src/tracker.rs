@@ -51,6 +51,8 @@ const COLLAPSED_W: f32 = 14.0;
 const DRUM_W: f32 = 22.0;
 const GROUP_GAP: f32 = 6.0;
 const FONT: f32 = 12.0;
+/// The size of the transport buttons, times the panel's (32 x 25 each).
+const TRANSPORT_SCALE: f32 = 1.2;
 
 const BG: Color32 = Color32::from_rgb(0x10, 0x12, 0x16);
 const BG_BEAT: Color32 = Color32::from_rgb(0x17, 0x1a, 0x20);
@@ -66,6 +68,15 @@ const SLIDE: Color32 = Color32::from_rgb(0x4c, 0xa8, 0xe8);
 const HIT: Color32 = Color32::from_rgb(0xd8, 0x72, 0x35);
 const FLAM: Color32 = Color32::from_rgb(0x42, 0xb5, 0x78);
 const VALUE: Color32 = Color32::from_rgb(0x6c, 0xd8, 0xc8);
+const VU_GREEN: Color32 = Color32::from_rgb(0x3c, 0xd8, 0x4a);
+const VU_YELLOW: Color32 = Color32::from_rgb(0xf0, 0xe0, 0x30);
+const VU_ORANGE: Color32 = Color32::from_rgb(0xf5, 0x8c, 0x1e);
+const VU_RED: Color32 = Color32::from_rgb(0xf0, 0x30, 0x2a);
+const VU_OFF: Color32 = Color32::from_rgb(0x22, 0x26, 0x2c);
+/// The panel's seven-segment display: its face, a lit and an unlit segment (orb-ui-art).
+const LCD_FACE: Color32 = Color32::from_rgb(0x1c, 0x05, 0x05);
+const LCD_LIT: Color32 = Color32::from_rgb(0xff, 0x55, 0x45);
+const LCD_UNLIT: Color32 = Color32::from_rgb(0x4a, 0x0f, 0x0c);
 
 const NAMES_808: [&str; 12] = [
     "AC", "BD", "SD", "LT", "MT", "HT", "RS", "CP", "CB", "CY", "OH", "CH",
@@ -134,6 +145,16 @@ pub struct Tracker {
     pub audition: bool,
     /// Narrow the drum channels and automation tracks that hold nothing.
     pub compact: bool,
+    /// Leave out the drum channels and automation tracks that hold nothing (the cursor's column
+    /// stays), and a device left with no column.
+    pub hide_unused: bool,
+    /// VU meters in the heads, as in the classic trackers: a segmented bar for the TB-303s'
+    /// notes, the drum machines' PAT and the automation tracks, one LED for a drum channel.
+    pub vu: bool,
+    /// The window fills the app's window (under the menu bar).
+    pub maximized: bool,
+    /// As maximized, with the app's window in full screen; Esc leaves it.
+    pub fullscreen: bool,
     /// Columns opened by a click on their name although they hold nothing.
     pub pinned: HashSet<ColKey>,
     /// The grid has the keyboard: the panel's keys are off.
@@ -161,6 +182,10 @@ impl Default for Tracker {
             page_bars: None,
             audition: true,
             compact: true,
+            hide_unused: false,
+            vu: false,
+            maximized: false,
+            fullscreen: false,
             pinned: HashSet::new(),
             has_keys: false,
             typed: None,
@@ -258,6 +283,11 @@ struct Sheet {
     play_row: Option<i32>,
     /// Pattern view: the playing step of each section.
     play_steps: [Option<usize>; 4],
+    /// The VU meters (any view, while playing): the playing step of each section, the mixer
+    /// channel meters (states 0..=10, `link::meter_state`) and the song position.
+    vu_steps: [Option<usize>; 4],
+    meters: [u8; 4],
+    play_tick: Option<i32>,
     view_pats: [u8; 4],
     init_pat: [u8; 4],
     pat_changes: [Vec<(i32, u8)>; 4],
@@ -325,6 +355,47 @@ impl Sheet {
         self.patterns_in_view(r)
             .into_iter()
             .any(|p| (0..16).any(|s| self.drum(r, p, s, inst) != 0))
+    }
+
+    /// The level 0..=10 of a column's VU bar: the mixer channel's meter for the TB-303s' notes
+    /// and the drum machines' PAT, the controller's value at the song position for an
+    /// automation track; `None`: no bar (the TB-303s' PAT and the drum channels, which have LEDs).
+    fn vu_level(&self, key: ColKey) -> Option<u8> {
+        match key {
+            ColKey::Synth(r) => Some(self.meters[r]),
+            ColKey::Pat(r) if r >= 2 => Some(self.meters[r]),
+            ColKey::Pat(_) | ColKey::Drum(..) => None,
+            ColKey::Auto(track, ctrl) => {
+                let Some(tick) = self.play_tick else {
+                    return Some(0);
+                };
+                let value = self.auto.get(&(track, ctrl)).and_then(|events| {
+                    events
+                        .iter()
+                        .take_while(|e| e.tick <= tick)
+                        .last()
+                        .map(|e| e.value)
+                });
+                let max = value_max(track, ctrl).max(1) as u32;
+                Some(value.map_or(0, |v| ((v as u32 * 10).div_ceil(max)).min(10) as u8))
+            }
+        }
+    }
+
+    /// The level 0..=10 of a drum channel's LED: the machine's meter (at least the first green)
+    /// while the playing step of the playing pattern hits the instrument, else 0.
+    fn drum_led(&self, r: usize, inst: usize) -> u8 {
+        let Some(step) = self.vu_steps[r] else {
+            return 0;
+        };
+        let pattern = self
+            .play_row
+            .filter(|_| self.song)
+            .map_or(self.view_pats[r], |row| self.pattern(r, row));
+        if self.drum(r, pattern, step, inst) == 0 {
+            return 0;
+        }
+        self.meters[r].max(1)
     }
 
     /// The first event of an automation track in `row` and how many there are.
@@ -535,6 +606,9 @@ fn layout(sheet: &Sheet, t: &Tracker, cw: f32) -> (Vec<Col>, Vec<Group>, f32) {
                     .is_some_and(|events| events.iter().any(|e| e.tick > 0)),
                 _ => true,
             };
+            if t.hide_unused && key.collapsible() && !used && t.col != key {
+                continue;
+            }
             let collapsed =
                 t.compact && key.collapsible() && !used && !t.pinned.contains(&key) && t.col != key;
             let w = if collapsed {
@@ -555,6 +629,9 @@ fn layout(sheet: &Sheet, t: &Tracker, cw: f32) -> (Vec<Col>, Vec<Group>, f32) {
                 collapsed,
             });
             x += w;
+        }
+        if cols.len() == first {
+            continue;
         }
         groups.push(Group {
             name: Device::from_id(track as u8).map_or("?", |d| d.name()),
@@ -620,21 +697,28 @@ impl App {
         };
         let pats = link.patterns();
         let playing = t.playing;
+        let vu_steps = [
+            self.panel.playing_step303[0],
+            self.panel.playing_step303[1],
+            self.panel.playing_step808,
+            self.panel.playing_step909,
+        ];
         Some(Sheet {
             song,
             rows: if song { bars * 16 } else { 16 },
             playing,
             play_row: (song && t.song_mode).then_some(t.position / STEP_TICKS),
             play_steps: if playing && !song {
-                [
-                    self.panel.playing_step303[0],
-                    self.panel.playing_step303[1],
-                    self.panel.playing_step808,
-                    self.panel.playing_step909,
-                ]
+                vu_steps
             } else {
                 [None; 4]
             },
+            vu_steps: if playing { vu_steps } else { [None; 4] },
+            meters: std::array::from_fn(|r| {
+                let id = format!("mixer{}.meter", r + 1);
+                self.panel.meters.get(&id).copied().unwrap_or(0).min(10)
+            }),
+            play_tick: playing.then_some(t.position),
             view_pats: std::array::from_fn(|r| self.panel.rows[r].pattern.min(31)),
             init_pat: std::array::from_fn(|r| {
                 saved
@@ -682,19 +766,50 @@ impl App {
         };
         let mut edits = Vec::new();
         let mut open = true;
-        let shown = egui::Window::new("ORB-TKR")
-            .id(Id::unique(("orb_tkr", t.serial)))
+        let serial = t.serial;
+        let was_fullscreen = t.fullscreen;
+        if t.fullscreen && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            t.fullscreen = false;
+        }
+        let max = t.maximized || t.fullscreen;
+        // the maximized window is another window to egui, so the normal one keeps its place
+        let window = egui::Window::new("ORB-TKR")
+            .id(Id::unique(("orb_tkr", t.serial, max)))
             .open(&mut open)
-            .default_pos(ctx.content_rect().center() - vec2(560.0, 330.0))
-            .default_size(vec2(1120.0, 660.0))
-            .min_size(vec2(640.0, 360.0))
-            .resizable(true)
-            .show(ctx, |ui| {
-                crate::wood::cheeks(ui, |ui| {
-                    toolbar(ui, &mut t, &sheet);
-                    grid(ui, &mut t, &sheet, &mut edits);
-                })
-            });
+            .collapsible(!max);
+        let window = if max {
+            let mut area = ctx.content_rect();
+            area.min.y += crate::menu::MENU_H;
+            window.fixed_rect(area)
+        } else {
+            window
+                .default_pos(ctx.content_rect().center() - vec2(560.0, 330.0))
+                .default_size(vec2(1120.0, 660.0))
+                .min_size(vec2(640.0, 360.0))
+                .resizable(true)
+        };
+        let shown = window.show(ctx, |ui| {
+            crate::wood::cheeks(ui, |ui| {
+                toolbar(ui, &mut t, &sheet);
+                let readout = Readout::of(&self.panel.transport);
+                // both draw through the app, one after the other
+                let app = std::cell::RefCell::new(&mut *self);
+                position_strip(
+                    ui,
+                    &mut t,
+                    readout,
+                    |ui| {
+                        app.borrow_mut()
+                            .transport_bar_control(ui, ("orb_tkr", serial))
+                    },
+                    |ui| {
+                        app.borrow_mut()
+                            .transport_buttons(ui, ("orb_tkr", serial), TRANSPORT_SCALE)
+                    },
+                );
+                grid(ui, &mut t, &sheet, &mut edits);
+            })
+        });
         // a press outside the window takes the keyboard back to the panel
         if let Some(shown) = shown {
             let r = shown.response.rect;
@@ -709,6 +824,10 @@ impl App {
         if !open {
             t.open = false;
             t.has_keys = false;
+            t.fullscreen = false;
+        }
+        if t.fullscreen != was_fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(t.fullscreen));
         }
         let audition = t.audition;
         self.tracker = t;
@@ -816,6 +935,8 @@ impl App {
 
 // ---- the window's parts ---------------------------------------------------------------------
 
+/// The toolbar: the view, the entry settings and the options, the song view's pages and the
+/// cursor's place.
 fn toolbar(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -858,6 +979,10 @@ fn toolbar(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet) {
         ui.checkbox(&mut t.follow, "Follow");
         ui.checkbox(&mut t.audition, "Audition");
         ui.checkbox(&mut t.compact, "Compact");
+        ui.checkbox(&mut t.hide_unused, "Hide unused")
+            .on_hover_text("Hide the drum channels and automation tracks that hold nothing");
+        ui.checkbox(&mut t.vu, "VU")
+            .on_hover_text("VU meters per channel; a drum channel's LED lights on its hits");
     });
     if sheet.song {
         page_bar(ui, t, sheet);
@@ -894,6 +1019,203 @@ fn toolbar(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet) {
         .color(INK_DIM),
     );
     ui.add_space(2.0);
+}
+
+// ---- the position strip: displays in the panel's seven-segment digits -----------------------
+
+/// The transport's state the position strip shows (read only: nothing here writes the song).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Readout {
+    tick: i32,
+    /// BPM * 1000.
+    tempo: i32,
+    loop_start: i32,
+    loop_end: i32,
+    looping: bool,
+}
+
+impl Readout {
+    fn of(t: &crate::model::Transport) -> Self {
+        Self {
+            tick: t.position,
+            tempo: t.tempo,
+            loop_start: t.loop_start,
+            loop_end: t.loop_end,
+            looping: t.looping,
+        }
+    }
+
+    /// The position as bar.beat.sixteenth.tick, each counted from 1 (a beat is four
+    /// sixteenths, a sixteenth 48 ticks), the bar right-aligned in three cells.
+    fn position(&self) -> String {
+        let tick = self.tick.max(0);
+        let bar = tick / BAR + 1;
+        let beat = tick % BAR / (4 * STEP_TICKS) + 1;
+        let sixteenth = tick % (4 * STEP_TICKS) / STEP_TICKS + 1;
+        let t = tick % STEP_TICKS + 1;
+        format!("{bar:>3}.{beat}.{sixteenth}.{t:>2}")
+    }
+
+    /// The time from the song's start at the tempo: h:mm:ss:mmm. A bar is four beats of 192
+    /// ticks; ReBirth has one tempo for the whole song, so the time is the tick over its rate.
+    fn time(&self) -> String {
+        let ms = self.ms();
+        format!(
+            "{}:{:02}:{:02}:{:03}",
+            ms / 3_600_000,
+            ms / 60_000 % 60,
+            ms / 1000 % 60,
+            ms % 1000
+        )
+    }
+
+    /// The milliseconds from the start: tick * 60 000 ms / (192 ticks * BPM).
+    fn ms(&self) -> i64 {
+        let tempo = self.tempo.max(1) as i64;
+        self.tick.max(0) as i64 * 312_500 / tempo
+    }
+
+    fn tempo(&self) -> String {
+        let t = self.tempo.max(0);
+        format!("{:>3}.{:03}", t / 1000, t % 1000)
+    }
+
+    /// The loop as the panel shows it: its first bar and its length in bars.
+    fn looped(&self) -> String {
+        format!(
+            "{:>3} {:>3}",
+            self.loop_start / BAR + 1,
+            ((self.loop_end - self.loop_start) / BAR).max(0)
+        )
+    }
+}
+
+/// The width of a display cell for `c`: a digit or a blank is the panel's 9 x 16 cell, a
+/// separator a narrow one.
+fn lcd_cell_w(c: char) -> f32 {
+    if c == '.' || c == ':' { 4.0 } else { 9.0 }
+}
+
+/// The size of a display line: its cells and a margin of 3 around them.
+fn lcd_size(s: &str) -> egui::Vec2 {
+    vec2(s.chars().map(lcd_cell_w).sum::<f32>() + 6.0, 22.0)
+}
+
+/// The dark frame and face of a display (the panel's `display_frame`).
+fn lcd_face(p: &egui::Painter, r: Rect) {
+    p.rect_filled(r.expand(0.8), 0.8, Color32::from_rgb(0x0a, 0x0a, 0x0a));
+    p.rect_filled(r, 0.4, LCD_FACE);
+}
+
+/// One line of a display at `at` (its cells' top left): digits and blanks in the panel's
+/// seven-segment parts, `.` and `:` as lit dots; `dim` draws it as unlit (a switch that is off).
+fn lcd_line(ui: &Ui, at: egui::Pos2, s: &str, dim: bool) {
+    let tint = if dim {
+        Color32::WHITE.gamma_multiply(0.35)
+    } else {
+        Color32::WHITE
+    };
+    let lit = if dim { LCD_UNLIT } else { LCD_LIT };
+    let mut x = at.x;
+    for c in s.chars() {
+        let w = lcd_cell_w(c);
+        let cell = Rect::from_min_size(pos2(x, at.y), vec2(w, 16.0));
+        match c {
+            '0'..='9' | ' ' => {
+                let name = if c == ' ' {
+                    "seg_blank".to_string()
+                } else {
+                    format!("seg_{c}")
+                };
+                crate::app::paint_part_tinted(ui, &name, cell, tint);
+            }
+            '.' => {
+                let dot =
+                    Rect::from_center_size(pos2(cell.center().x, at.y + 14.0), vec2(1.8, 1.8));
+                ui.painter().rect_filled(dot, 0.0, lit);
+            }
+            ':' => {
+                for y in [5.5, 11.5] {
+                    let dot =
+                        Rect::from_center_size(pos2(cell.center().x, at.y + y), vec2(1.8, 1.8));
+                    ui.painter().rect_filled(dot, 0.0, lit);
+                }
+            }
+            _ => {}
+        }
+        x += w;
+    }
+}
+
+/// A display of one or more lines under a small caption, as a box of the strip.
+fn lcd_box(ui: &mut Ui, caption: &str, lines: &[(&str, bool)], tip: &str) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.label(RichText::new(caption).size(9.0).color(INK_DIM));
+        let w = lines.iter().map(|(s, _)| lcd_size(s).x).fold(0.0, f32::max);
+        let h = 6.0 + 17.0 * lines.len() as f32 - 1.0;
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        lcd_face(ui.painter(), rect);
+        for (i, (s, dim)) in lines.iter().enumerate() {
+            // right-aligned, as a display's digits are
+            let x = rect.max.x - 3.0 - (lcd_size(s).x - 6.0);
+            lcd_line(ui, pos2(x, rect.min.y + 3.0 + 17.0 * i as f32), s, *dim);
+        }
+        resp.on_hover_text(tip);
+    });
+}
+
+/// The strip under the toolbar: the panel's song position display with its arrows (`song_pos`),
+/// then read-only displays: the position to the tick over the time, the tempo and the loop; at
+/// the right end the transport's four buttons side by side as on the panel (`transport`) and the
+/// window's size.
+fn position_strip(
+    ui: &mut Ui,
+    t: &mut Tracker,
+    r: Readout,
+    song_pos: impl FnOnce(&mut Ui),
+    transport: impl FnOnce(&mut Ui),
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(RichText::new("SONG POS").size(9.0).color(INK_DIM));
+            song_pos(ui);
+        });
+        let (pos, time) = (r.position(), r.time());
+        lcd_box(
+            ui,
+            "BAR . BEAT . 16TH . TICK  /  TIME",
+            &[(&pos, false), (&time, false)],
+            "The song position to the tick, and the time from the song's start at the tempo \
+             (h:mm:ss:ms)",
+        );
+        lcd_box(ui, "TEMPO", &[(&r.tempo(), false)], "Beats per minute");
+        lcd_box(
+            ui,
+            "LOOP START  LEN",
+            &[(&r.looped(), !r.looping)],
+            "The loop's first bar and its length in bars (unlit when the loop is off)",
+        );
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                transport(ui);
+            });
+            ui.add_space(6.0);
+            ui.toggle_value(&mut t.fullscreen, "Full screen")
+                .on_hover_text("The tracker fills the screen; Esc leaves full screen");
+            if t.fullscreen {
+                ui.add_enabled(false, egui::Button::selectable(true, "Maximize"));
+            } else {
+                ui.toggle_value(&mut t.maximized, "Maximize")
+                    .on_hover_text("The tracker fills the window");
+            }
+        });
+    });
+    ui.add_space(3.0);
 }
 
 /// Song view: the bars of a page (4, 8, 16 or All) and, while the transport is stopped, the
@@ -1723,6 +2045,21 @@ fn paint(
                 vertical(&hp, cell, &short_name(track, ctrl), color);
             }
         }
+        if t.vu && !c.collapsed {
+            if let ColKey::Drum(r, inst) = c.key {
+                led(
+                    &hp,
+                    pos2(cell.center().x, cell.min.y + 9.0),
+                    sheet.drum_led(r, inst),
+                );
+            } else if let Some(level) = sheet.vu_level(c.key) {
+                let bar = Rect::from_min_max(
+                    pos2(cell.max.x - 7.0, cell.min.y + 4.0),
+                    pos2(cell.max.x - 3.0, label_bottom - 16.0),
+                );
+                vu_bar(&hp, bar, level);
+            }
+        }
         hp.line_segment(
             [pos2(x0, cell.min.y + 2.0), pos2(x0, head.max.y)],
             Stroke::new(0.5, LINE),
@@ -1750,6 +2087,43 @@ fn paint(
         AMBER.gamma_multiply(0.7),
     );
     p.rect_stroke(corner, 0.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
+}
+
+/// The color of a meter level 1..=10: green, yellow, orange, red.
+fn vu_color(level: u8) -> Color32 {
+    match level {
+        0..=5 => VU_GREEN,
+        6..=7 => VU_YELLOW,
+        8..=9 => VU_ORANGE,
+        _ => VU_RED,
+    }
+}
+
+/// A segmented VU bar, filled upward: ten segments, the lit ones of `level` (0..=10).
+fn vu_bar(p: &egui::Painter, bar: Rect, level: u8) {
+    p.rect_filled(bar.expand(1.0), 1.0, VU_OFF.gamma_multiply(0.6));
+    let seg_h = bar.height() / 10.0;
+    for i in 1..=10u8 {
+        let y1 = bar.max.y - (i - 1) as f32 * seg_h;
+        let seg = Rect::from_min_max(pos2(bar.min.x, y1 - seg_h + 1.0), pos2(bar.max.x, y1));
+        let color = if i <= level {
+            vu_color(i)
+        } else {
+            vu_color(i).gamma_multiply(0.12)
+        };
+        p.rect_filled(seg, 0.0, color);
+    }
+}
+
+/// A drum channel's LED, lit in the color of `level` (0: dark).
+fn led(p: &egui::Painter, at: egui::Pos2, level: u8) {
+    if level == 0 {
+        p.circle(at, 4.0, VU_OFF, Stroke::new(1.0, LINE));
+        return;
+    }
+    let color = vu_color(level);
+    p.circle_filled(at, 7.0, color.gamma_multiply(0.25));
+    p.circle(at, 4.0, color, Stroke::new(1.0, color.gamma_multiply(0.6)));
 }
 
 /// A column's name written upward from the bottom of `cell`.
@@ -1825,6 +2199,9 @@ mod tests {
             playing,
             play_row,
             play_steps: [None; 4],
+            vu_steps: [None; 4],
+            meters: [0; 4],
+            play_tick: None,
             view_pats: [0; 4],
             init_pat: [0; 4],
             pat_changes: Default::default(),
@@ -1835,6 +2212,101 @@ mod tests {
             drums: [Vec::new(), Vec::new()],
             auto: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn hide_unused_leaves_out_empty_channels_and_devices() {
+        let mut sheet = song_sheet(4, false, None);
+        // a BD hit in pattern 0 of the 808, and a cutoff move of TB-303 I after tick 0
+        let mut drums = vec![0u8; 194];
+        drums[2 + 1] = 1;
+        sheet.drums[0] = drums;
+        sheet.auto.insert(
+            (1, 3),
+            vec![TrackEvent {
+                tick: BAR,
+                ctrl: 3,
+                value: 9,
+            }],
+        );
+        let mut t = Tracker {
+            col: ColKey::Pat(0),
+            ..Tracker::default()
+        };
+        let (all, all_groups, _) = layout(&sheet, &t, 8.0);
+        t.hide_unused = true;
+        let (cols, groups, _) = layout(&sheet, &t, 8.0);
+        assert!(cols.len() < all.len() && groups.len() < all_groups.len());
+        let keys: Vec<ColKey> = cols.iter().map(|c| c.key).collect();
+        assert!(keys.contains(&ColKey::Drum(2, 1)) && !keys.contains(&ColKey::Drum(2, 2)));
+        assert!(keys.contains(&ColKey::Auto(1, 3)) && !keys.contains(&ColKey::Auto(1, 4)));
+        // every section keeps its PAT column; the mixer, with nothing automated, goes
+        assert!((0..4).all(|r| keys.contains(&ColKey::Pat(r))));
+        assert!(!keys.iter().any(|k| matches!(k, ColKey::Auto(0, _))));
+        assert!(cols.iter().all(|c| groups[c.group].first <= cols.len()));
+        // the cursor's column stays although it holds nothing
+        t.col = ColKey::Drum(3, 5);
+        let (cols, _, _) = layout(&sheet, &t, 8.0);
+        assert!(cols.iter().any(|c| c.key == ColKey::Drum(3, 5)));
+    }
+
+    #[test]
+    fn vu_meters_follow_the_mixer_the_hits_and_the_automation() {
+        let mut sheet = song_sheet(4, true, Some(16 + 2));
+        sheet.meters = [3, 0, 9, 0];
+        let mut drums = vec![0u8; 194];
+        drums[2 + 12 * 2 + 1] = 1; // BD on step 3 of pattern 0
+        sheet.drums[0] = drums;
+        sheet.vu_steps = [Some(2), None, Some(2), Some(2)];
+        sheet.play_tick = Some(BAR + 2 * STEP_TICKS);
+        sheet.auto.insert(
+            (1, 3),
+            vec![TrackEvent {
+                tick: BAR,
+                ctrl: 3,
+                value: 127,
+            }],
+        );
+        assert_eq!(sheet.vu_level(ColKey::Synth(0)), Some(3));
+        assert_eq!(sheet.vu_level(ColKey::Pat(2)), Some(9));
+        assert_eq!(sheet.vu_level(ColKey::Pat(0)), None);
+        assert_eq!(sheet.vu_level(ColKey::Auto(1, 3)), Some(10));
+        assert_eq!(sheet.vu_level(ColKey::Auto(1, 4)), Some(0));
+        assert_eq!(sheet.drum_led(2, 1), 9);
+        assert_eq!(sheet.drum_led(2, 2), 0);
+        // the 909 is silent: no hit, no light
+        assert_eq!(sheet.drum_led(3, 1), 0);
+        assert_eq!(vu_color(1), VU_GREEN);
+        assert_eq!(vu_color(7), VU_YELLOW);
+        assert_eq!(vu_color(8), VU_ORANGE);
+        assert_eq!(vu_color(10), VU_RED);
+    }
+
+    #[test]
+    fn readout_counts_bars_beats_sixteenths_ticks_and_time() {
+        let mut r = Readout {
+            tick: 0,
+            tempo: 120_000,
+            loop_start: 4 * BAR,
+            loop_end: 12 * BAR,
+            looping: true,
+        };
+        assert_eq!(r.position(), "  1.1.1. 1");
+        assert_eq!(r.time(), "0:00:00:000");
+        // bar 2, beat 2, sixteenth 3, tick 7
+        r.tick = BAR + 4 * STEP_TICKS + 2 * STEP_TICKS + 6;
+        assert_eq!(r.position(), "  2.2.3. 7");
+        // 120 BPM: a bar is 2 s; 30 bars is a minute
+        r.tick = 30 * BAR;
+        assert_eq!(r.time(), "0:01:00:000");
+        r.tick = 1800 * BAR;
+        assert_eq!(r.time(), "1:00:00:000");
+        // a sixteenth at 120 BPM: 125 ms
+        r.tick = STEP_TICKS;
+        assert_eq!(r.time(), "0:00:00:125");
+        assert_eq!(r.tempo(), "120.000");
+        assert_eq!(r.looped(), "  5   8");
+        assert_eq!(lcd_size("  1.1.1. 1").x, 7.0 * 9.0 + 3.0 * 4.0 + 6.0);
     }
 
     #[test]

@@ -584,6 +584,9 @@ impl App {
                     );
                 }
             });
+        // the logo's parts this frame drew as placeholders: `show`, which rasterizes them at
+        // the end of its frames, does not run while the splash is up
+        flush_part_textures(ui.ctx());
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
 
@@ -1777,6 +1780,56 @@ impl App {
                 rest
             };
             paint_part(ui, name, arrow_rect);
+        }
+    }
+
+    /// The transport's Play, Stop, Rewind and Fast forward buttons in a window, in the parts of
+    /// the active skin at `scale` times the panel's size, doing what the panel's do: Play and
+    /// Stop at mouse down (`Panel::press`), the wind buttons one step at mouse down and then the
+    /// held-button schedule (`Panel::arrow`, song mode only, as in the original).
+    pub(crate) fn transport_buttons(
+        &mut self,
+        ui: &mut Ui,
+        window: impl std::hash::Hash + std::fmt::Debug,
+        scale: f32,
+    ) {
+        let now = ui.input(|i| i.time);
+        let mut ids = [
+            "transport.play",
+            "transport.stop",
+            "transport.rewind",
+            "transport.ff",
+        ];
+        // a right-to-left row lays the first one at the right: Play stays at the left
+        if ui.layout().main_dir() == egui::Direction::RightToLeft {
+            ids.reverse();
+        }
+        for id in ids {
+            let Some(c) = self.ctls.iter().find(|c| c.id == id).cloned() else {
+                continue;
+            };
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(c.w, c.h) * scale, Sense::hover());
+            let response = ui.interact(
+                rect,
+                egui::Id::unique(("window_transport", &window, id)),
+                Sense::click_and_drag(),
+            );
+            let gesture_id = egui::Id::unique(("window_transport_gesture", &window, id));
+            let down = Self::primary_pointer_down(ui, &response);
+            if c.kind == "wind" {
+                self.repeat_with_id(ui, id, &response, gesture_id);
+            } else {
+                let mut g = ui
+                    .data(|d| d.get_temp::<Gesture>(gesture_id))
+                    .unwrap_or_default();
+                if down && !g.down {
+                    self.panel.press(id, now);
+                }
+                g.down = down;
+                ui.data_mut(|d| d.insert_temp(gesture_id, g));
+            }
+            let name = self.panel.part_name(&c, down, now);
+            paint_part(ui, &name, rect);
         }
     }
 
