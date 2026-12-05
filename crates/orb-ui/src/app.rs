@@ -475,6 +475,11 @@ impl App {
         let splash = ctx.input(|i| i.viewport().outer_rect);
         ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
+        // Clear the splash's locked max size before raising min_inner_size (winit Wayland
+        // `set_resizable(false)` sets max_inner_size to the splash size and `set_resizable(true)`
+        // does not clear it, so raising min_inner_size without this triggers Wayland
+        // `Invalid min/max size`).
+        ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(egui::Vec2::INFINITY));
         ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(main.min_inner_size));
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(main.inner_size));
         if main.maximized {
