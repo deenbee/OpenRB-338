@@ -9,8 +9,8 @@
 </div>
 
 <p align="center">
-  <a href="https://github.com/pingw33n/OpenRB-338/releases"><b>Download</b></a> ·
-  <a href="https://raw.githubusercontent.com/pingw33n/OpenRB-338/main/assets/readme/screenshot.png"><b>Screenshot</b></a> ·
+  <a href="https://github.com/deenbee/OpenRB-338/releases"><b>Download</b></a> ·
+  <a href="https://raw.githubusercontent.com/deenbee/OpenRB-338/main/assets/readme/screenshot.png"><b>Screenshot</b></a> ·
   <a href="https://github.com/pingw33n/rb-songs"><b>Song collection</b></a> ·
   <a href="https://github.com/pingw33n/rb-mods"><b>Mod collection</b></a>
 </p>
@@ -34,9 +34,22 @@ and Windows.
   page and copyright.
 - **Mods:** plays the drum samples of ReBirth mods (`.rbm`), chosen per song, with the mod's
   startup sound. The standard kit is built in, so no file of the original is needed.
-- **Audio export** of the loop to WAV, FLAC or Ogg Vorbis.
+- **Editors** for every part of a song, beyond the original's panel (see [Editors](#editors)):
+  a piano roll for the 303s, step grids for the 808 and 909, a pattern arrangement timeline, an
+  automation curve editor and ORB-TKR, a tracker-style view of the whole song. Whatever they
+  edit is saved as a plain RBS 4.2 song.
+- **The Master Rack**, an optional mastering chain on the stereo output: EQ, stereo width, vinyl
+  simulator, bitcrusher, saturation, compressor, limiter and meters (see
+  [The Master Rack](#the-master-rack)). In bypass, the default, the sound stays the original's to
+  the bit.
+- **Copy and paste** in the Edit menu: a machine's pattern, its knobs or both, the mixer and
+  effects, or all four machines' patterns, as they are now or over the whole loop.
+- **Audio export** of the loop to WAV, FLAC or Ogg Vorbis: the original's 16-bit render, or
+  through the Master Rack with 24-bit WAV at 44.1 or 48 kHz.
 - **Plays from the computer keyboard:** program the synths and select patterns without a mouse
   (Help > Keyboard Shortcuts).
+- **Your own look:** Options > Grain Tone, Desk Texture and Wood Border change the panel's
+  finish; the wood cheeks frame the editor windows too.
 - **`orb`, a command-line tool,** to work with songs and mods from the terminal:
   - `orb render`: render a song's loop to WAV, FLAC or Ogg, far faster than real time (a
     five-minute song takes about a second and a half);
@@ -50,15 +63,69 @@ and Windows.
 
 - MIDI, VST and ReWire. OpenRB-F38 is a standalone application only, with no MIDI input or sync.
 - Mod themes: a mod changes the drum sounds, not the look of the panel.
-- The original's Edit menu functions on patterns (copy, paste, clear, shift, randomize and the
-  like), and undo.
+- The rest of the original's Edit menu functions on patterns (clear, shift, randomize and the
+  like; copy and paste are there), and undo.
 - The original's preferences and its Windows menu.
 - Export to AIFF (use WAV, FLAC or Ogg).
+
+## Editors
+
+Songs open as in the original, and these windows edit them in more detail. They show what plays
+as the song plays, and none of them changes the file format: a song edited here is still a
+ReBirth song.
+
+- **Piano roll (TB-303 I and II):** Edit > Edit Notes, or right-click a 303's keys or step
+  buttons. The 16 steps of a pattern across the 37 notes from C1 to C4, with slide, accent and
+  octave up/down, in Reason-style red notes; long slides join into one bar.
+- **Step editor (TR-808 and TR-909):** Edit > Edit Steps. One row per instrument and the accent
+  row, 16 steps, flams on the 909.
+- **Pattern arrangement (song mode):** right-click a pattern button. A timeline of colored blocks
+  per bar shows which pattern plays where. Drag on it to paint a pattern over bars, resize a block
+  (the blocks after it move with it), or pick another pattern for a whole run from its menu.
+  While playing, the playhead crosses the visible bars and the view turns the page at the end.
+  Edit > All Patterns shows the four machines together.
+- **Automation (song mode):** right-click any knob, fader or switch to see and draw its recorded
+  movement as a curve, and clear a range. Ctrl/Cmd+right-click, or Edit > All Automation, shows
+  every automated control. Middle-click a control resets its automation in the bar
+  (Ctrl/Cmd+middle-click: in the whole song).
+- **ORB-TKR** (the ORB-TKR button in the menu bar): the whole song as a tracker. Rows are
+  sixteenths; each 303 has a pattern and a note/accent/slide column, each drum machine a pattern
+  column and one channel per instrument, and in Song view every recorded controller has its own
+  track. Notes and values go in from the keyboard in the classic tracker layout.
+  - Song and Pattern views, pages of 4, 8 or 16 bars, and Follow, which keeps the playing row in
+    sight.
+  - Compact narrows empty channels; Hide unused leaves them out.
+  - VU meters per channel.
+  - Seven-segment displays like the panel's: the song position, the position to the tick with
+    the time (h:mm:ss:ms) under it, the tempo and the loop.
+  - The transport buttons, and Maximize and Full screen (Esc leaves it).
+
+## The Master Rack
+
+The Master Rack (the Master Rack button in the menu bar, or right-click the master fader) is a
+19" mastering console after ReBirth's output. It is off (bypass) for every song until you turn it
+on, and then the original engine's sound is untouched: the rack only processes the finished
+stereo mix, never the machines or their effects.
+
+- **The chain:** input trim, Sub Clean (a 20–40 Hz high-pass), ORB-EQ1 (a 6-band parametric EQ
+  whose bands act on stereo, mid or side, with a live curve and draggable band handles, plus
+  high- and low-pass filters), stereo width with bass mono, ORB-Vinyl (wow, flutter, crackle,
+  hiss, rumble and four cartridges), the F38-BCSH bitcrusher (Bitcrush, High Crush and Sine
+  Crush), tape-style saturation, a VCA bus compressor, and the ORB-LIMAX lookahead limiter with
+  true-peak ceiling and soft clip.
+- **ORB-METER 9700:** input and output peaks, gain reduction, short-term and momentary loudness
+  (LUFS) and phase correlation.
+- **Presets:** factory presets, and `.rbr` files. Saving a song with the rack on writes
+  `SONG.rbr` beside `SONG.rbs`, which itself never changes; opening the song loads it again.
+  Load .rbr... and Save .rbr... in the rack keep presets anywhere.
+- **The back of the rack** (Tab, or FLIP RACK): the patch cables in the order of the signal.
+- **Export:** with the rack on, File > Export Loop as Audio File renders through it, and a WAV can
+  be 24-bit at 44.1 or 48 kHz.
 
 ## Quick start
 
 1. **Download** the package for your system and CPU from
-   [Releases](https://github.com/pingw33n/OpenRB-338/releases):
+   [Releases](https://github.com/deenbee/OpenRB-338/releases):
 
    | System | File |
    |---|---|
@@ -69,7 +136,9 @@ and Windows.
    | Linux, x86_64 | `OpenRB-F38-<version>-x86_64.AppImage` |
    | Linux, ARM64 | `OpenRB-F38-<version>-aarch64.AppImage` |
 
-   Plain archives (`.tar.gz`, or `.zip` on Windows) with the two binaries are there too.
+   Plain archives (`.tar.gz`, or `.zip` on Windows) with the two binaries are there too, and on
+   Windows the bare program, `OpenRB-F38-<version>-<x64|arm64>.exe`, to run without installing.
+   `SHA256SUMS.txt` lists every file's checksum.
    The Linux `.tar.gz` also holds an icon and a `.desktop` file; its `README.txt` shows how to add
    a menu entry.
 
@@ -114,9 +183,6 @@ as they are.
 
 Other mods need one step first. A ReBirth mod's samples are encrypted with a key that ReBirth
 reads from `RB20FUL.DAT`, a file on the ReBirth CD. Instead of making you keep that file around,
-OpenRB-F38 carries the small part of the key that mods use, and needs mods re-encrypted with that
-part. `orb mod recrypt` does this:
-
 OpenRB-F38 carries the small part of the key that mods use, and needs mods re-encrypted with that
 part. `orb mod recrypt` does this:
 
