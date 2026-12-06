@@ -405,23 +405,24 @@ git push origin v2026.1028.1930
 - The push starts `release.yml`. `prepare` checks the tag against
   `^v[0-9]{4}\.[0-9]{4}\.[0-9]{4}$` (and that the date exists); another tag (`v1`, `vfoo`) fails
   there with a message, the other jobs are skipped and no release is created.
-- A failed or cancelled job holds back only what is built from it. `dmg`, `installer`,
-  `appimage` and `snap` run when `prepare` passed, whatever the other targets' `package` jobs
-  did, and each needs only its own target's `bin-` artifact (so the Windows installers do not
-  wait for a macOS arm64 runner GitHub could not provide, "The job was not acquired by Runner
-  of type hosted"). The `release` job then runs too, unless the run was cancelled:
-  1. downloads `package-*`, `dmg-*`, `installer-*`, `appimage-*` and `snap-*`;
+- A failed or cancelled job holds back only what is built from it. `dmg`, `installer` and
+  `appimage` run when `prepare` passed, whatever the other targets' `package` jobs did, and
+  each needs only its own target's `bin-` artifact (so the Windows installers do not wait for a
+  macOS arm64 runner GitHub could not provide, "The job was not acquired by Runner of type
+  hosted"). The `release` job then runs too, unless the run was cancelled:
+  1. downloads `package-*`, `dmg-*`, `installer-*` and `appimage-*`;
   2. `scripts/release-assets.sh` copies `OpenRB-F38.exe` out of each Windows `.zip` as
      `OpenRB-F38-<version>-<x64|arm64>.exe` (the bare program), then checks the files against
-     the 16 of a release (four `.tar.gz`, two `.zip`, the two `.dmg`, the two `-setup.exe`, the
-     two bare `.exe`, the two `.AppImage`, the two `.snap`, all named with the tag's version)
-     and writes `SHA256SUMS.txt` over the ones there (`sha256sum -c` form, sorted). A missing
-     one is a warning on the run's page and goes to `missing.txt`; a foreign file, or none of
-     the 16, fails the job;
+     the 14 of a release (four `.tar.gz`, two `.zip`, the two `.dmg`, the two `-setup.exe`, the
+     two bare `.exe`, the two `.AppImage`, all named with the tag's version) and writes
+     `SHA256SUMS.txt` over the ones there (`sha256sum -c` form, sorted). A missing one is a
+     warning on the run's page and goes to `missing.txt`; a foreign file, or none of the 14,
+     fails the job. The snaps are not built for the release since 2026-12-05 (their job failed
+     every run; `docs/snap.md` has the job and how to bring it back);
   3. `scripts/changelog.sh` writes the release body, and a "Not in this release" section lists
      the missing packages when there are any;
   4. creates a draft release with `gh release create --draft --verify-tag`, titled
-     `OpenRB-F38 <version>`, with the files and `SHA256SUMS.txt` attached (17 assets when
+     `OpenRB-F38 <version>`, with the files and `SHA256SUMS.txt` attached (15 assets when
      nothing is missing). To complete a release that misses packages, re-run the failed jobs:
      the draft is made anew with them.
 - It never publishes. The release is a draft that only the user can see: read the body and the

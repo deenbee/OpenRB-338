@@ -5,11 +5,12 @@
 #
 # DIR holds the downloaded artifacts of release.yml, flat. First the app of each Windows .zip
 # is copied out of it, beside it, as OpenRB-F38-<version>-<x64|arm64>.exe (the bare program,
-# for those who want no installer and no archive). Then it checks DIR against the 16 files a
+# for those who want no installer and no archive). Then it checks DIR against the 14 files a
 # release has. A missing one is a warning, not a failure: the release ships with the packages
 # that were built (a platform whose runner GitHub could not provide must not hold back the
 # others), and the names of the missing ones go to the file MISSING (one per line, empty when
-# none) for the release notes. It fails when none of the 16 is there, or on any other file:
+# none) for the release notes. It fails when none of the 14 is there, or on any other file
+# (the snaps are out of the GitHub release since 2026-12-05: docs/snap.md):
 #   OpenRB-F38-<version>-<target>.tar.gz   x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu,
 #                                          x86_64-apple-darwin, aarch64-apple-darwin
 #   OpenRB-F38-<version>-<target>.zip      x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
@@ -17,7 +18,6 @@
 #   OpenRB-F38-<version>-<x64|arm64>-setup.exe
 #   OpenRB-F38-<version>-<x64|arm64>.exe       from the .zip above
 #   OpenRB-F38-<version>-<x86_64|aarch64>.AppImage
-#   OpenRB-F38-<version>-<amd64|arm64>.snap
 # SHA256SUMS.txt lists the ones there by name, sorted, in the format of `sha256sum -c`.
 set -euo pipefail
 
@@ -46,8 +46,6 @@ expected=(
     "$p-arm64.exe"
     "$p-x86_64.AppImage"
     "$p-aarch64.AppImage"
-    "$p-amd64.snap"
-    "$p-arm64.snap"
 )
 
 # the bare app out of each Windows zip (<name>/OpenRB-F38.exe inside it, scripts/package.sh)
