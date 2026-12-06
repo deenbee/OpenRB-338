@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/deenbee/OpenRB-338/releases"><b>Download</b></a> ·
+  <a href="https://www.youtube.com/watch?v=Ulv0xu2LyiE"><b>Video</b></a> ·
   <a href="https://raw.githubusercontent.com/deenbee/OpenRB-338/main/assets/readme/screenshot.png"><b>Screenshot</b></a> ·
   <a href="https://github.com/pingw33n/rb-songs"><b>Song collection</b></a> ·
   <a href="https://github.com/pingw33n/rb-mods"><b>Mod collection</b></a>
@@ -18,6 +19,15 @@
 OpenRB-F38 is a reimplementation of [ReBirth RB-338](https://en.wikipedia.org/wiki/ReBirth_RB-338),
 the 1997 software synth of two TB-303 bass lines, a TR-808 and a TR-909, for today's macOS, Linux
 and Windows.
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=Ulv0xu2LyiE">
+    <img src="https://img.youtube.com/vi/Ulv0xu2LyiE/maxresdefault.jpg"
+      alt="OpenRB-F38 video on YouTube" width="640">
+  </a>
+  <br>
+  <sub>▶ Watch the video on YouTube</sub>
+</p>
 
 ## Features
 
