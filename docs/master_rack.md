@@ -128,8 +128,11 @@ app se rechaza con un mensaje. Código: `crates/orb-ui/src/rack_file.rs` (con te
    (`classcomp.key`) es la mezcla misma (MIX) o el canal entero del **TR-808** o del **TR-909**
    (todos sus instrumentos, después de sus inserts y antes del fader, el paneo y el envío; así
    un canal bajado a cero sigue mandando). El motor copia ese bus en cada bloque
-   (`Frame::key`, canales 2 y 3) y `Engine::render` lo entrega cuadro a cuadro con la salida
-   (`Engine::key`, por el mismo bloque sobrante); copiarlo no cambia ninguna cuenta de la mezcla
+   (`Frame::key`, canales 2 y 3) y `Engine::render_keyed` lo escribe cuadro a cuadro con la
+   salida, por el mismo bloque sobrante, en buffers de quien llama: el reproductor tiene los
+   suyos de 1024 cuadros (8 KB) y la exportación los del tamaño de su trozo; el motor solo guarda
+   el bloque sobrante de la llave (512 B), no dos buffers de 16384 cuadros (131 KB por motor).
+   Copiarlo no cambia ninguna cuenta de la mezcla
    (el golden test sigue byte a byte). El reproductor lo pasa al rack
    (`process_stereo_keyed`) y la exportación también (`export_keyed`, `render_keyed`,
    `process_interleaved_*_keyed`). En el rack la llave se retrasa lo mismo que el audio antes del

@@ -71,7 +71,9 @@ fn a_song_reserves_one_pool() {
     );
     assert_eq!(copy, pool, "a tracks copy holds one pool");
     // the empty song's pool, the three tracks copies, and the rest (devices, queues, snapshots:
-    // 700188 B when measured, task-082)
+    // 700188 B when measured, task-082; 759748 B on 2026-12-08, with the Master Rack's settings
+    // boxed in their command, not inline in each of the queue's 1024 slots, and the sidechain
+    // key in the player's own 1024-frame buffers, not in the engine's)
     assert!(
         player > 4 * pool && player < 4 * pool + 1_000_000,
         "{player}"

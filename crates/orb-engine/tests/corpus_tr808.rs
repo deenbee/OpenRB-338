@@ -98,8 +98,8 @@ fn an_808_snare_export_moves_the_snare_counter_by_9() {
     assert_eq!((c.snare_808, c.bd_808), (9, 0));
 }
 
-/// The Master Rack's sidechain key (`export::export_keyed`, `Engine::key`) changes nothing of
-/// the export: an 808 song's keyed export gives the same samples as the plain one. Its key has
+/// The Master Rack's sidechain key (`export::export_keyed`, `Engine::render_keyed`) changes nothing
+/// of the export: an 808 song's keyed export gives the same samples as the plain one. Its key has
 /// the 808's channel (the snare hits) and nothing on the 909's, which plays no step; and the
 /// key is one frame per exported frame.
 #[test]

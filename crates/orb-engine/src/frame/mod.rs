@@ -1066,10 +1066,10 @@ pub struct Engine {
     pub output: OutputState,
     /// `unk_100E012C`, `unk_100F012C`: the float output of the current call.
     out: [Box<[f32; MAX_FRAMES]>; 2],
-    /// Not in the original: the TR-808's and the TR-909's bus ([`Frame::key`]) of the current
-    /// call, frame for frame with `out` (through the same leftover block), for [`Engine::key`].
-    key_out: [Box<[f32; MAX_FRAMES]>; 2],
-    /// The leftover block's part of [`Engine::key_out`].
+    /// Not in the original: the leftover block's part of the TR-808's and the TR-909's bus
+    /// ([`Frame::key`]), which [`Engine::render_keyed`] hands out frame for frame with `out`.
+    /// The key of a call goes into the caller's buffers, not the engine's: two more buffers of
+    /// [`MAX_FRAMES`] here would cost every engine 131 KB for the player's 1024 frames a call.
     key_leftover: [Block; 2],
     /// Not in the original: the render calls that ended in a [`Fault`].
     fault: Option<FaultRecord>,
@@ -1118,7 +1118,6 @@ impl Engine {
             frame,
             output: state.output,
             out: [zero_buf(), zero_buf()],
-            key_out: [zero_buf(), zero_buf()],
             key_leftover: [[0.0; BLOCK]; 2],
             fault: None,
             refused: None,
@@ -1270,6 +1269,16 @@ impl Engine {
     /// stereo into `buf[..2n]`, through the leftover block. A call with `n = 0` renders nothing
     /// but drops a pending leftover (`L` becomes `L - 64`).
     pub fn render(&mut self, buf: &mut [i16], n: usize) {
+        self.render_keyed(buf, n, None);
+    }
+
+    /// [`Engine::render`] that also writes the Master Rack's sidechain key into `key` (not in
+    /// the original): the TR-808's and the TR-909's channel bus ([`Frame::key`]) over the
+    /// call's frames, frame for frame with its output, into `key[0][..n]` and `key[1][..n]`
+    /// (each at least `n` long, `n` clamped as `render` does). A call that faults stops where
+    /// `buf` does, so the rest of `key` keeps what the caller had in it. The output is
+    /// `render`'s, key or not.
+    pub fn render_keyed(&mut self, buf: &mut [i16], n: usize, mut key: Option<[&mut [f32]; 2]>) {
         let n = n.min(MAX_FRAMES);
         // 0x10013A5E: the song's try-lock, before the leftover and the first block
         self.frame.stack_word = Some(LOCK_WORD);
@@ -1287,8 +1296,10 @@ impl Engine {
                 o[..BLOCK - lp].copy_from_slice(&lo[lp..]);
                 lo[lp..].fill(GUARD);
             }
-            for (o, lo) in self.key_out.iter_mut().zip(&self.key_leftover) {
-                o[..BLOCK - lp].copy_from_slice(&lo[lp..]);
+            if let Some(ks) = key.as_mut() {
+                for (o, lo) in ks.iter_mut().zip(&self.key_leftover) {
+                    o[..BLOCK - lp].copy_from_slice(&lo[lp..]);
+                }
             }
             pos = BLOCK - lp;
             rem -= pos as i32;
@@ -1319,8 +1330,10 @@ impl Engine {
                 return;
             }
             if whole {
-                for (o, k) in self.key_out.iter_mut().zip(&self.frame.key) {
-                    o[pos..pos + BLOCK].copy_from_slice(k);
+                if let Some(ks) = key.as_mut() {
+                    for (o, k) in ks.iter_mut().zip(&self.frame.key) {
+                        o[pos..pos + BLOCK].copy_from_slice(k);
+                    }
                 }
             } else {
                 self.key_leftover = self.frame.key;
@@ -1339,22 +1352,16 @@ impl Engine {
                 o[pos..pos + k].copy_from_slice(&lo[..k]);
                 lo[..k].fill(GUARD);
             }
-            for (o, lo) in self.key_out.iter_mut().zip(&self.key_leftover) {
-                o[pos..pos + k].copy_from_slice(&lo[..k]);
+            if let Some(ks) = key.as_mut() {
+                for (o, lo) in ks.iter_mut().zip(&self.key_leftover) {
+                    o[pos..pos + k].copy_from_slice(&lo[..k]);
+                }
             }
         }
         for i in 0..n {
             buf[2 * i] = to_i16(ol[i]);
             buf[2 * i + 1] = to_i16(or[i]);
         }
-    }
-
-    /// Not in the original: the TR-808's and the TR-909's channel bus ([`Frame::key`]) over the
-    /// first `n` frames of the last [`Engine::render`] call, frame for frame with its output: the
-    /// Master Rack's sidechain key. A call that faulted leaves part of it from earlier calls.
-    pub fn key(&self, n: usize) -> [&[f32]; 2] {
-        let n = n.min(MAX_FRAMES);
-        [&self.key_out[0][..n], &self.key_out[1][..n]]
     }
 
     /// Song msg 35 `{1,0}` (`sub_1001E100`).

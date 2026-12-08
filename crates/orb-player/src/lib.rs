@@ -142,9 +142,6 @@ impl std::fmt::Display for LoadError {
 
 /// What the UI sends to the newest song (current, or pending: see the crate doc). Each variant
 /// names the engine message it stands for.
-// the Master Rack's settings travel by value: boxing them would hand the audio callback a box
-// to free
-#[allow(clippy::large_enum_variant)]
 pub enum Command {
     /// Song msg 35 `{1,1}`: play (on a pending song, the switch of `sub_1001BE74`).
     Play,
@@ -257,8 +254,10 @@ pub enum Command {
         track: usize,
         events: Box<[orb_engine::song::TrackEvent]>,
     },
-    /// Updates Master Rack settings.
-    MasterRack(MasterRackSettings),
+    /// Updates Master Rack settings. Boxed: inline they made every slot of the command queue
+    /// as large as the whole rack's settings (360 B, 369 KB for the queue). The box goes back
+    /// through the garbage queue.
+    MasterRack(Box<MasterRackSettings>),
 }
 
 /// A sample for the preview player ([`Command::Preview`]).
@@ -315,6 +314,7 @@ pub enum Garbage {
     TrackEvents(Box<[orb_engine::song::TrackEvent]>),
     Mod(Box<ModSwap>),
     Preview(Box<Preview>),
+    MasterRack(Box<MasterRackSettings>),
 }
 
 /// One device's live parameter block ([`orb_engine::frame::SongDevice::live`]), inline.
@@ -454,6 +454,9 @@ pub struct Audio {
     master_rack: MasterRack,
     master_l: Box<[f32; CALL_FRAMES]>,
     master_r: Box<[f32; CALL_FRAMES]>,
+    /// The sidechain key of the call: the TR-808's and the TR-909's channel
+    /// ([`Engine::render_keyed`]).
+    key: [Box<[f32; CALL_FRAMES]>; 2],
 }
 
 impl Player {
@@ -489,6 +492,7 @@ impl Player {
             master_rack: MasterRack::new(),
             master_l: Box::new([0.0; CALL_FRAMES]),
             master_r: Box::new([0.0; CALL_FRAMES]),
+            key: [Box::new([0.0; CALL_FRAMES]), Box::new([0.0; CALL_FRAMES])],
         };
         audio.publish();
         let player = Player {
@@ -602,7 +606,7 @@ impl Player {
 
     /// Updates the Master Rack parameters in the real-time audio callback.
     pub fn set_master_rack(&mut self, settings: MasterRackSettings) -> Result<(), Command> {
-        self.send(Command::MasterRack(settings))
+        self.send(Command::MasterRack(Box::new(settings)))
     }
 
     /// Queues a command (after dropping what the callback handed back). A full queue returns
@@ -693,7 +697,12 @@ impl Audio {
         // a faulting call writes nothing (`Engine::fault`): silence rather than the last call
         self.buf.fill(0);
         let faults = self.faults();
-        self.current.render(&mut self.buf[..], CALL_FRAMES);
+        let [k808, k909] = &mut self.key;
+        self.current.render_keyed(
+            &mut self.buf[..],
+            CALL_FRAMES,
+            Some([&mut k808[..], &mut k909[..]]),
+        );
         let faulted = self.faults() != faults;
         if faulted {
             self.buf.fill(0);
@@ -718,7 +727,7 @@ impl Audio {
             }
             // the sidechain key: the 808's and the 909's channel of this call (none after a
             // fault, whose output is silence)
-            let key = (!faulted).then(|| self.current.key(CALL_FRAMES));
+            let key = (!faulted).then(|| [&self.key[0][..], &self.key[1][..]]);
             self.master_rack.process_stereo_keyed(
                 &mut self.master_l[..],
                 &mut self.master_r[..],
@@ -874,8 +883,9 @@ impl Audio {
                 self.throw(Garbage::TrackEvents(events));
             }
             Command::MasterRack(settings) => {
-                self.master_rack.settings = settings;
+                self.master_rack.settings = *settings;
                 self.master_rack.recalculate_filters();
+                self.throw(Garbage::MasterRack(settings));
             }
         }
     }

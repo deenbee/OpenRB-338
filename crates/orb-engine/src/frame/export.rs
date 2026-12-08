@@ -104,8 +104,8 @@ pub fn export(engine: &mut Engine, range: ExportRange, idle_blocks: u32) -> Vec<
     export_into(engine, range, idle_blocks, None)
 }
 
-/// [`export`] that also returns the Master Rack's sidechain key ([`Engine::key`]): per frame
-/// of the export, the TR-808's and the TR-909's channel bus. Not in the original; the samples
+/// [`export`] that also returns the Master Rack's sidechain key ([`Engine::render_keyed`]): per
+/// frame of the export, the TR-808's and the TR-909's channel bus. Not in the original; the samples
 /// are [`export`]'s.
 pub fn export_keyed(
     engine: &mut Engine,
@@ -131,16 +131,25 @@ fn export_into(
     engine.play();
     engine.render(&mut [], 0);
     let mut out = Vec::with_capacity(2 * frame_count(range));
+    // the key's buffers, grown to the largest chunk
+    let mut key: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
     for n in chunk_sizes(range) {
         // rbhost writes only positive counts; the app would pass a negative byte count to its
         // writer, which never happens for a loop of positive length
         let n = n.max(0) as usize;
-        engine.render(&mut buf, n);
-        out.extend_from_slice(&buf[..2 * n]);
-        if let Some(keys) = keys.as_deref_mut() {
-            let [k808, k909] = engine.key(n);
-            keys.extend(k808.iter().zip(k909).map(|(&a, &b)| [a, b]));
+        match keys.as_deref_mut() {
+            None => engine.render(&mut buf, n),
+            Some(keys) => {
+                // a faulting call leaves the key of the chunk before, as `buf` keeps its samples
+                if key[0].len() < n {
+                    key = [vec![0.0; n], vec![0.0; n]];
+                }
+                let [k808, k909] = &mut key;
+                engine.render_keyed(&mut buf, n, Some([&mut k808[..], &mut k909[..]]));
+                keys.extend(k808[..n].iter().zip(&k909[..n]).map(|(&a, &b)| [a, b]));
+            }
         }
+        out.extend_from_slice(&buf[..2 * n]);
     }
     engine.stop();
     engine.reset();

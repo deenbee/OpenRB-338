@@ -1621,9 +1621,9 @@ impl MasterRack {
     }
 
     /// [`MasterRack::process_stereo`] with the sidechain key: `key` is the TR-808's and the
-    /// TR-909's channel bus, frame for frame with `left` and `right` (`Engine::key`); `None`
-    /// (or a short key) is silence. Only ORB-ClassComp listens to it, when its KEY picks a drum
-    /// machine.
+    /// TR-909's channel bus, frame for frame with `left` and `right` (`Engine::render_keyed`);
+    /// `None` (or a short key) is silence. Only ORB-ClassComp listens to it, when its KEY picks a
+    /// drum machine.
     pub fn process_stereo_keyed(
         &mut self,
         left: &mut [f32],
