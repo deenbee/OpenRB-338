@@ -109,6 +109,8 @@ pub enum Cmd {
     ToggleVintage,
     /// "Play Mod Startup Sound" of the Options menu (the original's Edit > Preferences).
     ToggleStartupSound,
+    /// Show or hide the green frames on the automated controls (Options menu).
+    ToggleShowAutomation,
     /// Switch between the classic and modern UI variants (Options menu).
     ToggleUiVariant,
     /// Set the classic skin's grainy panel tone (Options menu).
@@ -1064,6 +1066,12 @@ impl App {
                     self.fail(e);
                 }
             }
+            Cmd::ToggleShowAutomation => {
+                self.settings.show_automation = !self.settings.show_automation;
+                if let Err(e) = self.settings.save() {
+                    self.fail(e);
+                }
+            }
             Cmd::ToggleUiVariant => {
                 let next = match self.settings.ui_variant {
                     crate::settings::UiVariant::Classic => crate::settings::UiVariant::Modern,
@@ -1586,6 +1594,17 @@ impl App {
                                 cmd = Some(Cmd::ToggleStartupSound);
                                 ui.close();
                             }
+                            let mut sa = self.settings.show_automation;
+                            if ui
+                                .checkbox(&mut sa, "Show Automated Controls")
+                                .on_hover_text(
+                                    "A green frame on each control the song automates somewhere",
+                                )
+                                .clicked()
+                            {
+                                cmd = Some(Cmd::ToggleShowAutomation);
+                                ui.close();
+                            }
                             let variant = self.settings.ui_variant;
                             let label = format!("UI Variant: {}", variant);
                             if ui.selectable_label(false, &label).clicked() {
@@ -1793,8 +1812,9 @@ fn render_through_rack(
     format: Format,
     output: &Path,
 ) -> Result<(), orb_cli::Fail> {
-    let samples = renderer.render(label, song, DEFAULT_IDLE_BLOCKS)?;
-    let samples = orb_engine::master_rack::process_interleaved_i16(rack, &samples);
+    // with the drum machines' channels for ORB-ClassComp's sidechain
+    let (samples, keys) = renderer.render_keyed(label, song, DEFAULT_IDLE_BLOCKS)?;
+    let samples = orb_engine::master_rack::process_interleaved_i16_keyed(rack, &samples, &keys);
     let bytes = orb_cli::encode::encode(format, &samples, DEFAULT_QUALITY)
         .map_err(|e| orb_cli::fail(1, format!("encoding failed: {e}")))?;
     std::fs::write(output, bytes)
@@ -1811,8 +1831,8 @@ fn render_hires(
     rate: u32,
     output: &Path,
 ) -> Result<(), orb_cli::Fail> {
-    let samples = renderer.render(label, song, DEFAULT_IDLE_BLOCKS)?;
-    let samples = orb_engine::master_rack::process_interleaved_f32(rack, &samples);
+    let (samples, keys) = renderer.render_keyed(label, song, DEFAULT_IDLE_BLOCKS)?;
+    let samples = orb_engine::master_rack::process_interleaved_f32_keyed(rack, &samples, &keys);
     let bytes = crate::hires::encode(&samples, rate);
     std::fs::write(output, bytes)
         .map_err(|e| orb_cli::fail(1, format!("{}: cannot write: {e}", output.display())))

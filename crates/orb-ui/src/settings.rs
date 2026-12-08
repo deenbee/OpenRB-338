@@ -5,8 +5,10 @@
 //! unset), `recent` (an array of paths, newest first), `last_song_dir` and `last_mod_dir`
 //! (paths, absent until a file is chosen: the folder of the last song chosen in Open, Save As
 //! or Export, and of the last mod; task-144), `startup_sound` (a bool), `rack_texture` (`off`,
-//! `grain` or `desk`: the Master Rack's module plates), `drum_auto_play_808`,
-//! `drum_auto_play_909`, `tb303_auto_play_1` and `tb303_auto_play_2` (bools), and the table
+//! `grain` or `desk`: the Master Rack's module plates), `rack_zoom` (0.75 to 1.5: the Master
+//! Rack's zoom), `rack_cable_anim` (a bool: the cables swing after a flip), `drum_auto_play_808`,
+//! `drum_auto_play_909`, `tb303_auto_play_1`, `tb303_auto_play_2` and `show_automation`
+//! (bools), and the table
 //! `preferred_mods` (an INFO name to the file name preferred among mods that share it,
 //! task-151), the UI variant (`ui_variant`), the classic skin's grainy panel tone
 //! (`grain_color`, with the free hue `grain_hue` in degrees when it is `custom`), the desk's
@@ -166,6 +168,11 @@ pub struct Settings {
     /// Tone) or the desk's texture. Stored as `rack_texture` (`off`, `grain` or `desk`; an old
     /// file's bool reads as `desk` or `off`).
     pub rack_texture: RackTexture,
+    /// The Master Rack's zoom, 0.75 to 1.5 (its top bar). Stored as `rack_zoom`.
+    pub rack_zoom: f32,
+    /// Whether the Master Rack's cables swing when the rack is turned to its back (its top
+    /// bar's CABLES ANIM). Stored as the bool `rack_cable_anim`.
+    pub rack_cable_anim: bool,
     /// Whether the TR-808 step editor previews hits while editing.
     pub drum_auto_play_808: bool,
     /// Whether the TR-909 step editor previews hits while editing.
@@ -174,6 +181,9 @@ pub struct Settings {
     pub tb303_auto_play_1: bool,
     /// Whether the second TB-303 piano roll previews notes while editing.
     pub tb303_auto_play_2: bool,
+    /// Options > Show Automated Controls: a green frame on each panel control that the song
+    /// automates somewhere (off by default).
+    pub show_automation: bool,
     /// Where songs are opened from and saved to by default (`None`: the documents folder).
     pub songs_dir: Option<PathBuf>,
     /// Where mods are looked for by default (`None`: the documents folder).
@@ -217,10 +227,13 @@ impl Default for Settings {
         Self {
             startup_sound: true,
             rack_texture: RackTexture::default(),
+            rack_zoom: 1.0,
+            rack_cable_anim: true,
             drum_auto_play_808: false,
             drum_auto_play_909: false,
             tb303_auto_play_1: false,
             tb303_auto_play_2: false,
+            show_automation: false,
             songs_dir: None,
             mods_dir: None,
             recent: Vec::new(),
@@ -290,10 +303,13 @@ struct Stored<'a> {
     mods_dir: Option<&'a Path>,
     startup_sound: bool,
     rack_texture: RackTexture,
+    rack_zoom: f32,
+    rack_cable_anim: bool,
     drum_auto_play_808: bool,
     drum_auto_play_909: bool,
     tb303_auto_play_1: bool,
     tb303_auto_play_2: bool,
+    show_automation: bool,
     recent: Vec<&'a Path>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_song_dir: Option<&'a Path>,
@@ -372,6 +388,12 @@ impl Settings {
             }
             _ => {}
         }
+        if let Some(z) = table.get("rack_zoom").and_then(|v| v.as_float()) {
+            s.rack_zoom = crate::masterrack::clamp_zoom(z as f32);
+        }
+        if let Some(b) = table.get("rack_cable_anim").and_then(|v| v.as_bool()) {
+            s.rack_cable_anim = b;
+        }
         if let Some(b) = table.get("drum_auto_play_808").and_then(|v| v.as_bool()) {
             s.drum_auto_play_808 = b;
         }
@@ -383,6 +405,9 @@ impl Settings {
         }
         if let Some(b) = table.get("tb303_auto_play_2").and_then(|v| v.as_bool()) {
             s.tb303_auto_play_2 = b;
+        }
+        if let Some(b) = table.get("show_automation").and_then(|v| v.as_bool()) {
+            s.show_automation = b;
         }
         s.songs_dir = table.get("songs_dir").and_then(path_of);
         s.mods_dir = table.get("mods_dir").and_then(path_of);
@@ -508,10 +533,13 @@ impl Settings {
             mods_dir: self.mods_dir.as_deref().and_then(storable),
             startup_sound: self.startup_sound,
             rack_texture: self.rack_texture,
+            rack_zoom: self.rack_zoom,
+            rack_cable_anim: self.rack_cable_anim,
             drum_auto_play_808: self.drum_auto_play_808,
             drum_auto_play_909: self.drum_auto_play_909,
             tb303_auto_play_1: self.tb303_auto_play_1,
             tb303_auto_play_2: self.tb303_auto_play_2,
+            show_automation: self.show_automation,
             recent: self.recent.iter().filter_map(|p| storable(p)).collect(),
             last_song_dir: self.last_song_dir.as_deref().and_then(storable),
             last_mod_dir: self.last_mod_dir.as_deref().and_then(storable),
@@ -627,6 +655,24 @@ mod tests {
             assert_eq!(loaded.wood_border, border);
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    #[test]
+    fn show_automation_round_trips_through_the_toml_file() {
+        assert!(!Settings::default().show_automation);
+        let dir = std::env::temp_dir().join(format!("orb-ui-settings-auto-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ui.toml");
+        for on in [true, false] {
+            let mut s = Settings {
+                show_automation: on,
+                ..Settings::default()
+            };
+            s.file = Some(file.clone());
+            s.save().unwrap();
+            assert_eq!(Settings::load_from(&file).show_automation, on);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

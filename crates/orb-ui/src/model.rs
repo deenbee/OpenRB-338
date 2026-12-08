@@ -517,6 +517,15 @@ impl Panel {
         self.knobs.get(id).copied().unwrap_or(0)
     }
 
+    /// The ids of the knobs whose id starts with `prefix` (`tr808.`), in no order.
+    pub fn knob_ids_with_prefix(&self, prefix: &str) -> Vec<String> {
+        self.knobs
+            .keys()
+            .filter(|id| id.starts_with(prefix))
+            .cloned()
+            .collect()
+    }
+
     /// Sets a knob position and sends the value when it changed.
     pub fn set_knob(&mut self, id: &str, p: i32) {
         let p = p.clamp(0, KNOB_MAX);

@@ -42,8 +42,9 @@ Reglas:
 TOML con `format = "OpenRB-F38 Master Rack"` y `version = 1`, una tabla por etapa
 (`sub_clean`, `eq` con `eq.bands`, `stereo`, `vinyl`, `bitcrush`, `saturation`, `compressor`,
 `limiter`; `vinyl.cartridge` es `moving_magnet`, `moving_coil`, `ceramic` o `shellac`,
-`bitcrush.mode` es `bitcrush`, `high_crush` o `sine_crush`, y un preset sin la tabla `vinyl` o
-`bitcrush` deja esa unidad apagada). `active` no
+`bitcrush.mode` es `bitcrush`, `high_crush` o `sine_crush`, y un preset sin la tabla `vinyl`,
+`bitcrush`, `rotary` o `classcomp` deja esa unidad apagada; `rotary.fast` es la palanca
+SLOW/FAST, `rotary.auto_s` el AUTO en segundos (0 apagado), `classcomp.ratio = 100` es ∞:1 y `classcomp.key` es `mix`, `tr808` o `tr909`). `active` no
 se guarda: un preset cargado está encendido. El lector parte de los valores por defecto (una
 clave que falta los conserva), limita cada número al rango de su control (un archivo editado a
 mano no puede sacar el rack de rango) e ignora los `NaN`. Una versión mayor que la que conoce la
@@ -93,12 +94,49 @@ app se rechaza con un mensaje. Código: `crates/orb-ui/src/rack_file.rs` (con te
    limpios; las dos bandas suman exactamente la entrada) y *Sine Crush* (escalera redondeada
    `x - sin(2πx/paso)·paso/2π`, continua, con menos armónicos ásperos). MIX seco/húmedo y LEVEL
    (−24 a +6 dB) suavizados. `meters.crush_peak` alimenta el display de LEDs de la ventana.
+6b. **ORB-Rotary, altavoz rotativo** (apagado por defecto; `master_rack/rotary.rs`): la suma
+   mono pasa por un previo de válvula (DRIVE 0–100 %, hasta +30 dB en SMOOTH con `tanh`, +40 dB
+   en CRUNCH con `tanh` sesgado y bloqueo de DC; nivel normalizado a −10 dBFS) y un cruce
+   Linkwitz-Riley de 24 dB/oct (X-OVER 200–2000 Hz) entre el tambor (graves) y la bocina
+   (agudos). Cada rotor gira con inercia propia hacia su velocidad (bocina 0,8 / 6,8 vueltas/s,
+   τ 0,7 s; tambor 0,7 / 5,9 vueltas/s, τ 3,5 s, en sentido contrario); ACCEL TRIM escala las
+   τ ×2 a ×0,5, SLOW TRIM y FAST TRIM multiplican cada velocidad por `trim_factor`: de ×0,1
+   (−90 %) a ×1 en décadas por debajo del centro (lo fino queda en lo lento) y de ×1 a ×√2
+   (+41 %) por encima (la primera versión llegaba solo a −29 %). AUTO (`auto_s`: 0 apagado, o
+   5–30 s) cambia solo entre SLOW y FAST: cada vez espera su tiempo ± hasta 1 s al azar
+   (`AUTO_JITTER_S`, xorshift con semilla fija, así un render sale igual siempre), parte de la
+   posición de la palanca y, mientras corre, la palanca de la UI lo sigue y no se puede pulsar
+   (`meters.rotary_fast`); al apagarlo la palanca queda donde la dejó. STOP los deja frenar hasta
+   parar. Dos micrófonos virtuales (L/R, separados 180° de cerca y 90° de lejos con MIC
+   DISTANCE) toman cada rotor con Doppler (línea de retardo Hermite, ±20 muestras la bocina y ±6
+   el tambor por DOPPLER) y modulación de amplitud (más profunda de cerca). BLEND tambor ↔
+   bocina, DRY/WET y VOLUME (−24 a +12 dB) suavizados. El retardo medio es `ROTARY_DELAY` (40
+   muestras) y la señal seca se retrasa lo mismo, así que la mezcla no hace peine.
+   `meters.rotary_horn` / `rotary_drum` dan el giro para la ventana.
 7. **Saturación** cinta/transformador: tanh con antiderivada (ADAA, sin aliasing), asimetría
    para armónicos pares ("warmth"), compensación de nivel (subir el drive agrega armónicos pero
    no volumen), bloqueo de DC, mezcla seco/húmedo.
 8. **Compresor de bus tipo VCA**: detector en dB, rodilla blanda (0–12 dB), release automático
    dependiente del programa (valor negativo = auto), sidechain pasa-altos con frecuencia
    ajustable (20–300 Hz), make-up y mezcla paralela.
+8b. **ORB-ClassComp, compresor estéreo con sidechain** (apagado por defecto;
+   `master_rack/classcomp.rs`): INPUT GAIN ±12 dB, THRESHOLD −36–0 dB, SOFT KNEE (rodilla de
+   12 dB o dura), RATIO 1:1 a ∞:1 (la perilla marca 1:1, 2:1, 4:1, 16:1 e ∞:1, logarítmica entre
+   marcas; 100 se lee ∞:1, pendiente 1), ATTACK 0,1–100 ms, RELEASE 10–1000 ms con ADAPT RELEASE
+   (de la mitad a tres veces el release según la compresión sostenida), OUTPUT GAIN −12 a
+   +24 dB. Detector de pico estéreo enlazado en dB, sin latencia. **Sidechain**: la llave
+   (`classcomp.key`) es la mezcla misma (MIX) o el canal entero del **TR-808** o del **TR-909**
+   (todos sus instrumentos, después de sus inserts y antes del fader, el paneo y el envío; así
+   un canal bajado a cero sigue mandando). El motor copia ese bus en cada bloque
+   (`Frame::key`, canales 2 y 3) y `Engine::render` lo entrega cuadro a cuadro con la salida
+   (`Engine::key`, por el mismo bloque sobrante); copiarlo no cambia ninguna cuenta de la mezcla
+   (el golden test sigue byte a byte). El reproductor lo pasa al rack
+   (`process_stereo_keyed`) y la exportación también (`export_keyed`, `render_keyed`,
+   `process_interleaved_*_keyed`). En el rack la llave se retrasa lo mismo que el audio antes del
+   compresor (vinilo y ORB-Rotary), así queda en tiempo. La luz ACTIVE se enciende con 808 o 909;
+   HPF pasa la llave por un pasa-altos de 12 dB/oct a 120 Hz (`CLASSCOMP_KEY_HZ`) y SOLO saca la
+   llave para escucharla. `meters.classcomp_gr_db` alimenta el medidor GAIN. Costo: dos búferes
+   de 16384 floats más por `Engine` (131 KB).
 9. **ORB-LIMAX, limitador "lookahead" / maximizer**: 64 muestras de anticipación, ganancia suavizada (sin
    escalones), estimación de *true peak* con interpolación 4x (techo en dBTP; opcional) y techo
    de salida entre –3 y –0,1 dB.
@@ -111,7 +149,8 @@ memoria (todo son arreglos de tamaño fijo): el test `no_alloc` del reproductor 
 válido.
 
 **Latencia:** con el limitador activo el rack retrasa la salida 64 muestras (≈1,45 ms a
-44,1 kHz), y con el simulador de vinilo encendido 192 más (`VINYL_DELAY`, ≈4,35 ms). Con el rack en bypass
+44,1 kHz), con el simulador de vinilo encendido 192 más (`VINYL_DELAY`, ≈4,35 ms) y con
+ORB-Rotary encendido 40 más (`ROTARY_DELAY`). Con el rack en bypass
 es cero. `process_interleaved_i16` compensa la suma (`latency_samples`).
 
 ## 4. Exportación (WAV, FLAC, OGG)
@@ -149,7 +188,18 @@ SHELLAC 78, RPM 33/45 y las perillas CRACKLE, DENSITY, HISS, RUMBLE, WOW, FLUTTE
 F38-BCSH (display de LEDs rojos y amarillos que se encienden desde el centro con el nivel de la
 señal triturada, perillas RATE y BITS, selector deslizante Bitcrush / High Crush / Sine Crush,
 perilla MIX y fader LEVEL),
-saturación, compresor y ORB-LIMAX (limitador).
+ORB-Rotary (en la placa y la textura del resto del rack, en dos filas: arriba una ventana
+apaisada con la bocina a la izquierda y el tambor a la derecha girando vistos desde arriba y los
+dos micrófonos entre ellos, luego SLOW TRIM, la palanca SLOW/FAST, FAST TRIM, STOP rojo y la
+perilla AUTO (OFF o 5000–30000 ms de a 10 ms, ± 1000 ms); abajo
+un panel negro con DRIVE, CRUNCH/SMOOTH, X-OVER FREQ y ACCEL TRIM y otro con DOPPLER, BLEND,
+MIC DIST, DRY/WET y VOLUME; `masterrack/rotary.rs`; detrás, dos válvulas del previo que brillan
+en naranja con un leve parpadeo mientras la unidad está encendida, vistas a través de una
+rejilla perforada que cubre toda la ventana),
+saturación, compresor, ORB-ClassComp (tira para rotular, INPUT GAIN, THRESHOLD con SOFT KNEE,
+RATIO con su escala impresa, medidor GAIN de 0 a −20 dB, SIDECHAIN con MIX / 808 / 909, la luz
+ACTIVE, HPF y SOLO, ATTACK, RELEASE
+con ADAPT, OUTPUT GAIN; `masterrack/classcomp.rs`) y ORB-LIMAX (limitador).
 
 Si una perilla no está en el arte de la skin se usa la del 303, y si tampoco, `knob_22`.
 

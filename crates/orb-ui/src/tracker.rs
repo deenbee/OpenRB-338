@@ -64,6 +64,9 @@ const CURSOR: Color32 = Color32::from_rgb(0x35, 0x5c, 0x96);
 const CURSOR_ROW: Color32 = Color32::from_rgba_premultiplied(0x20, 0x30, 0x48, 0x60);
 const PLAY_ROW: Color32 = Color32::from_rgba_premultiplied(0x50, 0x38, 0x00, 0x50);
 const ACCENT: Color32 = Color32::from_rgb(0xe8, 0x43, 0x4b);
+/// A group head's pattern LED, lit (the section is on) and dark.
+const LED_ON: Color32 = Color32::from_rgb(0x3c, 0xe8, 0x4a);
+const LED_OFF: Color32 = Color32::from_rgb(0x1b, 0x36, 0x1f);
 const SLIDE: Color32 = Color32::from_rgb(0x4c, 0xa8, 0xe8);
 const HIT: Color32 = Color32::from_rgb(0xd8, 0x72, 0x35);
 const FLAM: Color32 = Color32::from_rgb(0x42, 0xb5, 0x78);
@@ -94,6 +97,18 @@ pub enum TrackerView {
     Song,
     /// The selected pattern of each section: 16 rows.
     Pattern,
+}
+
+impl TrackerView {
+    /// The view of the transport's mode: the tracker's Song and Pattern buttons are the panel's
+    /// MODE switch.
+    pub fn of_mode(song_mode: bool) -> Self {
+        if song_mode {
+            TrackerView::Song
+        } else {
+            TrackerView::Pattern
+        }
+    }
 }
 
 /// A column of the tracker.
@@ -207,6 +222,20 @@ impl Tracker {
         Id::unique(("orb_tkr_grid", self.serial))
     }
 
+    /// Shows `view`; a change starts at the top, and the pattern view has no automation column.
+    fn set_view(&mut self, view: TrackerView) {
+        if self.view == view {
+            return;
+        }
+        self.view = view;
+        self.row = 0;
+        self.typed = None;
+        if view == TrackerView::Pattern && matches!(self.col, ColKey::Auto(..)) {
+            self.col = ColKey::Synth(0);
+            self.sub = 0;
+        }
+    }
+
     /// Song view with pages: the rows of a page.
     fn page_rows(&self, sheet: &Sheet) -> Option<i32> {
         self.page_bars.filter(|_| sheet.song).map(|bars| bars * 16)
@@ -293,6 +322,9 @@ struct Sheet {
     pat_changes: [Vec<(i32, u8)>; 4],
     init_on: [bool; 4],
     on_changes: [Vec<(i32, bool)>; 4],
+    /// Whether each pattern section is on now (the panel's switch, which follows the song's
+    /// automation while it plays): the green LED of its head.
+    live_on: [bool; 4],
     synth: [Vec<[Step303; 16]>; 2],
     lens: [[u8; 32]; 4],
     /// The pattern arrays of the 808 and the 909, 194 bytes a pattern.
@@ -428,6 +460,8 @@ struct Col {
 /// A group of columns: a device.
 struct Group {
     name: &'static str,
+    /// The pattern section (0..4) of a TB-303, TR-808 or TR-909 group: its head has the LED.
+    row: Option<usize>,
     color: Color32,
     x0: f32,
     x1: f32,
@@ -635,6 +669,7 @@ fn layout(sheet: &Sheet, t: &Tracker, cw: f32) -> (Vec<Col>, Vec<Group>, f32) {
         }
         groups.push(Group {
             name: Device::from_id(track as u8).map_or("?", |d| d.name()),
+            row: is_row_track(track).then(|| track - 1),
             color: group_color(track),
             x0,
             x1: x,
@@ -650,11 +685,7 @@ impl App {
     pub(crate) fn open_tracker(&mut self) {
         if !self.tracker.open {
             self.tracker.serial += 1;
-            self.tracker.view = if self.panel.transport.song_mode {
-                TrackerView::Song
-            } else {
-                TrackerView::Pattern
-            };
+            self.tracker.view = TrackerView::of_mode(self.panel.transport.song_mode);
         }
         self.tracker.open = true;
     }
@@ -743,6 +774,7 @@ impl App {
                     .map(|(tick, v)| (tick, v != 0))
                     .collect()
             }),
+            live_on: std::array::from_fn(|r| self.panel.rows[r].enabled),
             synth: [
                 self.panel.synth[0].patterns.clone(),
                 self.panel.synth[1].patterns.clone(),
@@ -760,6 +792,8 @@ impl App {
             return;
         }
         let mut t = std::mem::take(&mut self.tracker);
+        // the view is the transport's mode (the panel's MODE switch, the keys, the menu)
+        t.set_view(TrackerView::of_mode(self.panel.transport.song_mode));
         let Some(sheet) = self.tracker_sheet(t.view) else {
             self.tracker = t;
             return;
@@ -828,6 +862,11 @@ impl App {
         }
         if t.fullscreen != was_fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(t.fullscreen));
+        }
+        // a Song or Pattern button pressed: the transport's mode follows, as the panel's MODE
+        let song_mode = t.view == TrackerView::Song;
+        if song_mode != self.panel.transport.song_mode {
+            self.panel.set_switch("transport.mode", u8::from(song_mode));
         }
         let audition = t.audition;
         self.tracker = t;
@@ -948,15 +987,24 @@ fn toolbar(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet) {
                 .color(AMBER),
         );
         ui.separator();
-        let before = t.view;
-        ui.selectable_value(&mut t.view, TrackerView::Song, "Song");
-        ui.selectable_value(&mut t.view, TrackerView::Pattern, "Pattern");
-        if t.view != before {
-            t.row = 0;
-            t.typed = None;
-            if t.view == TrackerView::Pattern && matches!(t.col, ColKey::Auto(..)) {
-                t.col = ColKey::Synth(0);
-                t.sub = 0;
+        // the panel's MODE switch: pressing one sets the transport's mode, and the view follows
+        for (view, name, tip) in [
+            (
+                TrackerView::Song,
+                "Song mode",
+                "Song mode (the panel's MODE): the whole song, its patterns and automation",
+            ),
+            (
+                TrackerView::Pattern,
+                "Pattern mode",
+                "Pattern mode (the panel's MODE): the selected pattern of each section",
+            ),
+        ] {
+            let on = t.view == view;
+            let (led, _) = ui.allocate_exact_size(vec2(9.0, 9.0), Sense::hover());
+            mode_led(ui.painter(), led, on);
+            if ui.selectable_label(on, name).on_hover_text(tip).clicked() {
+                t.set_view(view);
             }
         }
         ui.separator();
@@ -983,41 +1031,17 @@ fn toolbar(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet) {
             .on_hover_text("Hide the drum channels and automation tracks that hold nothing");
         ui.checkbox(&mut t.vu, "VU")
             .on_hover_text("VU meters per channel; a drum channel's LED lights on its hits");
+        ui.separator();
+        ui.label(RichText::new("⌨ Keys").color(INK_DIM))
+            .on_hover_text(
+                "Notes: Z..M and Q..I   ·   [ ] octave   ·   . or Del clears\n\
+             Space toggles   ·   0..9 values   ·   A..D + 1..8 patterns\n\
+             + / - steps   ·   Tab next device",
+            );
     });
     if sheet.song {
         page_bar(ui, t, sheet);
     }
-    let pos = if sheet.song {
-        format!("Bar {} step {:02}", t.row / 16 + 1, t.row % 16 + 1)
-    } else {
-        format!("Step {:02}", t.row + 1)
-    };
-    let what = match t.col {
-        ColKey::Pat(r) | ColKey::Drum(r, _) => format!(
-            "{} pattern {}",
-            ROW_DEVICES[r].name(),
-            behavior::pattern_label(sheet.pattern(r, t.row))
-        ),
-        ColKey::Synth(s) => format!(
-            "{} pattern {}",
-            ROW_DEVICES[s].name(),
-            behavior::pattern_label(sheet.pattern(s, t.row))
-        ),
-        ColKey::Auto(track, ctrl) => format!(
-            "{} {} (0..{})",
-            Device::from_id(track as u8).map_or("?", |d| d.name()),
-            rbs::controller_name(track, ctrl).unwrap_or_else(|| format!("controller {ctrl}")),
-            value_max(track, ctrl)
-        ),
-    };
-    ui.label(
-        RichText::new(format!(
-            "{pos}  ·  {what}   —   notes Z..M / Q..I, [ ] octave, . or Del clears, Space \
-             toggles, 0..9 values, A..D + 1..8 patterns, +/- steps, Tab next device"
-        ))
-        .size(11.0)
-        .color(INK_DIM),
-    );
     ui.add_space(2.0);
 }
 
@@ -1075,9 +1099,10 @@ impl Readout {
         self.tick.max(0) as i64 * 312_500 / tempo
     }
 
+    /// The tempo in whole BPM, rounded: the readout shows no decimals.
     fn tempo(&self) -> String {
         let t = self.tempo.max(0);
-        format!("{:>3}.{:03}", t / 1000, t % 1000)
+        format!("{:>3}", (t + 500) / 1000)
     }
 
     /// The loop as the panel shows it: its first bar and its length in bars.
@@ -1165,8 +1190,34 @@ fn lcd_box(ui: &mut Ui, caption: &str, lines: &[(&str, bool)], tip: &str) {
     });
 }
 
+/// ReBirth's small square LED in `r`: lit or dark.
+fn mode_led(p: &egui::Painter, r: Rect, on: bool) {
+    let led = Rect::from_center_size(r.center(), vec2(7.0, 7.0));
+    p.rect_filled(led.expand(1.0), 1.0, Color32::from_rgb(0x0c, 0x0e, 0x0c));
+    p.rect_filled(led, 0.5, if on { LED_ON } else { LED_OFF });
+    if on {
+        let glint = Rect::from_min_size(led.min + vec2(1.0, 1.0), vec2(2.5, 2.0));
+        p.rect_filled(glint, 0.0, Color32::from_rgb(0xc8, 0xff, 0xc0));
+    }
+}
+
+/// A one-line display of two readouts side by side, `gap` apart, under a small caption.
+fn lcd_box_pair(ui: &mut Ui, caption: &str, (a, b): (&str, &str), gap: f32, tip: &str) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.label(RichText::new(caption).size(9.0).color(INK_DIM));
+        let (wa, wb) = (lcd_size(a).x - 6.0, lcd_size(b).x - 6.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(wa + gap + wb + 6.0, 22.0), Sense::hover());
+        lcd_face(ui.painter(), rect);
+        let y = rect.min.y + 3.0;
+        lcd_line(ui, pos2(rect.min.x + 3.0, y), a, false);
+        lcd_line(ui, pos2(rect.min.x + 3.0 + wa + gap, y), b, false);
+        resp.on_hover_text(tip);
+    });
+}
+
 /// The strip under the toolbar: the panel's song position display with its arrows (`song_pos`),
-/// then read-only displays: the position to the tick over the time, the tempo and the loop; at
+/// then read-only displays: the position to the tick beside the time, the tempo and the loop; at
 /// the right end the transport's four buttons side by side as on the panel (`transport`) and the
 /// window's size.
 fn position_strip(
@@ -1184,20 +1235,35 @@ fn position_strip(
             song_pos(ui);
         });
         let (pos, time) = (r.position(), r.time());
-        lcd_box(
+        // one line: the position, then the time a little apart (no second row)
+        lcd_box_pair(
             ui,
             "BAR . BEAT . 16TH . TICK  /  TIME",
-            &[(&pos, false), (&time, false)],
+            (&pos, &time),
+            14.0,
             "The song position to the tick, and the time from the song's start at the tempo \
              (h:mm:ss:ms)",
         );
         lcd_box(ui, "TEMPO", &[(&r.tempo(), false)], "Beats per minute");
-        lcd_box(
-            ui,
-            "LOOP START  LEN",
-            &[(&r.looped(), !r.looping)],
-            "The loop's first bar and its length in bars (unlit when the loop is off)",
-        );
+        // always lit; the LED says whether the transport's Loop is on
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let (led, _) = ui.allocate_exact_size(vec2(9.0, 9.0), Sense::hover());
+                mode_led(ui.painter(), led, r.looping);
+                ui.label(RichText::new("LOOP START  LEN").size(9.0).color(INK_DIM));
+            });
+            let s = r.looped();
+            let (rect, resp) = ui.allocate_exact_size(lcd_size(&s), Sense::hover());
+            lcd_face(ui.painter(), rect);
+            lcd_line(ui, rect.min + vec2(3.0, 3.0), &s, false);
+            resp.on_hover_text(if r.looping {
+                "The loop's first bar and its length in bars (Loop on)"
+            } else {
+                "The loop's first bar and its length in bars (Loop off: the LED is dark)"
+            });
+        });
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.scope(|ui| {
@@ -1976,7 +2042,13 @@ fn paint(
         }
         hp.rect_filled(band, 3.0, g.color.gamma_multiply(0.55));
         let gp = hp.with_clip_rect(band.intersect(hp.clip_rect()));
-        let tx = band.min.x.max(vis.min.x + ROWNUM_W) + 5.0;
+        let mut tx = band.min.x.max(vis.min.x + ROWNUM_W) + 5.0;
+        if let Some(r) = g.row {
+            // ReBirth's square pattern LED: lit while the section is on
+            let led = Rect::from_min_size(pos2(tx, band.center().y - 3.5), vec2(7.0, 7.0));
+            mode_led(&gp, led, sheet.live_on[r]);
+            tx += 12.0;
+        }
         gp.text(
             pos2(tx, band.center().y),
             Align2::LEFT_CENTER,
@@ -2207,6 +2279,7 @@ mod tests {
             pat_changes: Default::default(),
             init_on: [true; 4],
             on_changes: Default::default(),
+            live_on: [true; 4],
             synth: [Vec::new(), Vec::new()],
             lens: [[16; 32]; 4],
             drums: [Vec::new(), Vec::new()],
@@ -2283,6 +2356,27 @@ mod tests {
     }
 
     #[test]
+    fn view_follows_the_mode_and_starts_at_the_top() {
+        assert_eq!(TrackerView::of_mode(true), TrackerView::Song);
+        assert_eq!(TrackerView::of_mode(false), TrackerView::Pattern);
+        let mut t = Tracker {
+            view: TrackerView::Song,
+            row: 37,
+            col: ColKey::Auto(5, 3),
+            ..Tracker::default()
+        };
+        t.set_view(TrackerView::Song);
+        assert_eq!(t.row, 37, "the same view keeps the cursor");
+        t.set_view(TrackerView::Pattern);
+        assert_eq!((t.view, t.row), (TrackerView::Pattern, 0));
+        assert_eq!(
+            t.col,
+            ColKey::Synth(0),
+            "the pattern view has no automation column"
+        );
+    }
+
+    #[test]
     fn readout_counts_bars_beats_sixteenths_ticks_and_time() {
         let mut r = Readout {
             tick: 0,
@@ -2304,7 +2398,9 @@ mod tests {
         // a sixteenth at 120 BPM: 125 ms
         r.tick = STEP_TICKS;
         assert_eq!(r.time(), "0:00:00:125");
-        assert_eq!(r.tempo(), "120.000");
+        assert_eq!(r.tempo(), "120");
+        r.tempo = 99_600;
+        assert_eq!(r.tempo(), "100");
         assert_eq!(r.looped(), "  5   8");
         assert_eq!(lcd_size("  1.1.1. 1").x, 7.0 * 9.0 + 3.0 * 4.0 + 6.0);
     }

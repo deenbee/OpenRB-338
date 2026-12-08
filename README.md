@@ -102,12 +102,14 @@ ReBirth song.
   sixteenths; each 303 has a pattern and a note/accent/slide column, each drum machine a pattern
   column and one channel per instrument, and in Song view every recorded controller has its own
   track. Notes and values go in from the keyboard in the classic tracker layout.
-  - Song and Pattern views, pages of 4, 8 or 16 bars, and Follow, which keeps the playing row in
-    sight.
+  - Song mode and Pattern mode buttons, with their LED: they are the panel's MODE switch, so the
+    view always matches the transport's mode. Each section's head has a green LED, lit while its
+    pattern section is on.
+  - Pages of 4, 8 or 16 bars, and Follow, which keeps the playing row in sight.
   - Compact narrows empty channels; Hide unused leaves them out.
   - VU meters per channel.
   - Seven-segment displays like the panel's: the song position, the position to the tick with
-    the time (h:mm:ss:ms) under it, the tempo and the loop.
+    the time (h:mm:ss:ms) beside it, the tempo and the loop.
   - The transport buttons, and Maximize and Full screen (Esc leaves it).
 
 ## The Master Rack

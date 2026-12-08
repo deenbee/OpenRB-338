@@ -170,10 +170,33 @@ impl Renderer {
     /// The export of `song` after `idle_blocks` idle blocks: interleaved int16 stereo.
     /// `label` names the song in a warning.
     pub fn render(&mut self, label: &str, song: &Song, idle_blocks: u32) -> Result<Vec<i16>, Fail> {
+        self.render_with(label, song, |engine| {
+            export::export_song(engine, song, idle_blocks)
+        })
+    }
+
+    /// [`Renderer::render`] with the Master Rack's sidechain key: per frame, the TR-808's and
+    /// the TR-909's channel bus (`export::export_keyed`). The samples are `render`'s.
+    pub fn render_keyed(
+        &mut self,
+        label: &str,
+        song: &Song,
+        idle_blocks: u32,
+    ) -> Result<(Vec<i16>, Vec<[f32; 2]>), Fail> {
+        self.render_with(label, song, |engine| {
+            export::export_song_keyed(engine, song, idle_blocks)
+        })
+    }
+
+    fn render_with<T>(
+        &mut self,
+        label: &str,
+        song: &Song,
+        export: impl FnOnce(&mut Engine) -> Result<T, orb_engine::frame::LoadRefused>,
+    ) -> Result<T, Fail> {
         let samples = self.samples(label, song)?;
         let mut engine = Engine::new(self.tables.clone(), Devices::implemented(samples));
-        let samples = export::export_song(&mut engine, song, idle_blocks)
-            .map_err(|r| fail(1, format!("{label}: {r}")))?;
+        let samples = export(&mut engine).map_err(|r| fail(1, format!("{label}: {r}")))?;
         // A render call that faults in the original (the PCF's divide by zero) writes nothing;
         // the output is what the original writes, but say why it is silent or repeats itself.
         if let Some(f) = engine.fault() {

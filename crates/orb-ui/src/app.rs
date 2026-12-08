@@ -362,6 +362,8 @@ impl App {
         art::set_desk_texture(this.settings.desk_texture);
         art::set_wood_border(this.settings.wood_border);
         this.master_rack.texture = this.settings.rack_texture;
+        this.master_rack.zoom = this.settings.rack_zoom;
+        this.master_rack.cable_anim = this.settings.rack_cable_anim;
         this
     }
 
@@ -1339,6 +1341,9 @@ impl App {
         }
         self.drum_strips(ui, &view);
         self.instrument_selection(ui, &view);
+        if self.settings.show_automation {
+            self.automated_frames(ui, &view);
+        }
 
         // Send what was done, take what the engine did (the panel follows playback).
         self.note_edits();
@@ -1392,8 +1397,16 @@ impl App {
         if crate::masterrack::show(&ctx, &mut self.master_rack, panel) {
             self.send_rack();
         }
-        if self.master_rack.texture != self.settings.rack_texture {
-            self.settings.rack_texture = self.master_rack.texture;
+        // the rack's top bar: its skin, zoom and cable animation (the zoom once the slider is
+        // let go, so a drag writes the file once)
+        let rack = &self.master_rack;
+        if rack.texture != self.settings.rack_texture
+            || rack.cable_anim != self.settings.rack_cable_anim
+            || (rack.zoom != self.settings.rack_zoom && !ctx.input(|i| i.pointer.any_down()))
+        {
+            self.settings.rack_texture = rack.texture;
+            self.settings.rack_cable_anim = rack.cable_anim;
+            self.settings.rack_zoom = rack.zoom;
             if let Err(e) = self.settings.save() {
                 self.fail(e);
             }
@@ -1481,6 +1494,14 @@ impl App {
                 && !ui.ctx().egui_wants_keyboard_input()
             {
                 self.master_rack.flip();
+                // the Tab is the rack's: egui would also move the focus to the next widget,
+                // and once that is a text field it keeps every later Tab from the rack
+                ui.ctx().memory_mut(|m| {
+                    m.move_focus(egui::FocusDirection::None);
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
                 continue;
             }
             if let Some(a) = keys::map(k, modifiers.shift, self.key_mode, self.panel.focus) {
@@ -1564,6 +1585,43 @@ impl App {
                 && let Some(link) = &mut self.link
             {
                 link.startup_sound();
+            }
+        }
+    }
+
+    /// Options > Show Automated Controls: a green frame on each control that the song automates
+    /// somewhere. An event at tick 0 is the song's starting value, not automation (as ORB-TKR
+    /// counts it).
+    fn automated_frames(&self, ui: &Ui, view: &View) {
+        let Some(link) = &self.link else {
+            return;
+        };
+        let automated: std::collections::HashSet<(usize, u8)> = link
+            .loaded_tracks()
+            .iter()
+            .enumerate()
+            .flat_map(|(track, events)| {
+                events
+                    .iter()
+                    .filter(|e| e.tick > 0)
+                    .map(move |e| (track, e.ctrl))
+            })
+            .collect();
+        if automated.is_empty() {
+            return;
+        }
+        let stroke = egui::Stroke::new(1.5, Color32::from_rgb(0x3c, 0xe8, 0x4a));
+        for c in &self.ctls {
+            if matches!(c.kind.as_str(), "area" | "steps" | "modview") {
+                continue;
+            }
+            let Some((device, ctrl)) = link.resolve_control(&c.id) else {
+                continue;
+            };
+            if automated.contains(&(device.id() as usize, ctrl)) {
+                let rect = view.rect(c.x, c.y, c.w, c.h).expand(1.5);
+                ui.painter()
+                    .rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Outside);
             }
         }
     }

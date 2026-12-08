@@ -101,6 +101,28 @@ fn render_idle_into(engine: &mut Engine, idle_blocks: u32, buf: &mut [i16]) {
 /// [`super::Fault`] writes nothing ([`Engine::fault`]), so its chunk repeats what the buffer
 /// held: the previous chunk's samples, or the idle calls', or zeros.
 pub fn export(engine: &mut Engine, range: ExportRange, idle_blocks: u32) -> Vec<i16> {
+    export_into(engine, range, idle_blocks, None)
+}
+
+/// [`export`] that also returns the Master Rack's sidechain key ([`Engine::key`]): per frame
+/// of the export, the TR-808's and the TR-909's channel bus. Not in the original; the samples
+/// are [`export`]'s.
+pub fn export_keyed(
+    engine: &mut Engine,
+    range: ExportRange,
+    idle_blocks: u32,
+) -> (Vec<i16>, Vec<[f32; 2]>) {
+    let mut keys = Vec::with_capacity(frame_count(range));
+    let samples = export_into(engine, range, idle_blocks, Some(&mut keys));
+    (samples, keys)
+}
+
+fn export_into(
+    engine: &mut Engine,
+    range: ExportRange,
+    idle_blocks: u32,
+    mut keys: Option<&mut Vec<[f32; 2]>>,
+) -> Vec<i16> {
     let mut buf = vec![0i16; 2 * CHUNK_FRAMES as usize];
     render_idle_into(engine, idle_blocks, &mut buf);
     engine.stop();
@@ -115,6 +137,10 @@ pub fn export(engine: &mut Engine, range: ExportRange, idle_blocks: u32) -> Vec<
         let n = n.max(0) as usize;
         engine.render(&mut buf, n);
         out.extend_from_slice(&buf[..2 * n]);
+        if let Some(keys) = keys.as_deref_mut() {
+            let [k808, k909] = engine.key(n);
+            keys.extend(k808.iter().zip(k909).map(|(&a, &b)| [a, b]));
+        }
     }
     engine.stop();
     engine.reset();
@@ -136,6 +162,23 @@ pub fn export_song(
         current_playing: false,
     });
     Ok(export(
+        engine,
+        ExportRange::from(&song.globals),
+        idle_blocks,
+    ))
+}
+
+/// [`export_song`] with the sidechain key of [`export_keyed`].
+pub fn export_song_keyed(
+    engine: &mut Engine,
+    song: &Song,
+    idle_blocks: u32,
+) -> Result<(Vec<i16>, Vec<[f32; 2]>), LoadRefused> {
+    engine.load(song)?;
+    engine.activate(Activation::ReplacesCurrent {
+        current_playing: false,
+    });
+    Ok(export_keyed(
         engine,
         ExportRange::from(&song.globals),
         idle_blocks,

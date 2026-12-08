@@ -20,6 +20,8 @@ use orb_engine::master_rack::{
 };
 
 mod back;
+mod classcomp;
+mod rotary;
 
 use crate::app::{paint_part, paint_part_rotated};
 use crate::settings::RackTexture;
@@ -138,6 +140,15 @@ pub struct MasterRack {
     unit_heights: [f32; back::UNITS],
     /// When the last flip started (egui time), for the turning animation.
     flip_start: Option<f64>,
+    /// The rack's zoom, [`ZOOM_MIN`] to [`ZOOM_MAX`] (the top bar's ZOOM; the setting
+    /// `rack_zoom`).
+    pub zoom: f32,
+    /// The cables swing when the rack is turned around (the top bar's CABLES ANIM; the setting
+    /// `rack_cable_anim`); off, they hang still.
+    pub cable_anim: bool,
+    /// The size of the rack's contents at zoom 1 as last drawn: the zoomed rack takes this
+    /// times the zoom in the scroll area.
+    content_size: Vec2,
 }
 
 impl Default for MasterRack {
@@ -162,6 +173,9 @@ impl Default for MasterRack {
             unit_heights: back::DEFAULT_HEIGHTS,
             // no turning animation when the window first opens
             flip_start: Some(f64::NEG_INFINITY),
+            zoom: 1.0,
+            cable_anim: true,
+            content_size: vec2(WINDOW_W - 16.0, WINDOW_H),
         }
     }
 }
@@ -736,6 +750,18 @@ fn knob(ui: &mut Ui, spec: &Spec, value: &mut f32, text: Option<&str>, locked: b
 
 /// A switch with an LED. Returns whether it was clicked.
 fn led_switch(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
+    led_switch_resp(ui, label, on).0
+}
+
+/// [`led_switch`] with a tooltip.
+fn led_switch_tip(ui: &mut Ui, label: &str, on: &mut bool, tip: &str) -> bool {
+    let (clicked, resp) = led_switch_resp(ui, label, on);
+    resp.on_hover_text(tip);
+    clicked
+}
+
+/// [`led_switch`] that also gives its response.
+fn led_switch_resp(ui: &mut Ui, label: &str, on: &mut bool) -> (bool, egui::Response) {
     let font = FontId::proportional(11.0);
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, CREAM);
     let size = vec2(galley.size().x + 26.0, 20.0);
@@ -757,7 +783,7 @@ fn led_switch(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
     if clicked {
         *on = !*on;
     }
-    clicked
+    (clicked, resp)
 }
 
 /// A row of exclusive buttons; returns the index clicked.
@@ -799,7 +825,7 @@ enum ScrewHead {
 }
 
 /// The units whose plates are held by Phillips screws; the others have slotted ones.
-const PHILLIPS_UNITS: [&str; 4] = ["METERS", "ORB-EQ1", "ORB-Vinyl", "VCA BUS"];
+const PHILLIPS_UNITS: [&str; 5] = ["METERS", "ORB-EQ1", "ORB-Vinyl", "VCA BUS", "ORB-ClassComp"];
 
 /// The head of the screws of the unit titled `title`.
 fn screw_head(title: &str) -> ScrewHead {
@@ -1422,6 +1448,29 @@ pub const WINDOW_W: f32 = 960.0;
 /// The rack window's height when it first opens (less on a short screen) and its least height.
 const WINDOW_H: f32 = 780.0;
 const WINDOW_MIN_H: f32 = 420.0;
+/// The window's least width: the top bar fits at any zoom.
+const WINDOW_MIN_W: f32 = 600.0;
+/// The rack's least and greatest zoom (the top bar's ZOOM).
+pub const ZOOM_MIN: f32 = 0.75;
+pub const ZOOM_MAX: f32 = 1.5;
+
+/// The step of the top bar's − and + buttons.
+const ZOOM_STEP: f32 = 0.25;
+
+/// The zoom one − (`dir` -1) or + (1) step from `z`, on the grid of [`ZOOM_STEP`]s.
+fn zoom_step(z: f32, dir: f32) -> f32 {
+    let k = (z / ZOOM_STEP).round() + dir;
+    clamp_zoom(k * ZOOM_STEP)
+}
+
+/// `z` as a zoom the rack takes: within [`ZOOM_MIN`]..=[`ZOOM_MAX`], 1 for no number.
+pub fn clamp_zoom(z: f32) -> f32 {
+    if z.is_finite() {
+        z.clamp(ZOOM_MIN, ZOOM_MAX)
+    } else {
+        1.0
+    }
+}
 /// How far left of the panel's center the window first opens, in points: centered exactly, it
 /// would sit too squarely on the panel.
 pub const WINDOW_LEFT_OF_CENTER: f32 = 38.0;
@@ -1449,22 +1498,29 @@ pub fn show(ctx: &egui::Context, rack: &mut MasterRack, panel: Rect) -> bool {
     }
     rack.meter_step(dt);
     let height = WINDOW_H.min(panel.height() - 40.0).max(WINDOW_MIN_H);
+    rack.zoom = clamp_zoom(rack.zoom);
+    // the width follows the zoom, within the screen; the top bar always fits
+    let width = (WINDOW_W * rack.zoom)
+        .min(ctx.content_rect().width() - 20.0)
+        .max(WINDOW_MIN_W);
     egui::Window::new("OpenRB-F38  Master Rack")
         .open(&mut open)
         // the first open only: afterwards the window stays where the user left it
         .pivot(Align2::CENTER_CENTER)
         .default_pos(window_start_center(panel))
         .default_height(height)
-        // the width is fixed; the height follows the user
-        .min_width(WINDOW_W)
-        .max_width(WINDOW_W)
+        // the width is set by the zoom; the height follows the user
+        .min_width(width)
+        .max_width(width)
         .min_height(WINDOW_MIN_H)
         .resizable([false, true])
         .show(ctx, |ui| {
-            egui::ScrollArea::vertical()
+            // the fixed bar: it stays at the top while the rack scrolls under it
+            top_bar(ui, rack);
+            egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    changed |= rack_ui(ui, rack);
+                    changed |= zoomed_rack_ui(ui, rack);
                 });
         });
     rack.open = open;
@@ -1472,6 +1528,99 @@ pub fn show(ctx: &egui::Context, rack: &mut MasterRack, panel: Rect) -> bool {
         // the meters move while the rack is on
         ctx.request_repaint_after(Duration::from_millis(33));
     }
+    changed
+}
+
+/// The bar fixed above the rack, low and outside its scroll area: the skin (SKIN 1 flat, 2 the
+/// panel's grain, 3 the desk's texture), FLIP RACK, CABLES ANIM and the ZOOM. The window's look
+/// only: no player change (the app saves them as `rack_texture`, `rack_cable_anim` and
+/// `rack_zoom`).
+fn top_bar(ui: &mut Ui, rack: &mut MasterRack) {
+    let frame = egui::Frame::new()
+        .fill(BG)
+        .stroke(Stroke::new(1.0, PLATE_EDGE))
+        .corner_radius(3.0)
+        .inner_margin(Margin::symmetric(8, 4));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let mut lit = rack.texture != RackTexture::Off;
+            if led_switch(ui, rack.texture.label(), &mut lit) {
+                rack.texture = rack.texture.next();
+            }
+            let flip = egui::Button::new(RichText::new("FLIP RACK").size(11.0));
+            if ui
+                .add(flip)
+                .on_hover_text("Turn the rack around to see the cables (Tab)")
+                .clicked()
+            {
+                rack.flip();
+            }
+            let mut anim = rack.cable_anim;
+            if led_switch(ui, "CABLES ANIM", &mut anim) {
+                rack.cable_anim = anim;
+            }
+            ui.label(RichText::new("ZOOM").size(10.0).color(LABEL));
+            // buttons, not a slider: a slider's value field would take the focus on Tab
+            let out = egui::Button::new(RichText::new("−").size(13.0)).min_size(vec2(24.0, 20.0));
+            if ui
+                .add_enabled(rack.zoom > ZOOM_MIN + 1e-3, out)
+                .on_hover_text("Zoom out")
+                .clicked()
+            {
+                rack.zoom = zoom_step(rack.zoom, -1.0);
+            }
+            let value = RichText::new(format!("{:.2}x", rack.zoom))
+                .size(11.0)
+                .color(CREAM);
+            if ui
+                .add(egui::Label::new(value).sense(Sense::click()))
+                .on_hover_text("The rack's size, 0.75x to 1.5x (click: 1x)")
+                .clicked()
+            {
+                rack.zoom = 1.0;
+            }
+            let zin = egui::Button::new(RichText::new("+").size(13.0)).min_size(vec2(24.0, 20.0));
+            if ui
+                .add_enabled(rack.zoom < ZOOM_MAX - 1e-3, zin)
+                .on_hover_text("Zoom in")
+                .clicked()
+            {
+                rack.zoom = zoom_step(rack.zoom, 1.0);
+            }
+        });
+    });
+    ui.add_space(4.0);
+}
+
+/// The rack at its zoom. At 1x it is drawn in place; else it is laid out at its 1x width in a
+/// layer above the window's that egui scales by the zoom (graphics and the pointer alike), and
+/// the scroll area holds its scaled size.
+fn zoomed_rack_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+    let zoom = rack.zoom;
+    if (zoom - 1.0).abs() < 1e-3 {
+        let top = ui.cursor().min;
+        let width = ui.available_width();
+        let changed = rack_ui(ui, rack);
+        rack.content_size = vec2(width, ui.min_rect().bottom() - top.y);
+        return changed;
+    }
+    let size = rack.content_size;
+    let (rect, _) = ui.allocate_exact_size(size * zoom, Sense::hover());
+    let layer = egui::LayerId::new(ui.layer_id().order, egui::Id::unique("master_rack_zoom"));
+    let ctx = ui.ctx().clone();
+    ctx.set_sublayer(ui.layer_id(), layer);
+    let to_window = egui::emath::TSTransform::new(rect.min.to_vec2(), zoom);
+    ctx.set_transform_layer(layer, to_window);
+    let mut inner = ui.new_child(
+        egui::UiBuilder::new()
+            .layer_id(layer)
+            .max_rect(Rect::from_min_size(Pos2::ZERO, vec2(size.x, f32::INFINITY))),
+    );
+    inner.set_clip_rect(to_window.inverse() * ui.clip_rect());
+    let changed = rack_ui(&mut inner, rack);
+    rack.content_size.y = inner.min_rect().height();
     changed
 }
 
@@ -1502,8 +1651,10 @@ fn rack_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
                 eq_unit,
                 vinyl_unit,
                 bitcrush_unit,
+                rotary::rotary_unit,
                 saturation_unit,
                 compressor_unit,
+                classcomp::classcomp_unit,
                 limiter_unit,
             ];
             for (i, f) in units.into_iter().enumerate() {
@@ -1541,21 +1692,7 @@ fn header_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
                 rack.bypass = !active;
                 changed = true;
             }
-            ui.add_space(10.0);
-            // the window's look only: no player change (the app saves it as `rack_texture`)
-            // each click steps SKIN 1 (flat), 2 (the panel's grain), 3 (the desk's texture)
-            let mut lit = rack.texture != RackTexture::Off;
-            if led_switch(ui, rack.texture.label(), &mut lit) {
-                rack.texture = rack.texture.next();
-            }
-            ui.add_space(10.0);
-            if ui
-                .button("FLIP RACK")
-                .on_hover_text("Turn the rack around to see the cables (Tab)")
-                .clicked()
-            {
-                rack.flip();
-            }
+            // SKIN and FLIP RACK are in the fixed bar above the rack (`top_bar`)
             ui.add_space(10.0);
             ui.label(RichText::new("PRESET").size(10.0).color(LABEL));
             let current = if rack.selected_preset < presets.len() {
@@ -2553,6 +2690,20 @@ fn output_meter(ui: &mut Ui, db: [f32; 2], over: bool, vu: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// − and + walk 0.75x to 1.5x in quarter steps, stop at the ends, and snap a stored zoom
+    /// off the grid onto it.
+    #[test]
+    fn zoom_buttons_step_by_a_quarter() {
+        assert_eq!(zoom_step(1.0, 1.0), 1.25);
+        assert_eq!(zoom_step(1.0, -1.0), 0.75);
+        assert_eq!(zoom_step(1.5, 1.0), 1.5);
+        assert_eq!(zoom_step(0.75, -1.0), 0.75);
+        assert_eq!(zoom_step(1.1, 1.0), 1.25);
+        assert_eq!(clamp_zoom(f32::NAN), 1.0);
+        assert_eq!(clamp_zoom(9.0), 1.5);
+        assert_eq!(clamp_zoom(0.5), 0.75);
+    }
 
     #[test]
     fn the_factory_presets_are_in_range_and_the_first_is_the_bypass() {

@@ -10,9 +10,13 @@
 //!   generator (renders are repeatable), and a choice of four cartridges
 //! - F38-BCSH bitcrusher (off by default): sample rate and bit depth reduction, in three modes
 //!   (hard steps, highs only, rounded sine steps), with mix and level
+//! - ORB-Rotary rotary speaker (off by default): tube preamp, crossover, spinning horn and drum
+//!   with inertia, Doppler, two microphones (see `rotary.rs`)
 //! - Tape / transformer saturation (first-order antiderivative anti-aliased, level compensated)
 //! - Master bus compressor (VCA style: log-domain detector, soft knee, program-dependent auto
 //!   release, adjustable sidechain high-pass, parallel mix)
+//! - ORB-ClassComp stereo compressor (off by default): input and output gain, soft knee switch,
+//!   ratio up to ∞:1, adaptive release, sidechain key filter with SOLO (see `classcomp.rs`)
 //! - Lookahead brickwall limiter and maximizer (smoothed gain, true-peak estimate)
 //! - Metering: peak, gain reduction, momentary and short-term loudness (LUFS), phase correlation
 //!
@@ -28,11 +32,24 @@
 //!
 //! # Latency
 //!
-//! With the limiter enabled the output is delayed by [`LOOKAHEAD_SAMPLES`] samples, and with
-//! the vinyl unit on by [`VINYL_DELAY`] more (see [`MasterRack::latency_samples`]); every other
-//! stage is zero-latency.
+//! With the limiter enabled the output is delayed by [`LOOKAHEAD_SAMPLES`] samples, with
+//! the vinyl unit on by [`VINYL_DELAY`] more, and with ORB-Rotary on by [`ROTARY_DELAY`] more
+//! (see [`MasterRack::latency_samples`]); every other stage is zero-latency.
 
 use std::f64::consts::{LN_2, PI};
+
+mod classcomp;
+mod rotary;
+
+pub use classcomp::{
+    CLASSCOMP_KEY_HZ, CLASSCOMP_RATIO_INF, CLASSCOMP_SOFT_KNEE_DB, ClassCompSettings, KeySource,
+};
+use classcomp::{ClassComp, ClassCompParams};
+pub use rotary::{
+    AUTO_JITTER_S, AUTO_MAX_S, AUTO_MIN_S, DRUM_FAST_HZ, DRUM_SLOW_HZ, HORN_FAST_HZ, HORN_SLOW_HZ,
+    ROTARY_DELAY, RotarySettings, RotorSpeed, trim_factor,
+};
+use rotary::{Rotary, RotaryParams};
 
 const SAMPLE_RATE: f64 = 44_100.0;
 /// The limiter's lookahead, in samples (about 1.45 ms at 44.1 kHz).
@@ -59,6 +76,10 @@ const LUFS_SUB_BLOCK: usize = 4_410;
 const LUFS_RING: usize = 30;
 /// Loudness meter floor in LUFS.
 const LUFS_FLOOR: f64 = -70.0;
+/// The length of the sidechain key's delay line: above the vinyl unit's and ORB-Rotary's
+/// delays together.
+const KEY_LINE: usize = 256;
+const _: () = assert!(VINYL_DELAY + ROTARY_DELAY < KEY_LINE);
 /// Peak level of the sine whose RMS the saturator keeps unchanged (about -10 dBFS), so turning
 /// Drive up adds harmonics without making the program louder.
 const SAT_REFERENCE: f64 = 0.3;
@@ -487,8 +508,10 @@ pub struct MasterRackSettings {
     pub stereo: StereoSettings,
     pub vinyl: VinylSettings,
     pub bitcrush: BitcrushSettings,
+    pub rotary: RotarySettings,
     pub saturation: SaturationSettings,
     pub compressor: BusCompressorSettings,
+    pub classcomp: ClassCompSettings,
     pub limiter: LimiterSettings,
 }
 
@@ -502,8 +525,10 @@ impl Default for MasterRackSettings {
             stereo: StereoSettings::default(),
             vinyl: VinylSettings::default(),
             bitcrush: BitcrushSettings::default(),
+            rotary: RotarySettings::default(),
             saturation: SaturationSettings::default(),
             compressor: BusCompressorSettings::default(),
+            classcomp: ClassCompSettings::default(),
             limiter: LimiterSettings::default(),
         }
     }
@@ -535,6 +560,14 @@ pub struct MasterRackMeters {
     pub vinyl_turn: f32,
     /// Peak (linear) of the bitcrusher's crushed signal in the last block, for its LEDs.
     pub crush_peak: f32,
+    /// Largest ORB-ClassComp gain reduction of the last block, in dB (positive).
+    pub classcomp_gr_db: f32,
+    /// Where ORB-Rotary's horn and drum are in their turn (0.0 to 1.0), for the spinning rotors.
+    pub rotary_horn: f32,
+    pub rotary_drum: f32,
+    /// Whether ORB-Rotary's rotors head for the fast speed (the lever, or the automatic switch
+    /// when it is on), for the lever.
+    pub rotary_fast: bool,
 }
 
 impl Default for MasterRackMeters {
@@ -553,6 +586,10 @@ impl Default for MasterRackMeters {
             correlation: 0.0,
             vinyl_turn: 0.0,
             crush_peak: 0.0,
+            classcomp_gr_db: 0.0,
+            rotary_horn: 0.0,
+            rotary_drum: 0.25,
+            rotary_fast: false,
         }
     }
 }
@@ -1310,6 +1347,16 @@ pub struct MasterRack {
     /// A slow average of the gain reduction, for the auto release.
     comp_slow: f64,
 
+    // ORB-Rotary and ORB-ClassComp
+    rotary: Rotary,
+    rotary_was_on: bool,
+    classcomp: ClassComp,
+    /// The sidechain key (the TR-808's and the TR-909's channel) delayed as much as the audio
+    /// is before ORB-ClassComp (the vinyl unit's and ORB-Rotary's delays), so the key stays in
+    /// time with what it compresses.
+    key_line: [[f64; 2]; KEY_LINE],
+    key_pos: usize,
+
     // Limiter
     limiter_audio_l: [f64; LOOKAHEAD_SAMPLES + 1],
     limiter_audio_r: [f64; LOOKAHEAD_SAMPLES + 1],
@@ -1332,6 +1379,8 @@ pub struct MasterRack {
     sm_eq_out: Smooth,
     sm_crush_mix: Smooth,
     sm_crush_level: Smooth,
+    sm_cc_in: Smooth,
+    sm_cc_out: Smooth,
     primed: bool,
 
     // Loudness meter (BS.1770 K-weighting, 100 ms sub-blocks)
@@ -1372,6 +1421,11 @@ impl Default for MasterRack {
             comp_sidechain_r: Biquad::default(),
             comp_gr: 0.0,
             comp_slow: 0.0,
+            rotary: Rotary::default(),
+            rotary_was_on: false,
+            classcomp: ClassComp::default(),
+            key_line: [[0.0; 2]; KEY_LINE],
+            key_pos: 0,
             limiter_audio_l: [0.0; LOOKAHEAD_SAMPLES + 1],
             limiter_audio_r: [0.0; LOOKAHEAD_SAMPLES + 1],
             limiter_audio_pos: 0,
@@ -1391,6 +1445,8 @@ impl Default for MasterRack {
             sm_eq_out: Smooth::default(),
             sm_crush_mix: Smooth::default(),
             sm_crush_level: Smooth::default(),
+            sm_cc_in: Smooth::default(),
+            sm_cc_out: Smooth::default(),
             primed: false,
             k_shelf_l: Biquad::default(),
             k_shelf_r: Biquad::default(),
@@ -1426,7 +1482,8 @@ impl MasterRack {
             0
         };
         let vinyl = if s.vinyl.enabled { VINYL_DELAY } else { 0 };
-        limiter + vinyl
+        let rotary = if s.rotary.enabled { ROTARY_DELAY } else { 0 };
+        limiter + vinyl + rotary
     }
 
     /// Reset all internal filter memories, delay lines, envelopes and meters.
@@ -1471,6 +1528,11 @@ impl MasterRack {
         self.dc_r = DcBlock::default();
         self.comp_gr = 0.0;
         self.comp_slow = 0.0;
+        self.rotary = Rotary::default();
+        self.rotary_was_on = false;
+        self.classcomp = ClassComp::default();
+        self.key_line = [[0.0; 2]; KEY_LINE];
+        self.key_pos = 0;
         self.limiter_audio_l.fill(0.0);
         self.limiter_audio_r.fill(0.0);
         self.limiter_audio_pos = 0;
@@ -1555,11 +1617,32 @@ impl MasterRack {
     /// If `self.settings.active` is false, returns immediately without modifying
     /// any sample, preserving exact 100% classic ReBirth behavior.
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.process_stereo_keyed(left, right, None);
+    }
+
+    /// [`MasterRack::process_stereo`] with the sidechain key: `key` is the TR-808's and the
+    /// TR-909's channel bus, frame for frame with `left` and `right` (`Engine::key`); `None`
+    /// (or a short key) is silence. Only ORB-ClassComp listens to it, when its KEY picks a drum
+    /// machine.
+    pub fn process_stereo_keyed(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        key: Option<[&[f32]; 2]>,
+    ) {
         assert_eq!(left.len(), right.len());
         if !self.settings.active {
             return;
         }
         let s = self.settings;
+        let key_ch = match s.classcomp.key {
+            KeySource::Mix => None,
+            KeySource::Tr808 => Some(0),
+            KeySource::Tr909 => Some(1),
+        };
+        // the key waits as long as the audio does before ORB-ClassComp
+        let key_delay = if s.vinyl.enabled { VINYL_DELAY } else { 0 }
+            + if s.rotary.enabled { ROTARY_DELAY } else { 0 };
 
         let trim_t = 10.0f64.powf(s.input_trim_db as f64 / 20.0);
         let width_t = s.stereo.width as f64;
@@ -1627,6 +1710,20 @@ impl MasterRack {
         let comp_slow_k = 1.0 - (-1.0 / (2.0 * SAMPLE_RATE)).exp();
         let comp_sc_hpf = s.compressor.sidechain_hpf;
 
+        let rotary_enabled = s.rotary.enabled;
+        let rotary = RotaryParams::new(&s.rotary);
+        if rotary_enabled && !self.rotary_was_on {
+            // a unit switched on starts clean: no stale audio in its delay lines
+            self.rotary = Rotary::default();
+        }
+        self.rotary_was_on = rotary_enabled;
+        if rotary_enabled {
+            self.rotary.prepare(&rotary);
+        }
+
+        let cc_enabled = s.classcomp.enabled;
+        let cc = ClassCompParams::new(&s.classcomp);
+
         let lim_enabled = s.limiter.enabled;
         let lim_true_peak = s.limiter.true_peak;
         let lim_boost_t = 10.0f64.powf(s.limiter.boost_db as f64 / 20.0);
@@ -1647,6 +1744,8 @@ impl MasterRack {
             self.sm_eq_out.cur = eq_out_t;
             self.sm_crush_mix.cur = crush_mix_t;
             self.sm_crush_level.cur = crush_level_t;
+            self.sm_cc_in.cur = cc.input_target();
+            self.sm_cc_out.cur = cc.output_target();
             self.primed = true;
         }
         if !sat_enabled {
@@ -1661,9 +1760,22 @@ impl MasterRack {
         let mut max_comp_gr = 0.0f32;
         let mut max_lim_gr = 0.0f32;
         let mut crush_pk = 0.0f32;
+        let mut max_cc_gr = 0.0f32;
         let (mut sum_ll, mut sum_rr, mut sum_lr) = (0.0f64, 0.0f64, 0.0f64);
 
-        for (l_sample, r_sample) in left.iter_mut().zip(right.iter_mut()) {
+        for (i, (l_sample, r_sample)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+            // the sidechain key: in, and out delayed
+            let kin = key.map_or([0.0; 2], |[a, b]| {
+                [
+                    a.get(i).copied().unwrap_or(0.0) as f64,
+                    b.get(i).copied().unwrap_or(0.0) as f64,
+                ]
+            });
+            self.key_line[self.key_pos] = kin;
+            let kout = self.key_line[(self.key_pos + KEY_LINE - key_delay) % KEY_LINE];
+            self.key_pos = (self.key_pos + 1) % KEY_LINE;
+            let ext_key = key_ch.map(|c| kout[c]);
+
             let trim = self.sm_trim.step(trim_t, smooth_k);
             let width = self.sm_width.step(width_t, smooth_k);
             let sat_mix = self.sm_sat_mix.step(sat_mix_t, smooth_k);
@@ -1673,6 +1785,8 @@ impl MasterRack {
             let eq_out = self.sm_eq_out.step(eq_out_t, smooth_k);
             let crush_mix = self.sm_crush_mix.step(crush_mix_t, smooth_k);
             let crush_level = self.sm_crush_level.step(crush_level_t, smooth_k);
+            let cc_in = self.sm_cc_in.step(cc.input_target(), smooth_k);
+            let cc_out = self.sm_cc_out.step(cc.output_target(), smooth_k);
 
             let mut l = *l_sample as f64 * trim;
             let mut r = *r_sample as f64 * trim;
@@ -1775,6 +1889,11 @@ impl MasterRack {
                 r = (dry[1] + crush_mix * (wet[1] - dry[1])) * crush_level;
             }
 
+            // 5b. ORB-Rotary: the rotary speaker cabinet
+            if rotary_enabled {
+                (l, r) = self.rotary.process(l, r, &rotary, smooth_k);
+            }
+
             // 6. Tape / Transformer Saturation (anti-aliased, level compensated)
             if sat_enabled {
                 let wet_l = self.dc_l.process(self.sat_l.process(l, &shaper));
@@ -1814,6 +1933,13 @@ impl MasterRack {
                 let gain = 10.0f64.powf(-self.comp_gr / 20.0) * comp_makeup;
                 l = (1.0 - comp_mix) * l + comp_mix * (l * gain);
                 r = (1.0 - comp_mix) * r + comp_mix * (r * gain);
+            }
+
+            // 7b. ORB-ClassComp
+            if cc_enabled {
+                let gr;
+                (l, r, gr) = self.classcomp.process(l, r, ext_key, &cc, cc_in, cc_out);
+                max_cc_gr = max_cc_gr.max(gr as f32);
             }
 
             // 8. Lookahead Brickwall Limiter
@@ -1934,6 +2060,10 @@ impl MasterRack {
         self.meters.correlation = self.correlation.clamp(-1.0, 1.0) as f32;
         self.meters.vinyl_turn = (self.vinyl.wow_phase / (2.0 * PI)) as f32;
         self.meters.crush_peak = crush_pk;
+        self.meters.classcomp_gr_db = max_cc_gr;
+        self.meters.rotary_horn = (self.rotary.horn_phase / (2.0 * PI)) as f32;
+        self.meters.rotary_drum = (self.rotary.drum_phase / (2.0 * PI)) as f32;
+        self.meters.rotary_fast = self.rotary.fast;
     }
 }
 
@@ -1944,10 +2074,20 @@ impl MasterRack {
 /// compensated: the first [`LOOKAHEAD_SAMPLES`] output frames are dropped and the tail is
 /// flushed with silence, so the audio stays in time with the original and nothing is cut.
 pub fn process_interleaved_i16(settings: &MasterRackSettings, samples: &[i16]) -> Vec<i16> {
+    process_interleaved_i16_keyed(settings, samples, &[])
+}
+
+/// [`process_interleaved_i16`] with the sidechain key: per frame, the TR-808's and the TR-909's
+/// channel bus (`export_keyed`). A key shorter than the audio is silence past its end.
+pub fn process_interleaved_i16_keyed(
+    settings: &MasterRackSettings,
+    samples: &[i16],
+    keys: &[[f32; 2]],
+) -> Vec<i16> {
     if !settings.active {
         return samples.to_vec();
     }
-    let mut out: Vec<i16> = process_interleaved_f32(settings, samples)
+    let mut out: Vec<i16> = process_interleaved_f32_keyed(settings, samples, keys)
         .into_iter()
         .map(|v| (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
         .collect();
@@ -1960,6 +2100,15 @@ pub fn process_interleaved_i16(settings: &MasterRackSettings, samples: &[i16]) -
 /// stereo floats (full scale 1.0) of the same number of frames, for a 24-bit export. An odd
 /// trailing sample is dropped. With `settings.active` false the samples are only converted.
 pub fn process_interleaved_f32(settings: &MasterRackSettings, samples: &[i16]) -> Vec<f32> {
+    process_interleaved_f32_keyed(settings, samples, &[])
+}
+
+/// [`process_interleaved_f32`] with the sidechain key of [`process_interleaved_i16_keyed`].
+pub fn process_interleaved_f32_keyed(
+    settings: &MasterRackSettings,
+    samples: &[i16],
+    keys: &[[f32; 2]],
+) -> Vec<f32> {
     let frames = samples.len() / 2;
     if !settings.active {
         return samples[..frames * 2]
@@ -1979,8 +2128,16 @@ pub fn process_interleaved_f32(settings: &MasterRackSettings, samples: &[i16]) -
     }
     left.resize(frames + delay, 0.0);
     right.resize(frames + delay, 0.0);
-    for (l, r) in left.chunks_mut(4096).zip(right.chunks_mut(4096)) {
-        rack.process_stereo(l, r);
+    let mut k808: Vec<f32> = keys.iter().map(|k| k[0]).collect();
+    let mut k909: Vec<f32> = keys.iter().map(|k| k[1]).collect();
+    k808.resize(frames + delay, 0.0);
+    k909.resize(frames + delay, 0.0);
+    let chunks = left
+        .chunks_mut(4096)
+        .zip(right.chunks_mut(4096))
+        .zip(k808.chunks(4096).zip(k909.chunks(4096)));
+    for ((l, r), (a, b)) in chunks {
+        rack.process_stereo_keyed(l, r, Some([a, b]));
     }
     let mut out = Vec::with_capacity(frames * 2);
     for i in delay..frames + delay {

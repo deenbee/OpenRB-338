@@ -13,7 +13,10 @@
 
 use std::path::{Path, PathBuf};
 
-use orb_engine::master_rack::{Cartridge, CrushMode, EQ_BANDS, EqTarget, MasterRackSettings};
+use orb_engine::master_rack::{
+    CLASSCOMP_RATIO_INF, Cartridge, CrushMode, EQ_BANDS, EqTarget, KeySource, MasterRackSettings,
+    RotorSpeed,
+};
 use toml::{Table, Value};
 
 /// The extension of a rack preset file, without the dot.
@@ -113,6 +116,24 @@ pub fn to_text(settings: &MasterRackSettings) -> String {
         w.num("mix", b.mix);
         w.num("level_db", b.level_db);
     });
+    let ro = &settings.rotary;
+    w.table("rotary", |w| {
+        w.flag("enabled", ro.enabled);
+        w.num("drive", ro.drive);
+        w.flag("crunch", ro.crunch);
+        w.num("xover_hz", ro.xover_hz);
+        w.num("accel", ro.accel);
+        w.flag("fast", ro.speed == RotorSpeed::Fast);
+        w.flag("stop", ro.stop);
+        w.num("slow_trim", ro.slow_trim);
+        w.num("fast_trim", ro.fast_trim);
+        w.num("auto_s", ro.auto_s);
+        w.num("doppler", ro.doppler);
+        w.num("blend", ro.blend);
+        w.num("mic_distance", ro.mic_distance);
+        w.num("mix", ro.mix);
+        w.num("volume_db", ro.volume_db);
+    });
     let sat = &settings.saturation;
     w.table("saturation", |w| {
         w.flag("enabled", sat.enabled);
@@ -133,6 +154,27 @@ pub fn to_text(settings: &MasterRackSettings) -> String {
         w.num("makeup_db", c.makeup_db);
         w.num("mix", c.mix);
         w.num("knee_db", c.knee_db);
+    });
+    let cc = &settings.classcomp;
+    w.table("classcomp", |w| {
+        w.flag("enabled", cc.enabled);
+        w.num("input_db", cc.input_db);
+        w.num("threshold_db", cc.threshold_db);
+        w.flag("soft_knee", cc.soft_knee);
+        // CLASSCOMP_RATIO_INF (100) is ∞:1
+        w.num("ratio", cc.ratio);
+        w.num("attack_ms", cc.attack_ms);
+        w.num("release_ms", cc.release_ms);
+        w.flag("adapt_release", cc.adapt_release);
+        let key = match cc.key {
+            KeySource::Mix => "mix",
+            KeySource::Tr808 => "tr808",
+            KeySource::Tr909 => "tr909",
+        };
+        w.0.insert("key".into(), Value::String(key.into()));
+        w.flag("sidechain", cc.sidechain);
+        w.flag("solo", cc.solo);
+        w.num("output_db", cc.output_db);
     });
     let l = &settings.limiter;
     w.table("limiter", |w| {
@@ -249,6 +291,30 @@ pub fn from_text(text: &str) -> Result<MasterRackSettings, String> {
     b.num("mix", &mut s.bitcrush.mix, 0.0, 1.0);
     b.num("level_db", &mut s.bitcrush.level_db, -24.0, 6.0);
 
+    let ro = r.sub("rotary");
+    let rs = &mut s.rotary;
+    ro.flag("enabled", &mut rs.enabled);
+    ro.num("drive", &mut rs.drive, 0.0, 1.0);
+    ro.flag("crunch", &mut rs.crunch);
+    ro.num("xover_hz", &mut rs.xover_hz, 200.0, 2000.0);
+    ro.num("accel", &mut rs.accel, 0.0, 1.0);
+    let mut fast = rs.speed == RotorSpeed::Fast;
+    ro.flag("fast", &mut fast);
+    rs.speed = if fast {
+        RotorSpeed::Fast
+    } else {
+        RotorSpeed::Slow
+    };
+    ro.flag("stop", &mut rs.stop);
+    ro.num("slow_trim", &mut rs.slow_trim, -1.0, 1.0);
+    ro.num("fast_trim", &mut rs.fast_trim, -1.0, 1.0);
+    ro.num("auto_s", &mut rs.auto_s, 0.0, 30.0);
+    ro.num("doppler", &mut rs.doppler, 0.0, 1.0);
+    ro.num("blend", &mut rs.blend, 0.0, 1.0);
+    ro.num("mic_distance", &mut rs.mic_distance, 0.0, 1.0);
+    ro.num("mix", &mut rs.mix, 0.0, 1.0);
+    ro.num("volume_db", &mut rs.volume_db, -24.0, 12.0);
+
     let sat = r.sub("saturation");
     sat.flag("enabled", &mut s.saturation.enabled);
     sat.num("drive", &mut s.saturation.drive, 0.0, 10.0);
@@ -271,6 +337,26 @@ pub fn from_text(text: &str) -> Result<MasterRackSettings, String> {
     c.num("makeup_db", &mut s.compressor.makeup_db, 0.0, 24.0);
     c.num("mix", &mut s.compressor.mix, 0.0, 1.0);
     c.num("knee_db", &mut s.compressor.knee_db, 0.0, 24.0);
+
+    let cc = r.sub("classcomp");
+    let cs = &mut s.classcomp;
+    cc.flag("enabled", &mut cs.enabled);
+    cc.num("input_db", &mut cs.input_db, -12.0, 12.0);
+    cc.num("threshold_db", &mut cs.threshold_db, -36.0, 0.0);
+    cc.flag("soft_knee", &mut cs.soft_knee);
+    cc.num("ratio", &mut cs.ratio, 1.0, CLASSCOMP_RATIO_INF);
+    cc.num("attack_ms", &mut cs.attack_ms, 0.1, 100.0);
+    cc.num("release_ms", &mut cs.release_ms, 10.0, 1000.0);
+    cc.flag("adapt_release", &mut cs.adapt_release);
+    cs.key = match cc.0.and_then(|t| t.get("key")).and_then(Value::as_str) {
+        Some("mix") | None => KeySource::Mix,
+        Some("tr808") => KeySource::Tr808,
+        Some("tr909") => KeySource::Tr909,
+        Some(other) => return Err(format!("unknown ORB-ClassComp key {other:?}")),
+    };
+    cc.flag("sidechain", &mut cs.sidechain);
+    cc.flag("solo", &mut cs.solo);
+    cc.num("output_db", &mut cs.output_db, -12.0, 24.0);
 
     let l = r.sub("limiter");
     l.flag("enabled", &mut s.limiter.enabled);
@@ -381,6 +467,20 @@ mod tests {
         s.vinyl.rpm45 = true;
         s.compressor.release_ms = -1.0;
         s.compressor.sidechain_hz = 120.0;
+        s.rotary.enabled = true;
+        s.rotary.speed = RotorSpeed::Fast;
+        s.rotary.crunch = true;
+        s.rotary.xover_hz = 650.0;
+        s.rotary.slow_trim = -0.25;
+        s.rotary.auto_s = 12.0;
+        s.rotary.blend = 0.75;
+        s.classcomp.enabled = true;
+        s.classcomp.ratio = CLASSCOMP_RATIO_INF;
+        s.classcomp.soft_knee = false;
+        s.classcomp.adapt_release = true;
+        s.classcomp.sidechain = true;
+        s.classcomp.key = KeySource::Tr909;
+        s.classcomp.output_db = 3.5;
         s.limiter.true_peak = false;
         s.limiter.ceiling_db = -0.3;
         s
@@ -423,6 +523,10 @@ mod tests {
         // an older preset (no vinyl table) keeps the unit off
         assert_eq!(s.vinyl, d.vinyl);
         assert!(!s.vinyl.enabled);
+        // and without the newer units' tables, ORB-Rotary and ORB-ClassComp stay off
+        assert_eq!(s.rotary, d.rotary);
+        assert_eq!(s.classcomp, d.classcomp);
+        assert!(!s.rotary.enabled && !s.classcomp.enabled);
     }
 
     #[test]

@@ -694,7 +694,8 @@ impl Audio {
         self.buf.fill(0);
         let faults = self.faults();
         self.current.render(&mut self.buf[..], CALL_FRAMES);
-        if self.faults() != faults {
+        let faulted = self.faults() != faults;
+        if faulted {
             self.buf.fill(0);
         }
         // the preview player, after the song (`SafeSoundCallback` step 4)
@@ -715,8 +716,14 @@ impl Audio {
                 self.master_l[i] = self.buf[2 * i] as f32 / 32768.0;
                 self.master_r[i] = self.buf[2 * i + 1] as f32 / 32768.0;
             }
-            self.master_rack
-                .process_stereo(&mut self.master_l[..], &mut self.master_r[..]);
+            // the sidechain key: the 808's and the 909's channel of this call (none after a
+            // fault, whose output is silence)
+            let key = (!faulted).then(|| self.current.key(CALL_FRAMES));
+            self.master_rack.process_stereo_keyed(
+                &mut self.master_l[..],
+                &mut self.master_r[..],
+                key,
+            );
             for i in 0..CALL_FRAMES {
                 let l = (self.master_l[i] * 32768.0)
                     .round()

@@ -7,6 +7,7 @@ use eframe::egui::{
 
 use crate::app::App;
 use crate::behavior::{self, Mods};
+use crate::drum_presets;
 use crate::model::{BAR, Event, Panel};
 
 const NAMES_808: [&str; 12] = [
@@ -64,7 +65,8 @@ impl App {
             };
             let mut open = true;
             let label = if editor.row == 2 { "TR-808" } else { "TR-909" };
-            let win_size = Vec2::new(800.0, 470.0);
+            // 900: the top bar holds the preset menu
+            let win_size = Vec2::new(900.0, 470.0);
             let win_pos = egui::Pos2::new(
                 ctx.content_rect().center().x - 760.0 / 2.0 - 120.0,
                 ctx.content_rect().center().y - win_size.y / 2.0,
@@ -157,6 +159,34 @@ impl App {
                 paste_btn.on_hover_text("Paste drum pattern from clipboard");
             } else {
                 paste_btn.on_hover_text("No compatible drum pattern on clipboard");
+            }
+            ui.separator();
+            // the factory presets: read only, loading one is an edit of the current pattern
+            let mut load = None;
+            egui::ComboBox::from_id_salt(("drum_editor_preset", row, editor.serial))
+                .width(150.0)
+                .selected_text("Load preset…")
+                .show_ui(ui, |ui| {
+                    for preset in drum_presets::presets(row) {
+                        if ui.selectable_label(false, preset.name).clicked() {
+                            load = Some(preset);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Factory presets (read only): replace this pattern's steps, length and \
+                     shuffle, and set the machine's knobs",
+                );
+            if let Some(preset) = load {
+                self.panel.load_drum_preset(row, preset);
+                self.doc.modified = true;
+                self.status = Some(format!(
+                    "Loaded the {} preset \"{}\" into Pattern {}",
+                    if is808 { "TR-808" } else { "TR-909" },
+                    preset.name,
+                    behavior::pattern_label(self.panel.rows[row].pattern)
+                ));
             }
         });
         if auto_play_changed {

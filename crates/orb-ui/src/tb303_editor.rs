@@ -49,6 +49,10 @@ pub struct Tb303PianoRollEditor {
     pub last_auto_play: Option<(usize, u8)>,
     /// Whether this editor has copied a compatible piano roll pattern.
     pub clipboard_has: bool,
+    /// The settings of the Random button.
+    pub random: RandomSettings,
+    /// The state of the Random button's generator.
+    pub rng: Rng,
 }
 
 impl Tb303PianoRollEditor {
@@ -63,8 +67,184 @@ impl Tb303PianoRollEditor {
             auto_play: false,
             last_auto_play: None,
             clipboard_has: false,
+            random: RandomSettings::default(),
+            rng: Rng::from_time(serial as u64 ^ ((synth as u64) << 32)),
         }
     }
+}
+
+/// The scales the Random button picks its notes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scale {
+    Chromatic,
+    Major,
+    Minor,
+    MinorPentatonic,
+    Phrygian,
+}
+
+impl Scale {
+    pub const ALL: [Scale; 5] = [
+        Scale::Chromatic,
+        Scale::Major,
+        Scale::Minor,
+        Scale::MinorPentatonic,
+        Scale::Phrygian,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Scale::Chromatic => "Chromatic",
+            Scale::Major => "Major",
+            Scale::Minor => "Minor",
+            Scale::MinorPentatonic => "Minor pent.",
+            Scale::Phrygian => "Phrygian",
+        }
+    }
+
+    /// The semitones above the root that belong to the scale.
+    fn degrees(self) -> &'static [u8] {
+        match self {
+            Scale::Chromatic => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            Scale::Major => &[0, 2, 4, 5, 7, 9, 11],
+            Scale::Minor => &[0, 2, 3, 5, 7, 8, 10],
+            Scale::MinorPentatonic => &[0, 3, 5, 7, 10],
+            Scale::Phrygian => &[0, 1, 3, 5, 7, 8, 10],
+        }
+    }
+
+    /// Whether `pitch` (0..=36) is in the scale built on `root` (0..12, C to B).
+    pub fn contains(self, root: u8, pitch: u8) -> bool {
+        let degree = (pitch + 12 - root % 12) % 12;
+        self.degrees().contains(&degree)
+    }
+}
+
+/// What the Random button generates, in the manner of a step sequencer's random function: each
+/// step of the pattern's length is drawn as a note, a slide rest or a rest, with its accent and
+/// slide, by percentages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RandomSettings {
+    /// The share of steps that play a note (0..=100).
+    pub notes: u8,
+    /// The share of notes with an accent (0..=100).
+    pub accent: u8,
+    /// The share of notes with a slide into the next step (0..=100).
+    pub slide: u8,
+    /// The share of the steps that do not play a note that are slide rests, which hold the
+    /// previous note instead of a silence (0..=100).
+    pub slide_rest: u8,
+    /// The lowest pitch drawn (0..=36, C1 to C4).
+    pub low: u8,
+    /// The highest pitch drawn (0..=36, at least `low`).
+    pub high: u8,
+    pub scale: Scale,
+    /// The scale's root (0..12, C to B).
+    pub root: u8,
+}
+
+impl Default for RandomSettings {
+    fn default() -> Self {
+        Self {
+            notes: 75,
+            accent: 25,
+            slide: 20,
+            slide_rest: 15,
+            low: 12,
+            high: 24,
+            scale: Scale::Minor,
+            root: 0,
+        }
+    }
+}
+
+/// A small generator (SplitMix64): the Random button needs variety, not quality.
+#[derive(Clone, Copy, Debug)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    /// Seeded from the clock, mixed with `salt`.
+    pub fn from_time(salt: u64) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        Self(nanos ^ salt.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A number in `0..n` (`n` > 0).
+    pub fn below(&mut self, n: u32) -> u32 {
+        (((self.next_u64() >> 32) * n as u64) >> 32) as u32
+    }
+
+    /// True `percent` times out of 100.
+    pub fn chance(&mut self, percent: u8) -> bool {
+        self.below(100) < percent.min(100) as u32
+    }
+}
+
+/// One generated step: the pitch (0..=36) and the flags `set_tb303_step` takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RandomStep {
+    pub pitch: u8,
+    pub slide: bool,
+    pub accent: bool,
+    pub rest: bool,
+}
+
+/// Draws the first `len` steps (1..=16) of a pattern. The pitches stay in 0..=36 and in the
+/// scale; a rest is a cleared step (pitch C2, no flags); a slide rest has no accent and slides on,
+/// as the editor draws it in gray; a step that does not play a note never carries an accent.
+pub fn random_steps(settings: &RandomSettings, len: usize, rng: &mut Rng) -> Vec<RandomStep> {
+    let top = TOTAL_PITCHES - 1;
+    let low = settings.low.min(top);
+    let high = settings.high.clamp(low, top);
+    let mut pitches: Vec<u8> = (low..=high)
+        .filter(|&p| settings.scale.contains(settings.root, p))
+        .collect();
+    if pitches.is_empty() {
+        // a range too narrow for the scale: every pitch of the range
+        pitches = (low..=high).collect();
+    }
+    let pitch = |rng: &mut Rng| pitches[rng.below(pitches.len() as u32) as usize];
+    (0..len.clamp(1, 16))
+        .map(|_| {
+            if rng.chance(settings.notes) {
+                RandomStep {
+                    pitch: pitch(rng),
+                    slide: rng.chance(settings.slide),
+                    accent: rng.chance(settings.accent),
+                    rest: false,
+                }
+            } else if rng.chance(settings.slide_rest) {
+                RandomStep {
+                    pitch: pitch(rng),
+                    slide: true,
+                    accent: false,
+                    rest: true,
+                }
+            } else {
+                RandomStep {
+                    pitch: 12,
+                    slide: false,
+                    accent: false,
+                    rest: true,
+                }
+            }
+        })
+        .collect()
 }
 
 /// Total playable semitones on TB-303: 0 (C1, down) to 36 (C4, up).
@@ -107,6 +287,23 @@ pub fn pitch_name(pitch: u8) -> &'static str {
     NAMES.get(pitch as usize).copied().unwrap_or("?")
 }
 
+/// A drop-down list of the pitches of `range` (0..=36) by name.
+fn pitch_combo(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    pitch: &mut u8,
+    range: std::ops::RangeInclusive<u8>,
+) {
+    egui::ComboBox::from_id_salt(id)
+        .width(48.0)
+        .selected_text(pitch_name(*pitch))
+        .show_ui(ui, |ui| {
+            for p in range {
+                ui.selectable_value(pitch, p, pitch_name(p));
+            }
+        });
+}
+
 /// True if pitch is a black key (sharp / accidental).
 pub fn is_black_key(pitch: u8) -> bool {
     const BLACK: [bool; 12] = [
@@ -144,7 +341,8 @@ impl App {
                 "TB-303 II - Note Editor (Piano Roll)"
             };
 
-            let win_size = Vec2::new(760.0, 510.0);
+            // 540: the Random row under the top bar
+            let win_size = Vec2::new(760.0, 540.0);
             let win_pos = egui::Pos2::new(
                 ctx.content_rect().center().x - win_size.x / 2.0 - 120.0,
                 ctx.content_rect().center().y - win_size.y / 2.0,
@@ -155,7 +353,7 @@ impl App {
                 .default_pos(win_pos)
                 .default_size(win_size)
                 .min_size(Vec2::new(580.0, 400.0))
-                .max_size(egui::vec2(ctx.content_rect().size().x - 16.0, 510.0))
+                .max_size(egui::vec2(ctx.content_rect().size().x - 16.0, 540.0))
                 .resizable(true)
                 .show(ctx, |ui| {
                     crate::wood::cheeks(ui, |ui| self.tb303_editor_content(ui, &mut editor));
@@ -375,6 +573,24 @@ impl App {
         }
     }
 
+    /// Fills the steps of a pattern's length with random notes, accents, slides and slide rests;
+    /// the steps past the length keep what they hold.
+    pub(crate) fn randomize_tb303_pattern(
+        &mut self,
+        synth: usize,
+        pattern: usize,
+        settings: &RandomSettings,
+        rng: &mut Rng,
+    ) {
+        if synth >= 2 || pattern >= 32 {
+            return;
+        }
+        let len = self.panel.rows[synth].len[pattern].clamp(1, 16) as usize;
+        for (s, st) in random_steps(settings, len, rng).into_iter().enumerate() {
+            self.set_tb303_step(synth, pattern, s, st.pitch, st.slide, st.accent, st.rest);
+        }
+    }
+
     /// Transposes all active notes in a pattern by `octaves` (-1 or +1).
     pub(crate) fn transpose_tb303_pattern(&mut self, synth: usize, pattern: usize, octaves: i32) {
         if synth >= 2 || pattern >= 32 {
@@ -538,6 +754,84 @@ impl App {
             if let Err(e) = self.settings.save() {
                 self.fail(e);
             }
+        }
+
+        // --- Random: the pattern's steps drawn by percentages, in a range and a scale ---
+        let mut randomize = false;
+        ui.horizontal(|ui| {
+            let r = &mut editor.random;
+            if ui
+                .button("🎲 Random")
+                .on_hover_text(format!(
+                    "Fill the pattern's {} steps with random notes, accents and slides",
+                    self.panel.rows[synth].len[pattern].clamp(1, 16)
+                ))
+                .clicked()
+            {
+                randomize = true;
+            }
+            for (label, value, hover) in [
+                ("Notes", &mut r.notes, "Share of steps that play a note"),
+                ("Accent", &mut r.accent, "Share of notes with an accent"),
+                (
+                    "Slide",
+                    &mut r.slide,
+                    "Share of notes that slide into the next step",
+                ),
+                (
+                    "Slide rest",
+                    &mut r.slide_rest,
+                    "Share of the silent steps that are slide rests (gray), holding the note",
+                ),
+            ] {
+                ui.label(RichText::new(label).color(INK_DIM));
+                ui.add(
+                    egui::DragValue::new(value)
+                        .range(0..=100)
+                        .suffix("%")
+                        .speed(0.5),
+                )
+                .on_hover_text(hover);
+            }
+            ui.separator();
+            ui.label(RichText::new("Range").color(INK_DIM));
+            let (low, high) = (r.low, r.high);
+            pitch_combo(
+                ui,
+                ("tb303_random_low", synth, editor.serial),
+                &mut r.low,
+                0..=high,
+            );
+            ui.label(RichText::new("to").color(INK_DIM));
+            pitch_combo(
+                ui,
+                ("tb303_random_high", synth, editor.serial),
+                &mut r.high,
+                low..=TOTAL_PITCHES - 1,
+            );
+            ui.separator();
+            ui.label(RichText::new("Scale").color(INK_DIM));
+            egui::ComboBox::from_id_salt(("tb303_random_root", synth, editor.serial))
+                .width(44.0)
+                .selected_text(pitch_name(r.root).trim_end_matches('1'))
+                .show_ui(ui, |ui| {
+                    for root in 0..12u8 {
+                        let name = pitch_name(root).trim_end_matches('1');
+                        ui.selectable_value(&mut r.root, root, name);
+                    }
+                });
+            egui::ComboBox::from_id_salt(("tb303_random_scale", synth, editor.serial))
+                .width(90.0)
+                .selected_text(r.scale.name())
+                .show_ui(ui, |ui| {
+                    for scale in Scale::ALL {
+                        ui.selectable_value(&mut r.scale, scale, scale.name());
+                    }
+                });
+        });
+        if randomize {
+            let settings = editor.random;
+            self.randomize_tb303_pattern(synth, pattern, &settings, &mut editor.rng);
         }
 
         ui.add_space(4.0);
@@ -1205,6 +1499,103 @@ mod tests {
         for s in 0..16 {
             assert!(app.panel.synth[0].patterns[0][s].rest);
         }
+    }
+
+    #[test]
+    fn test_random_steps_keep_range_scale_and_flags() {
+        let mut rng = Rng::new(7);
+        for scale in Scale::ALL {
+            for (low, high) in [(0, 36), (12, 24), (30, 36), (5, 5)] {
+                let settings = RandomSettings {
+                    notes: 60,
+                    accent: 50,
+                    slide: 50,
+                    slide_rest: 50,
+                    low,
+                    high,
+                    scale,
+                    root: 9,
+                };
+                for len in [1, 7, 16] {
+                    let steps = random_steps(&settings, len, &mut rng);
+                    assert_eq!(steps.len(), len);
+                    for st in steps {
+                        assert!(st.pitch < TOTAL_PITCHES);
+                        if !st.rest {
+                            assert!((low..=high).contains(&st.pitch));
+                        }
+                        if st.rest {
+                            assert!(!st.accent, "a silent step carries no accent");
+                        }
+                        if st.rest && !st.slide {
+                            assert_eq!(st.pitch, 12, "a rest is a cleared step");
+                        }
+                        let in_scale = (low..=high).any(|p| scale.contains(9, p));
+                        if (!st.rest || st.slide) && in_scale {
+                            assert!(scale.contains(9, st.pitch));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_random_steps_percentages() {
+        let mut rng = Rng::new(1);
+        let all = RandomSettings {
+            notes: 100,
+            accent: 100,
+            slide: 100,
+            slide_rest: 0,
+            ..RandomSettings::default()
+        };
+        assert!(
+            random_steps(&all, 16, &mut rng)
+                .iter()
+                .all(|s| !s.rest && s.accent && s.slide)
+        );
+        let none = RandomSettings {
+            notes: 0,
+            slide_rest: 0,
+            ..all
+        };
+        assert!(
+            random_steps(&none, 16, &mut rng)
+                .iter()
+                .all(|s| s.rest && !s.slide && !s.accent)
+        );
+        let held = RandomSettings {
+            notes: 0,
+            slide_rest: 100,
+            ..all
+        };
+        assert!(
+            random_steps(&held, 16, &mut rng)
+                .iter()
+                .all(|s| s.rest && s.slide && !s.accent)
+        );
+    }
+
+    #[test]
+    fn test_randomize_pattern_fills_only_its_length() {
+        let mut app = App::new(Panel::new(), None);
+        app.set_tb303_step(0, 2, 12, 30, true, true, false);
+        app.panel.step_pattern_len(0, 2, -6);
+        assert_eq!(app.panel.rows[0].len[2], 10);
+        let settings = RandomSettings {
+            notes: 100,
+            ..RandomSettings::default()
+        };
+        app.randomize_tb303_pattern(0, 2, &settings, &mut Rng::new(3));
+        let steps = &app.panel.synth[0].patterns[2];
+        assert!(steps[..10].iter().all(|s| !s.rest));
+        assert_eq!(
+            step_to_pitch(&steps[12]),
+            30,
+            "past the length nothing changes"
+        );
+        assert!(steps[12].slide && steps[12].accent);
     }
 
     #[test]

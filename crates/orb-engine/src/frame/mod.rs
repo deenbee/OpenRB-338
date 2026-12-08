@@ -798,7 +798,14 @@ pub struct Frame {
     /// object (`song+0x30C`, a heap address). Set by [`Engine::render`]; the delay leaves it on
     /// the stack ([`SendEffect::stack_word`]).
     pub out_end: Option<i32>,
+    /// Not in the original: the TR-808's and the TR-909's channel bus of the last block (after
+    /// their inserts, before the fader, the pan and the send), a copy for the Master Rack's
+    /// sidechain (`master_rack`'s ORB-ClassComp). Copying it changes nothing the mix computes.
+    pub key: [Block; 2],
 }
+
+/// The channels whose bus [`Frame::key`] keeps: the TR-808 and the TR-909.
+pub const KEY_CHANNELS: [usize; 2] = [2, 3];
 
 /// `unk_100F012C`: the right channel's float output of a render call (0x10013A3A), at the
 /// preferred base 0x10000000.
@@ -842,6 +849,7 @@ impl Frame {
             blocks: 0,
             stack_word: None,
             out_end: None,
+            key: [[0.0; BLOCK]; 2],
         }
     }
 
@@ -961,6 +969,10 @@ impl Frame {
                     self.stack_word = ins.stack_word(self.stack_word);
                 }
             }
+            // not in the original: the drum machines' bus for the rack's sidechain
+            if let Some(k) = KEY_CHANNELS.iter().position(|&kc| kc == c) {
+                self.key[k] = *bus;
+            }
             // 0x100135FA: the channel's peak meter
             let v = abs_bits(bus[mi]);
             if v > ch.peak {
@@ -1054,6 +1066,11 @@ pub struct Engine {
     pub output: OutputState,
     /// `unk_100E012C`, `unk_100F012C`: the float output of the current call.
     out: [Box<[f32; MAX_FRAMES]>; 2],
+    /// Not in the original: the TR-808's and the TR-909's bus ([`Frame::key`]) of the current
+    /// call, frame for frame with `out` (through the same leftover block), for [`Engine::key`].
+    key_out: [Box<[f32; MAX_FRAMES]>; 2],
+    /// The leftover block's part of [`Engine::key_out`].
+    key_leftover: [Block; 2],
     /// Not in the original: the render calls that ended in a [`Fault`].
     fault: Option<FaultRecord>,
     /// Not in the original: the batch [`Engine::load`] stopped at.
@@ -1101,6 +1118,8 @@ impl Engine {
             frame,
             output: state.output,
             out: [zero_buf(), zero_buf()],
+            key_out: [zero_buf(), zero_buf()],
+            key_leftover: [[0.0; BLOCK]; 2],
             fault: None,
             refused: None,
         }
@@ -1268,6 +1287,9 @@ impl Engine {
                 o[..BLOCK - lp].copy_from_slice(&lo[lp..]);
                 lo[lp..].fill(GUARD);
             }
+            for (o, lo) in self.key_out.iter_mut().zip(&self.key_leftover) {
+                o[..BLOCK - lp].copy_from_slice(&lo[lp..]);
+            }
             pos = BLOCK - lp;
             rem -= pos as i32;
         }
@@ -1296,7 +1318,12 @@ impl Engine {
                 r.calls += 1;
                 return;
             }
-            if !whole {
+            if whole {
+                for (o, k) in self.key_out.iter_mut().zip(&self.frame.key) {
+                    o[pos..pos + BLOCK].copy_from_slice(k);
+                }
+            } else {
+                self.key_leftover = self.frame.key;
                 break;
             }
             pos += BLOCK;
@@ -1312,11 +1339,22 @@ impl Engine {
                 o[pos..pos + k].copy_from_slice(&lo[..k]);
                 lo[..k].fill(GUARD);
             }
+            for (o, lo) in self.key_out.iter_mut().zip(&self.key_leftover) {
+                o[pos..pos + k].copy_from_slice(&lo[..k]);
+            }
         }
         for i in 0..n {
             buf[2 * i] = to_i16(ol[i]);
             buf[2 * i + 1] = to_i16(or[i]);
         }
+    }
+
+    /// Not in the original: the TR-808's and the TR-909's channel bus ([`Frame::key`]) over the
+    /// first `n` frames of the last [`Engine::render`] call, frame for frame with its output: the
+    /// Master Rack's sidechain key. A call that faulted leaves part of it from earlier calls.
+    pub fn key(&self, n: usize) -> [&[f32]; 2] {
+        let n = n.min(MAX_FRAMES);
+        [&self.key_out[0][..n], &self.key_out[1][..n]]
     }
 
     /// Song msg 35 `{1,0}` (`sub_1001E100`).

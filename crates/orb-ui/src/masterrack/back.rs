@@ -1,11 +1,12 @@
 //! The back of the Master Rack (Tab, or the FLIP RACK button), after the back of a hardware
 //! rack: each unit's rear plate at the height of its front, with vents (the EQ a fan, the
-//! bitcrusher a grille over its F38-BCSH chip), a serial sticker, a BYPASS light and its audio
+//! bitcrusher a grille over its F38-BCSH chip, ORB-Rotary its two glowing preamp tubes beside a
+//! perforated grille), a serial sticker, a BYPASS light and its audio
 //! jacks, and the patch cables that carry the signal from unit to
 //! unit in the order the engine processes it (`master_rack.rs`): ReBirth's mix into the input
-//! unit, then the EQ, the vinyl unit, the F38-BCSH bitcrusher, the saturation, the compressor and
-//! the limiter, whose output goes back to the audio output and to the meters. The cables hang on a
-//! curve that sags with their length and sway a little.
+//! unit, then the EQ, the vinyl unit, the F38-BCSH bitcrusher, ORB-Rotary, the saturation, the
+//! compressor, ORB-ClassComp and the limiter, whose output goes back to the audio output and to the
+//! meters. The cables hang on a curve that sags with their length and sway a little.
 
 use eframe::egui::epaint::CubicBezierShape;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, vec2};
@@ -15,13 +16,13 @@ use super::{
 };
 
 /// The units, top to bottom: the header, the meters, the input, the EQ, the vinyl unit, the
-/// bitcrusher, the saturation, the compressor and the limiter (the order of the front,
-/// `rack_ui`).
-pub const UNITS: usize = 9;
+/// bitcrusher, ORB-Rotary, the saturation, the compressor, ORB-ClassComp and the limiter (the
+/// order of the front, `rack_ui`).
+pub const UNITS: usize = 11;
 
 /// The unit heights used until the front has been drawn once.
 pub const DEFAULT_HEIGHTS: [f32; UNITS] = [
-    120.0, 130.0, 150.0, 260.0, 230.0, 200.0, 160.0, 160.0, 170.0,
+    120.0, 130.0, 150.0, 260.0, 230.0, 200.0, 220.0, 160.0, 160.0, 170.0, 170.0,
 ];
 
 /// The names printed on the back plates.
@@ -32,8 +33,10 @@ const NAMES: [&str; UNITS] = [
     "ORB-EQ1",
     "VINYL SIMULATOR",
     "F38-BCSH BITCRUSH",
+    "ORB-ROTARY SPEAKER",
     "TAPE / TRANSFORMER SATURATION",
     "VCA BUS COMPRESSOR",
+    "ORB-CLASSCOMP",
     "ORB-LIMAX",
 ];
 
@@ -42,6 +45,9 @@ const EQ_UNIT: usize = 3;
 
 /// The bitcrusher, whose back has a grille over a window onto its circuit board.
 const CRUSH_UNIT: usize = 5;
+
+/// ORB-Rotary, whose back has its two preamp tubes and a grille.
+const ROTARY_UNIT: usize = 6;
 
 /// The rear plate's color: darker than the front's.
 const BACK_PLATE: Color32 = Color32::from_rgb(0x1c, 0x1d, 0x20);
@@ -82,16 +88,18 @@ fn groups(unit: usize) -> &'static [Group] {
 const LIMITER_UNIT: usize = UNITS - 1;
 
 /// The patch cables: (from unit, its group, to unit, its group, color).
-const CABLES: [(usize, usize, usize, usize, Color32); 9] = [
+const CABLES: [(usize, usize, usize, usize, Color32); 11] = [
     (0, 0, 2, 1, Color32::from_rgb(0xd8, 0x3a, 0x32)),
     (2, 0, 3, 1, Color32::from_rgb(0xe8, 0xb4, 0x2c)),
     (3, 0, 4, 1, Color32::from_rgb(0x3c, 0xa8, 0x4c)),
     (4, 0, 5, 1, Color32::from_rgb(0x34, 0x7c, 0xd8)),
     (5, 0, 6, 1, Color32::from_rgb(0xd0, 0xd0, 0xd0)),
-    (6, 0, 7, 1, Color32::from_rgb(0xe0, 0x74, 0x2a)),
-    (7, 0, 8, 2, Color32::from_rgb(0x9c, 0x5c, 0xd0)),
-    (8, 0, 0, 1, Color32::from_rgb(0xd8, 0x3a, 0x32)),
-    (8, 1, 1, 0, Color32::from_rgb(0x2c, 0xb8, 0xb8)),
+    (6, 0, 7, 1, Color32::from_rgb(0xb8, 0x5c, 0x2c)),
+    (7, 0, 8, 1, Color32::from_rgb(0xe0, 0x74, 0x2a)),
+    (8, 0, 9, 1, Color32::from_rgb(0xd4, 0xb0, 0x48)),
+    (9, 0, 10, 2, Color32::from_rgb(0x9c, 0x5c, 0xd0)),
+    (10, 0, 0, 1, Color32::from_rgb(0xd8, 0x3a, 0x32)),
+    (10, 1, 1, 0, Color32::from_rgb(0x2c, 0xb8, 0xb8)),
 ];
 
 /// The distance between a pair's L and R jacks.
@@ -108,8 +116,10 @@ fn bypassed(rack: &MasterRack) -> [bool; UNITS] {
         off || !s.eq.enabled,
         off || !s.vinyl.enabled,
         off || !s.bitcrush.enabled,
+        off || !s.rotary.enabled,
         off || !s.saturation.enabled,
         off || !s.compressor.enabled,
+        off || !s.classcomp.enabled,
         off || !s.limiter.enabled,
     ]
 }
@@ -128,7 +138,10 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) {
         *plate = r;
         ui.add_space(6.0);
     }
-    let t = ui.input(|i| i.time) as f32;
+    let now = ui.input(|i| i.time);
+    let t = now as f32;
+    // the time since the rack was turned around (none yet: the turn starts this frame)
+    let age = rack.flip_start.map_or(0.0, |s| (now - s).max(0.0)) as f32;
     for (k, &(from, fg, to, tg, color)) in CABLES.iter().enumerate() {
         for side in 0..2 {
             let a = jack_pos(&plates, from, fg, side);
@@ -138,10 +151,44 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) {
             } else {
                 color.gamma_multiply(0.8)
             };
-            cable(ui, a, b, shade, t + k as f32 * 1.3 + side as f32 * 0.4);
+            let phase = k as f32 * 1.3 + side as f32 * 0.4;
+            let swing = if rack.cable_anim {
+                cable_swing(age, t, phase)
+            } else {
+                Swing::default()
+            };
+            cable(ui, a, b, shade, swing);
         }
     }
     ui.ctx().request_repaint();
+}
+
+/// How far a cable's middle is pushed from its rest: down (`sag`) and sideways (`side`), in
+/// points.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Swing {
+    sag: f32,
+    side: f32,
+}
+
+/// The swing of a cable `age` seconds after the rack was turned around, at the time `t`: the
+/// turn throws the cables, which swing out and settle in a damped oscillation of about 2 s
+/// (each cable a little out of step, by `phase`), then keep a slight sway.
+fn cable_swing(age: f32, t: f32, phase: f32) -> Swing {
+    let sway = Swing {
+        sag: 3.0 * (t * 1.1 + phase).sin(),
+        side: 2.0 * (t * 0.7 + phase).sin(),
+    };
+    // settled (also the rack never turned: `age` infinite, whose cosine is no number)
+    if age.is_nan() || age >= 8.0 {
+        return sway;
+    }
+    let decay = (-age * 2.2).exp();
+    let w = 7.5 + phase * 0.35;
+    Swing {
+        sag: sway.sag + 70.0 * decay * (age * w + phase * 0.2).cos(),
+        side: sway.side + 45.0 * decay * (age * w * 0.8 + phase).sin(),
+    }
 }
 
 /// The header plate's FLIP TO FRONT button, drawn by hand so it takes no room in the layout
@@ -224,6 +271,15 @@ fn rear_plate(ui: &mut Ui, unit: usize, r: Rect, bypass: bool) {
             egui::pos2(right.max(r.left() + 180.0), r.bottom() - 16.0),
         );
         crush_window(ui, window, !bypass);
+    } else if unit == ROTARY_UNIT {
+        // the same room as the bitcrusher's window, short of the AUDIO OUT jacks
+        let right = r.left() + r.width() * groups(unit)[0].x - PAIR / 2.0 - 44.0;
+        let window = Rect::from_min_max(
+            egui::pos2(r.left() + 26.0, r.top() + 16.0),
+            egui::pos2(right.max(r.left() + 180.0), r.bottom() - 16.0),
+        );
+        let t = ui.input(|i| i.time) as f32;
+        tube_window(&p, window, !bypass, t);
     } else {
         let vent_x = r.left() + 28.0;
         let mut y = r.top() + 16.0;
@@ -311,6 +367,183 @@ fn rear_plate(ui: &mut Ui, unit: usize, r: Rect, bypass: bool) {
             head,
         );
     }
+}
+
+/// The tubes' glow: a warm, half-orange amber.
+const TUBE_GLOW: Color32 = Color32::from_rgb(0xff, 0x8c, 0x2a);
+
+/// ORB-Rotary's window in `r`: a recess with the preamp's two tubes standing in their sockets
+/// (glowing a soft orange while the unit is on, with a slight flicker; dark when bypassed),
+/// behind a perforated grille: the tubes and their light show through the holes.
+fn tube_window(p: &egui::Painter, r: Rect, active: bool, t: f32) {
+    let clip = p.with_clip_rect(r);
+    clip.rect_filled(r, 4.0, Color32::from_rgb(0x0b, 0x0b, 0x0c));
+    // the tubes, side by side in the middle of the recess
+    let tube_w = 40.0f32.min((r.width() - 40.0) / 3.0);
+    let tube_h = (r.height() - 16.0).min(130.0);
+    let gap = tube_w * 0.9;
+    let bottom = r.bottom() - 8.0;
+    let left = r.center().x - tube_w - gap / 2.0;
+    for k in 0..2 {
+        let x = left + k as f32 * (tube_w + gap);
+        let tube = Rect::from_min_max(
+            egui::pos2(x, bottom - tube_h),
+            egui::pos2(x + tube_w, bottom),
+        );
+        tube_shape(&clip, tube, active, t, k as f32);
+    }
+    // the grille over the whole window: a metal sheet with staggered round holes, drawn as a
+    // ring of metal around each hole (the rings meet, so only the holes stay open)
+    let metal = Color32::from_rgb(0x3a, 0x3c, 0x40);
+    let step = 9.0f32;
+    let hole = 3.1f32;
+    // the farthest point of the sheet from a hole is step / sqrt(3) away
+    let outer = step / 3f32.sqrt() + 0.6;
+    let ring = Stroke::new(outer - hole, metal);
+    let mid = (outer + hole) / 2.0;
+    let mut row = 0;
+    let mut y = r.top() + 2.0;
+    while y < r.bottom() + step {
+        let mut x = r.left() + 2.0 + if row % 2 == 1 { step / 2.0 } else { 0.0 };
+        while x < r.right() + step {
+            let c = egui::pos2(x, y);
+            clip.circle_stroke(c, mid, ring);
+            // the inner edge of the hole, lit from above
+            clip.circle_stroke(c, hole, Stroke::new(0.8, Color32::from_black_alpha(120)));
+            x += step;
+        }
+        y += step * 0.866;
+        row += 1;
+    }
+    // a little of the glow spills onto the sheet in front of the tubes
+    if active {
+        let flicker = 0.92 + 0.08 * (t * 9.0).sin();
+        for k in 0..2 {
+            let c = egui::pos2(
+                left + tube_w / 2.0 + k as f32 * (tube_w + gap),
+                bottom - tube_h * 0.45,
+            );
+            for (rad, a) in [(tube_w * 1.6, 0.05), (tube_w * 0.9, 0.07)] {
+                clip.circle_filled(c, rad, TUBE_GLOW.gamma_multiply(a * flicker));
+            }
+        }
+    }
+    // the frame and four rivets
+    p.rect_stroke(
+        r,
+        4.0,
+        Stroke::new(3.0, Color32::from_rgb(0x4a, 0x4c, 0x50)),
+        egui::StrokeKind::Inside,
+    );
+    p.rect_stroke(
+        r.expand(1.0),
+        4.0,
+        Stroke::new(1.0, Color32::from_rgb(0x0a, 0x0a, 0x0b)),
+        egui::StrokeKind::Inside,
+    );
+    for c in [
+        r.left_top() + vec2(6.0, 6.0),
+        r.right_top() + vec2(-6.0, 6.0),
+        r.left_bottom() + vec2(6.0, -6.0),
+        r.right_bottom() + vec2(-6.0, -6.0),
+    ] {
+        p.circle_filled(c, 3.0, Color32::from_rgb(0xa0, 0xa2, 0xa6));
+        p.circle_filled(
+            c + vec2(-0.6, -0.6),
+            1.2,
+            Color32::from_rgb(0xd8, 0xda, 0xde),
+        );
+    }
+}
+
+/// One tube in `r`: the socket, the glass with its top rounded, the plate and the getter, and
+/// the heater's glow. `phase` keeps the two tubes' flicker apart.
+fn tube_shape(p: &egui::Painter, r: Rect, active: bool, t: f32, phase: f32) {
+    let socket = Rect::from_min_max(
+        egui::pos2(r.left() - 3.0, r.bottom() - 10.0),
+        r.right_bottom() + vec2(3.0, 0.0),
+    );
+    let glass = Rect::from_min_max(r.min, egui::pos2(r.right(), socket.top()));
+    let radius = egui::CornerRadius {
+        nw: (r.width() / 2.0) as u8,
+        ne: (r.width() / 2.0) as u8,
+        sw: 2,
+        se: 2,
+    };
+    // the glow behind and in the glass
+    let flicker = 0.9 + 0.06 * (t * 11.0 + phase * 2.3).sin() + 0.04 * (t * 27.0 + phase).sin();
+    let heat = glass.center() + vec2(0.0, glass.height() * 0.12);
+    if active {
+        for (rad, a) in [
+            (r.width() * 1.3, 0.10),
+            (r.width() * 0.9, 0.16),
+            (r.width() * 0.55, 0.28),
+        ] {
+            p.circle_filled(heat, rad, TUBE_GLOW.gamma_multiply(a * flicker));
+        }
+    }
+    p.rect_filled(glass, radius, Color32::from_white_alpha(14));
+    // the plate (anode) and the getter's silver at the top
+    let plate = Rect::from_center_size(
+        glass.center() + vec2(0.0, glass.height() * 0.08),
+        vec2(glass.width() * 0.56, glass.height() * 0.42),
+    );
+    p.rect_filled(plate, 1.5, Color32::from_rgb(0x4a, 0x4a, 0x4e));
+    p.rect_stroke(
+        plate,
+        1.5,
+        Stroke::new(1.0, Color32::from_rgb(0x6a, 0x6a, 0x70)),
+        egui::StrokeKind::Inside,
+    );
+    let getter = Rect::from_min_size(
+        glass.min + vec2(glass.width() * 0.2, 4.0),
+        vec2(glass.width() * 0.6, glass.height() * 0.12),
+    );
+    p.rect_filled(getter, 4.0, Color32::from_rgb(0x58, 0x5a, 0x60));
+    // the heater: a bright filament through the plate's slot
+    let slot = Rect::from_center_size(
+        plate.center(),
+        vec2(plate.width() * 0.3, plate.height() * 0.8),
+    );
+    p.rect_filled(slot, 1.0, Color32::from_rgb(0x14, 0x10, 0x0c));
+    if active {
+        p.rect_filled(
+            slot.shrink(1.0),
+            1.0,
+            TUBE_GLOW.gamma_multiply(0.75 * flicker),
+        );
+        p.line_segment(
+            [
+                slot.center_top() + vec2(0.0, 2.0),
+                slot.center_bottom() - vec2(0.0, 2.0),
+            ],
+            Stroke::new(
+                1.2,
+                Color32::from_rgb(0xff, 0xd8, 0x9a).gamma_multiply(flicker),
+            ),
+        );
+    }
+    // the glass's edge and a highlight
+    p.rect_stroke(
+        glass,
+        radius,
+        Stroke::new(1.0, Color32::from_white_alpha(46)),
+        egui::StrokeKind::Inside,
+    );
+    p.line_segment(
+        [
+            glass.left_top() + vec2(5.0, glass.width() * 0.45),
+            glass.left_bottom() + vec2(5.0, -6.0),
+        ],
+        Stroke::new(2.0, Color32::from_white_alpha(28)),
+    );
+    p.rect_filled(socket, 2.0, Color32::from_rgb(0x22, 0x22, 0x24));
+    p.rect_stroke(
+        socket,
+        2.0,
+        Stroke::new(1.0, Color32::from_rgb(0x44, 0x44, 0x48)),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// The small serial sticker at a plate's bottom right.
@@ -745,17 +978,19 @@ fn warning_label(ui: &Ui, r: Rect, serial: usize) {
 }
 
 /// A patch cable from `a` to `b` in `color`: its shadow, the cable hanging on a curve that sags
-/// with its length (and sways with `phase`), a highlight along it, and a plug at each end.
-fn cable(ui: &Ui, a: Pos2, b: Pos2, color: Color32, phase: f32) {
+/// with its length (pushed off its rest by `swing`), a highlight along it, and a plug at each
+/// end.
+fn cable(ui: &Ui, a: Pos2, b: Pos2, color: Color32, swing: Swing) {
     let p = ui.painter();
     let d = (b - a).length();
-    let sag = (40.0 + d * 0.35).min(240.0) + 3.0 * (phase * 1.1).sin();
+    // the sag never goes above the jacks, however the cable swings
+    let sag = ((40.0 + d * 0.35).min(240.0) + swing.sag).max(10.0);
     let dx = (b.x - a.x) * 0.15;
     let pts = |off: egui::Vec2| {
         [
             a + off,
-            a + vec2(dx, sag) + off,
-            b + vec2(-dx, sag) + off,
+            a + vec2(dx + swing.side, sag) + off,
+            b + vec2(-dx + swing.side, sag) + off,
             b + off,
         ]
     };
@@ -839,8 +1074,8 @@ mod tests {
             assert!(out.contains("OUT") || out.starts_with("FROM"), "{out}");
             assert!(inp.contains("IN") || inp.starts_with("TO"), "{inp}");
         }
-        // REBIRTH -> input -> EQ -> vinyl -> bitcrush -> saturation -> compressor -> limiter ->
-        // output
+        // REBIRTH -> input -> EQ -> vinyl -> bitcrush -> rotary -> saturation -> compressor ->
+        // classcomp -> limiter -> output
         let mut unit = 0;
         let mut path = vec![];
         while let Some(&(_, _, to, _, _)) = CABLES
@@ -853,7 +1088,21 @@ mod tests {
             }
             unit = to;
         }
-        assert_eq!(path, vec![2, 3, 4, 5, 6, 7, 8, 0]);
+        assert_eq!(path, vec![2, 3, 4, 5, 6, 7, 8, 9, 10, 0]);
+    }
+
+    /// Right after a turn the cables swing wide; a few seconds later only the slight sway is
+    /// left.
+    #[test]
+    fn the_cables_settle_after_a_flip() {
+        let wide = (0..20)
+            .map(|k| cable_swing(k as f32 * 0.02, 0.0, 0.0).sag.abs())
+            .fold(0.0, f32::max);
+        assert!(wide > 50.0, "{wide}");
+        for k in 0..50 {
+            let s = cable_swing(4.0 + k as f32 * 0.1, k as f32, 1.0);
+            assert!(s.sag.abs() < 5.0 && s.side.abs() < 4.0, "{s:?}");
+        }
     }
 
     #[test]

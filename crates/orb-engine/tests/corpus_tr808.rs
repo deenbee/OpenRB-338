@@ -97,3 +97,25 @@ fn an_808_snare_export_moves_the_snare_counter_by_9() {
     let c = eng.process_state().drum_counters();
     assert_eq!((c.snare_808, c.bd_808), (9, 0));
 }
+
+/// The Master Rack's sidechain key (`export::export_keyed`, `Engine::key`) changes nothing of
+/// the export: an 808 song's keyed export gives the same samples as the plain one. Its key has
+/// the 808's channel (the snare hits) and nothing on the 909's, which plays no step; and the
+/// key is one frame per exported frame.
+#[test]
+fn the_sidechain_key_carries_the_808_and_leaves_the_export_alone() {
+    let m = manifest();
+    let tables = Arc::new(Tables::new());
+    let e = &m["diag"]["808_snare"];
+    let s = song(e);
+    let idle = e["idle_blocks"].as_u64().unwrap() as u32;
+    let mut plain = Engine::new(tables.clone(), Devices::implemented(Some(samples())));
+    let want = export::export_song(&mut plain, &s, idle).unwrap();
+    let mut keyed = Engine::new(tables, Devices::implemented(Some(samples())));
+    let (got, keys) = export::export_song_keyed(&mut keyed, &s, idle).unwrap();
+    assert_eq!(got, want);
+    assert_eq!(keys.len(), got.len() / 2);
+    let peak = |c: usize| keys.iter().map(|k| k[c].abs()).fold(0.0f32, f32::max);
+    assert!(peak(0) > 0.05, "808 key peak {}", peak(0));
+    assert!(peak(1) < 1e-6, "909 key peak {}", peak(1));
+}

@@ -1160,3 +1160,308 @@ fn high_crush_keeps_the_bass_and_sine_crush_is_smoother() {
     };
     assert!(jump(false) > step * 0.9 && jump(true).abs() < 1e-6);
 }
+
+// ---- ORB-ClassComp --------------------------------------------------------------------------
+
+fn classcomp_rack(f: impl FnOnce(&mut ClassCompSettings)) -> MasterRack {
+    let mut rack = neutral_rack();
+    let c = &mut rack.settings.classcomp;
+    c.enabled = true;
+    c.soft_knee = false;
+    c.attack_ms = 1.0;
+    f(c);
+    rack.recalculate_filters();
+    rack
+}
+
+#[test]
+fn the_new_units_are_off_by_default() {
+    let s = MasterRackSettings::default();
+    assert!(!s.classcomp.enabled && !s.rotary.enabled);
+    let rack = MasterRack::new();
+    assert_eq!(rack.latency_samples(), 0);
+}
+
+#[test]
+fn classcomp_reaches_its_static_curve() {
+    let n = 44_100 * 2;
+    let mut rack = classcomp_rack(|c| {
+        c.threshold_db = -18.0;
+        c.ratio = 4.0;
+    });
+    // peak -6 dBFS: 12 dB over, at 4:1 the reduction at the peak is 9 dB
+    let orig = sine(10f64.powf(-6.0 / 20.0), 997.0, 0.0, n);
+    let (mut l, mut r) = (orig.clone(), orig);
+    run(&mut rack, &mut l, &mut r);
+    let gr = rack.meters.classcomp_gr_db as f64;
+    assert!(gr > 7.0 && gr < 9.1, "gr {gr}");
+    let inp = db(10f64.powf(-6.0 / 20.0) / 2f64.sqrt());
+    assert!(db(rms(&l[n / 2..])) < inp - 4.0);
+}
+
+#[test]
+fn classcomp_at_infinity_holds_the_threshold() {
+    let c = ClassCompSettings {
+        ratio: CLASSCOMP_RATIO_INF,
+        threshold_db: -20.0,
+        soft_knee: false,
+        ..Default::default()
+    };
+    // everything above the threshold is taken away
+    assert!((c.static_gr_db(-5.0) - 15.0).abs() < 1e-9);
+    assert_eq!(c.static_gr_db(-25.0), 0.0);
+    // the soft knee starts earlier and is continuous at the threshold
+    let soft = ClassCompSettings {
+        soft_knee: true,
+        ..c
+    };
+    assert!(soft.static_gr_db(-22.0) > 0.0);
+    assert!((soft.static_gr_db(-20.0) - CLASSCOMP_SOFT_KNEE_DB / 8.0).abs() < 1e-9);
+}
+
+#[test]
+fn classcomp_gains_and_the_sidechain() {
+    let n = 44_100;
+    // below the threshold only the input and output gains act
+    let mut rack = classcomp_rack(|c| {
+        c.threshold_db = 0.0;
+        c.input_db = 6.0;
+        c.output_db = -12.0;
+    });
+    let orig = sine(0.1, 1000.0, 0.0, n);
+    let (mut l, mut r) = (orig.clone(), orig.clone());
+    run(&mut rack, &mut l, &mut r);
+    let change = db(rms(&l[n / 2..])) - db(rms(&orig[n / 2..]));
+    assert!((change + 6.0).abs() < 0.05, "{change}");
+    // a bass tone drives the compressor without the key filter, hardly with it
+    let bass = sine(0.5, 40.0, 0.0, n);
+    let gr = |sidechain| {
+        let mut rack = classcomp_rack(|c| {
+            c.threshold_db = -20.0;
+            c.ratio = 8.0;
+            c.sidechain = sidechain;
+        });
+        let (mut l, mut r) = (bass.clone(), bass.clone());
+        run(&mut rack, &mut l, &mut r);
+        rack.meters.classcomp_gr_db
+    };
+    let (open, keyed) = (gr(false), gr(true));
+    assert!(
+        open > 10.0 && keyed < open - 6.0,
+        "open {open}, keyed {keyed}"
+    );
+    // SOLO plays the key: the bass is mostly gone
+    let mut rack = classcomp_rack(|c| {
+        c.sidechain = true;
+        c.solo = true;
+    });
+    let (mut l, mut r) = (bass.clone(), bass.clone());
+    run(&mut rack, &mut l, &mut r);
+    assert!(db(rms(&l[n / 2..])) < db(rms(&bass[n / 2..])) - 6.0);
+}
+
+// ---- ORB-Rotary -----------------------------------------------------------------------------
+
+fn rotary_rack(f: impl FnOnce(&mut RotarySettings)) -> MasterRack {
+    let mut rack = neutral_rack();
+    rack.settings.rotary.enabled = true;
+    f(&mut rack.settings.rotary);
+    rack.recalculate_filters();
+    rack
+}
+
+#[test]
+fn rotary_dry_is_a_pure_delay_and_counts_in_the_latency() {
+    let mut rack = rotary_rack(|r| r.mix = 0.0);
+    assert_eq!(rack.latency_samples(), ROTARY_DELAY);
+    let n = 4096;
+    let l0 = white(n, 0.3);
+    let r0: Vec<f32> = l0.iter().rev().copied().collect();
+    let (mut l, mut r) = (l0.clone(), r0.clone());
+    run(&mut rack, &mut l, &mut r);
+    for i in ROTARY_DELAY..n {
+        assert_eq!(l[i], l0[i - ROTARY_DELAY], "{i}");
+        assert_eq!(r[i], r0[i - ROTARY_DELAY], "{i}");
+    }
+}
+
+#[test]
+fn rotary_rotors_speed_up_slow_down_and_stop() {
+    let fast = RotarySettings {
+        speed: RotorSpeed::Fast,
+        ..Default::default()
+    };
+    assert_eq!(fast.target_hz(), (HORN_FAST_HZ, DRUM_FAST_HZ));
+    let stop = RotarySettings { stop: true, ..fast };
+    assert_eq!(stop.target_hz(), (0.0, 0.0));
+    let trimmed = RotarySettings {
+        slow_trim: 1.0,
+        ..Default::default()
+    };
+    assert!((trimmed.target_hz().0 - HORN_SLOW_HZ * 2f64.sqrt()).abs() < 1e-9);
+    // the trims reach down to a tenth of the speed (-90 %)
+    let slowest = RotarySettings {
+        slow_trim: -1.0,
+        ..Default::default()
+    };
+    assert!((slowest.target_hz().0 - HORN_SLOW_HZ * 0.1).abs() < 1e-9);
+    assert!((trim_factor(-0.5) - 10f64.powf(-0.5)).abs() < 1e-12);
+    assert_eq!(trim_factor(0.0), 1.0);
+    // the horn turns faster on FAST: count its turns over 2 s
+    let turns = |speed| {
+        let mut rack = rotary_rack(|r| {
+            r.speed = speed;
+            r.accel = 1.0;
+        });
+        let mut total = 0.0;
+        let mut last = rack.meters.rotary_horn;
+        let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+        for _ in 0..(2 * 44_100 / BLOCK) {
+            rack.process_stereo(&mut l, &mut r);
+            total += (rack.meters.rotary_horn - last).rem_euclid(1.0);
+            last = rack.meters.rotary_horn;
+        }
+        total
+    };
+    let (slow, fast) = (turns(RotorSpeed::Slow), turns(RotorSpeed::Fast));
+    assert!(slow > 1.0 && slow < 2.0, "slow {slow}");
+    assert!(fast > slow * 4.0, "fast {fast}, slow {slow}");
+}
+
+/// The times (seconds, to a block) at which ORB-Rotary's speed changes over `secs` seconds.
+fn rotary_switches(rack: &mut MasterRack, secs: usize) -> Vec<f64> {
+    let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+    let mut last = rack.meters.rotary_fast;
+    let mut out = Vec::new();
+    for b in 0..(secs * 44_100 / BLOCK) {
+        rack.process_stereo(&mut l, &mut r);
+        if rack.meters.rotary_fast != last {
+            out.push(((b + 1) * BLOCK) as f64 / 44_100.0);
+            last = rack.meters.rotary_fast;
+        }
+    }
+    out
+}
+
+#[test]
+fn rotary_auto_switches_by_itself_a_random_second_off_its_time() {
+    let mut rack = rotary_rack(|r| r.auto_s = 6.0);
+    let times = rotary_switches(&mut rack, 40);
+    // every 6 s, a second early or late at most: 5 or 6 switches in 40 s, the first from SLOW
+    assert!(times.len() >= 5 && times.len() <= 8, "{times:?}");
+    let mut prev = 0.0;
+    let mut gaps = Vec::new();
+    for &t in &times {
+        let gap = t - prev;
+        assert!((4.9..=7.1).contains(&gap), "gap {gap} in {times:?}");
+        gaps.push(gap);
+        prev = t;
+    }
+    // not like a clock: the waits differ
+    assert!(
+        gaps.windows(2).any(|w| (w[0] - w[1]).abs() > 0.05),
+        "{gaps:?}"
+    );
+    // and a render is the same every time
+    let mut again = rotary_rack(|r| r.auto_s = 6.0);
+    assert_eq!(rotary_switches(&mut again, 40), times);
+    // off, the lever alone sets the speed
+    let mut off = rotary_rack(|_| {});
+    assert!(rotary_switches(&mut off, 20).is_empty());
+}
+
+#[test]
+fn rotary_wet_moves_the_sound_and_stays_finite() {
+    let n = 44_100 * 2;
+    let mut rack = rotary_rack(|r| {
+        r.speed = RotorSpeed::Fast;
+        r.drive = 1.0;
+        r.crunch = true;
+        r.doppler = 1.0;
+        r.mic_distance = 0.0;
+    });
+    let orig = sine(0.5, 3000.0, 0.0, n);
+    let (mut l, mut r) = (orig.clone(), orig.clone());
+    run(&mut rack, &mut l, &mut r);
+    assert!(l.iter().chain(&r).all(|x| x.is_finite() && x.abs() < 4.0));
+    // the horn's swing makes the two mics differ and the level wobble
+    let diff: Vec<f32> = l.iter().zip(&r).map(|(a, b)| a - b).collect();
+    assert!(rms(&diff[n / 2..]) > 0.05, "{}", rms(&diff[n / 2..]));
+    let win = 441;
+    let levels: Vec<f64> = l[n / 2..].chunks(win).map(rms).collect();
+    let lo = levels.iter().copied().fold(f64::MAX, f64::min);
+    let hi = levels.iter().copied().fold(0.0, f64::max);
+    assert!(hi > lo * 1.3, "{lo} {hi}");
+}
+
+#[test]
+fn classcomp_follows_a_drum_machine_key() {
+    let n = 44_100;
+    // a quiet steady tone in the mix, under the threshold; the 909's channel hits hard in the
+    // second half
+    let mix = sine(0.05, 440.0, 0.0, n);
+    let k909: Vec<f32> = (0..n).map(|i| if i >= n / 2 { 0.8 } else { 0.0 }).collect();
+    let k808 = vec![0.0f32; n];
+    let run_keyed = |key: KeySource| {
+        let mut rack = classcomp_rack(|c| {
+            c.threshold_db = -20.0;
+            c.ratio = 8.0;
+            c.key = key;
+        });
+        let (mut l, mut r) = (mix.clone(), mix.clone());
+        for ((cl, cr), (a, b)) in l
+            .chunks_mut(BLOCK)
+            .zip(r.chunks_mut(BLOCK))
+            .zip(k808.chunks(BLOCK).zip(k909.chunks(BLOCK)))
+        {
+            rack.process_stereo_keyed(cl, cr, Some([a, b]));
+        }
+        l
+    };
+    let level = |x: &[f32]| db(rms(x));
+    // keyed by the 909: untouched while it is silent, ducked while it hits
+    let by909 = run_keyed(KeySource::Tr909);
+    assert!((level(&by909[n / 8..n / 2]) - level(&mix[n / 8..n / 2])).abs() < 0.1);
+    assert!(level(&by909[3 * n / 4..]) < level(&mix[3 * n / 4..]) - 10.0);
+    // the 808 is silent: no reduction; nor from the mix, under the threshold
+    for key in [KeySource::Tr808, KeySource::Mix] {
+        let out = run_keyed(key);
+        assert!(
+            (level(&out[3 * n / 4..]) - level(&mix[3 * n / 4..])).abs() < 0.1,
+            "{key:?}"
+        );
+    }
+}
+
+#[test]
+fn the_key_waits_for_the_vinyl_and_rotary_delays() {
+    // a single key click: with the vinyl unit and ORB-Rotary on, the compressor reacts only
+    // after their delays, when the audio they delayed reaches it
+    let n = 4096;
+    let mut rack = classcomp_rack(|c| {
+        c.threshold_db = -30.0;
+        c.ratio = CLASSCOMP_RATIO_INF;
+        c.attack_ms = 0.1;
+        c.key = KeySource::Tr808;
+    });
+    rack.settings.vinyl.enabled = true;
+    rack.settings.rotary.enabled = true;
+    rack.settings.rotary.mix = 0.0;
+    let mut k808 = vec![0.0f32; n];
+    k808[100] = 1.0;
+    let k909 = vec![0.0f32; n];
+    let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+    let mut first_gr = None;
+    for (b, ((cl, cr), (a, z))) in l
+        .chunks_mut(1)
+        .zip(r.chunks_mut(1))
+        .zip(k808.chunks(1).zip(k909.chunks(1)))
+        .enumerate()
+    {
+        rack.process_stereo_keyed(cl, cr, Some([a, z]));
+        if first_gr.is_none() && rack.meters.classcomp_gr_db > 0.0 {
+            first_gr = Some(b);
+        }
+    }
+    assert_eq!(first_gr, Some(100 + VINYL_DELAY + ROTARY_DELAY));
+}
