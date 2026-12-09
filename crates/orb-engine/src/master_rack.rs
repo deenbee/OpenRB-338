@@ -20,6 +20,9 @@
 //! - Lookahead brickwall limiter and maximizer (smoothed gain, true-peak estimate)
 //! - Metering: peak, gain reduction, momentary and short-term loudness (LUFS), phase correlation
 //!
+//! Every knob and switch has a stable key, a range and a curve in the parameter registry
+//! ([`params`]), which also holds the CV input rule ([`params::apply_cv`]).
+//!
 //! # Bypass Rule
 //!
 //! By default, `settings.active` is false. When false, audio passes through completely
@@ -39,6 +42,7 @@
 use std::f64::consts::{LN_2, PI};
 
 mod classcomp;
+pub mod params;
 mod rotary;
 
 pub use classcomp::{

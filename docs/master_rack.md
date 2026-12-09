@@ -156,6 +156,53 @@ válido.
 ORB-Rotary encendido 40 más (`ROTARY_DELAY`). Con el rack en bypass
 es cero. `process_interleaved_i16` compensa la suma (`latency_samples`).
 
+## 3b. Registro de parámetros y regla de CV (`master_rack/params.rs`, task-193)
+
+Cada perilla y cada interruptor de cada unidad tiene una entrada en una tabla estática
+(`orb_engine::master_rack::params`, `params()`), base de los cables de CV de m-8:
+
+- **Clave estable** `<unidad>.<control>`: `input.trim_db`, `eq.band3.freq` (bandas 1 a 6),
+  `eq.low_cut.steep`, `limiter.ceiling_db`, `rotary.fast`, `classcomp.key`... Es lo que guardan
+  los archivos y los cables: **una clave no cambia ni desaparece nunca** (el test
+  `keys_never_change` tiene la lista congelada; un control nuevo agrega su clave al final).
+  `ParamId` es solo un índice de esta compilación (`ParamId::from_key`), no se guarda.
+- Por entrada: la **unidad** (`Unit`, con el nombre de su placa), la **etiqueta corta del jack**
+  (hasta 10 caracteres, única en su unidad), el **tipo** (`Continuous`, `Switch`,
+  `Stepped { steps }`), el **rango** en sus unidades y la **curva** (`Linear`, `Log`, o
+  `ClassCompRatio`: la de la perilla RATIO, logarítmica entre las marcas 1, 2, 4, 16 e ∞:1, con
+  ∞:1 desde 0,999). Los rangos y curvas son los de las perillas de la ventana, no los límites
+  más anchos del lector `.rbr`.
+- `get`/`set` en sus unidades (f64; un `set` es una sola escritura f32, limitada al rango; un
+  interruptor se enciende desde 0,5, un selector toma el paso más cercano; NaN no escribe) y
+  `get_norm`/`set_norm` por la posición 0..1 en su curva (los extremos dan `min` y `max`
+  exactos).
+- Casos especiales: el RELEASE del compresor son dos entradas, `compressor.release_ms` (lee
+  200 ms con AUTO, y bloqueado: un `set` no escribe) y `compressor.release_auto` (el
+  `release_ms` negativo); `rotary.auto_s` es la perilla AUTO entera, 4,6–30 s, con OFF
+  (`auto_s = 0`) por debajo de 4,8 s; `rotary.fast` es la palanca (`RotorSpeed`); los enums
+  (destino M/S de cada banda, cápsula, modo del bitcrusher, llave de ORB-ClassComp) son
+  selectores.
+- **Excluido** (`NOT_CV_TARGETS`): solo `active`, el POWER del rack: el bypass es el sonido del
+  original bit a bit y un cable no saca ni mete el rack en la señal. Los ON de cada unidad sí
+  son destinos.
+
+**Regla de CV** (`apply_cv(settings, id, cv, trim, &mut CvHold) -> valor`, la decisión
+task-191): `cv` y `trim` van de −1 a 1 (el trim, −100 a +100 %), `u = cv · trim`, y `settings`
+es la posición del panel.
+
+- Continuo: posición = posición de la perilla + `u` (el rango entero en su curva), limitada a
+  0..1, y de vuelta a su valor.
+- Interruptor: invertido respecto del panel mientras `u` pasa de `CV_SWITCH_ON` (0,25), hasta
+  que baja de `CV_SWITCH_OFF` (0,15). Con el trim por defecto (50 %) un LFO conmuta por encima
+  de cv 0,5; con trim negativo conmuta en la mitad negativa.
+- Selector: la regla continua en pasos, y el paso se mantiene hasta que la posición pasa
+  `CV_STEP_HYSTERESIS` (0,1 paso) más allá del punto medio hacia el siguiente.
+- El estado (interruptor invertido, paso retenido) es un `CvHold` que guarda quien llama, uno
+  por cable (task-194 lo corre cada 32 muestras); se reinicia al enchufar o al empezar a
+  renderizar.
+
+El registro no se usa todavía fuera de sus tests: no cambia el audio.
+
 ## 4. Exportación (WAV, FLAC, OGG)
 
 `File > Export` renderiza la canción con el motor original (lo mismo que `orb render`) y:
@@ -266,6 +313,11 @@ El DSP es Rust puro y determinista (sin dependencias de plataforma).
   con su respuesta (más de 1 dB de diferencia en alguna banda), el wow mueve la afinación, y la
   desafinación medida en los cruces por cero de un tono de 1 kHz es de ≈1,2 % con WOW al máximo,
   ≈0,6 % con FLUTTER al máximo y nula con las dos a cero.
+- Registro (`master_rack/params/tests.rs`): tabla bien formada, claves congeladas, ida y
+  vuelta de cada control por su valor normalizado, límites de rango, casos especiales, la regla
+  de CV en cv −1/0/+1 y trim −100/0/+100 % para continuos, interruptores y selectores (con la
+  histéresis), y un test que recorre los campos de `MasterRackSettings` (su forma `Debug`) y
+  falla si uno no tiene entrada ni está en `NOT_CV_TARGETS`.
 - UI: `rack_file` (ida y vuelta, rangos, errores, ruta hermana, archivo real) y `masterrack`
   (presets en rango y exportables a `.rbr`, presets del EQ en rango, con nombre único, que
   cambian la respuesta y se reconocen aunque el EQ esté apagado, mapeo de perillas y del
