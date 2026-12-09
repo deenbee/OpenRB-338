@@ -19,6 +19,7 @@
 //! fail on a settings field that no row reaches and that is not in [`NOT_CV_TARGETS`], and on
 //! a key that changed or disappeared.
 
+use super::lfo::{LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ, LFO_SHUFFLE_MAX, SYNC_DIVISIONS, Waveform};
 use super::{
     AUTO_MAX_S, AUTO_MIN_S, CLASSCOMP_RATIO_INF, Cartridge, CrushMode, EqTarget, KeySource,
     MasterRackSettings, RotorSpeed,
@@ -27,6 +28,8 @@ use super::{
 /// The Master Rack's units, top to bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Unit {
+    /// ORB-LFO2000, at the top under the meters: its own controls (task-194).
+    Lfo,
     Input,
     SubClean,
     Eq,
@@ -42,7 +45,8 @@ pub enum Unit {
 
 impl Unit {
     /// Every unit, in the order of the rack.
-    pub const ALL: [Unit; 11] = [
+    pub const ALL: [Unit; 12] = [
+        Unit::Lfo,
         Unit::Input,
         Unit::SubClean,
         Unit::Eq,
@@ -59,6 +63,7 @@ impl Unit {
     /// The first part of its controls' keys (`eq` in `eq.band3.freq`).
     pub fn key(self) -> &'static str {
         match self {
+            Unit::Lfo => "lfo",
             Unit::Input => "input",
             Unit::SubClean => "sub_clean",
             Unit::Eq => "eq",
@@ -76,6 +81,7 @@ impl Unit {
     /// The name on its plate.
     pub fn name(self) -> &'static str {
         match self {
+            Unit::Lfo => "ORB-LFO2000",
             Unit::Input => "INPUT",
             Unit::SubClean => "SUB CLEAN",
             Unit::Eq => "ORB-EQ1",
@@ -140,9 +146,19 @@ pub const CV_SWITCH_OFF: f64 = 0.15;
 pub const CV_STEP_HYSTERESIS: f64 = 0.1;
 
 /// The fields of [`MasterRackSettings`] that are not CV targets, as paths of its `Debug`
-/// form: `active`, the rack's POWER (bypass is the original's sound bit for bit, and a cable
-/// cannot switch the rack in and out of the signal).
-pub const NOT_CV_TARGETS: &[&str] = &["active"];
+/// form (a path covers the fields under it): `active`, the rack's POWER (bypass is the
+/// original's sound bit for bit, and a cable cannot switch the rack in and out of the signal),
+/// and `cables`, the patch itself.
+pub const NOT_CV_TARGETS: &[&str] = &["active", "cables"];
+
+/// Whether the settings field at `path` (a path of the `Debug` form) is in
+/// [`NOT_CV_TARGETS`], itself or under one of them.
+pub fn is_excluded(path: &str) -> bool {
+    NOT_CV_TARGETS.iter().any(|ex| {
+        path.strip_prefix(ex)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+    })
+}
 
 type Settings = MasterRackSettings;
 
@@ -535,9 +551,132 @@ const EQ_BAND_ROWS: [[Param; 5]; 6] = [
     ),
 ];
 
+/// The nine controls of LFO `$i` (0-based), keys `lfo.lfo<n>.*`, labels `<n> ...`.
+macro_rules! lfo_rows {
+    ($i:literal, $k_on:literal, $k_rate:literal, $k_sync:literal, $k_div:literal,
+     $k_wave:literal, $k_level:literal, $k_phase:literal, $k_shuffle:literal, $k_lag:literal,
+     $on:literal, $rate:literal, $sync:literal, $div:literal, $wave:literal, $level:literal,
+     $phase:literal, $shuffle:literal, $lag:literal) => {
+        [
+            switch!($k_on, Lfo, $on, lfo.lfo[$i].on),
+            knob!(
+                $k_rate,
+                Lfo,
+                $rate,
+                LFO_RATE_MIN_HZ as f64,
+                LFO_RATE_MAX_HZ as f64,
+                Log,
+                lfo.lfo[$i].rate_hz
+            ),
+            switch!($k_sync, Lfo, $sync, lfo.lfo[$i].sync),
+            Param {
+                key: $k_div,
+                unit: Unit::Lfo,
+                label: $div,
+                kind: Kind::Stepped {
+                    steps: SYNC_DIVISIONS.len() as u8,
+                },
+                min: 0.0,
+                max: (SYNC_DIVISIONS.len() - 1) as f64,
+                curve: Curve::Linear,
+                access: Access::Custom(
+                    |s| f64::from(s.lfo.lfo[$i].division),
+                    |s, v| s.lfo.lfo[$i].division = v as u8,
+                ),
+            },
+            stepped!($k_wave, Lfo, $wave, Waveform::ALL, lfo.lfo[$i].waveform),
+            knob!($k_level, Lfo, $level, 0.0, 1.0, Linear, lfo.lfo[$i].level),
+            knob!(
+                $k_phase,
+                Lfo,
+                $phase,
+                0.0,
+                360.0,
+                Linear,
+                lfo.lfo[$i].phase_deg
+            ),
+            knob!(
+                $k_shuffle,
+                Lfo,
+                $shuffle,
+                0.0,
+                LFO_SHUFFLE_MAX as f64,
+                Linear,
+                lfo.lfo[$i].shuffle
+            ),
+            knob!($k_lag, Lfo, $lag, 0.0, 1.0, Linear, lfo.lfo[$i].lag),
+        ]
+    };
+}
+
+const LFO_ROWS: [[Param; 9]; 2] = [
+    lfo_rows!(
+        0,
+        "lfo.lfo1.on",
+        "lfo.lfo1.rate_hz",
+        "lfo.lfo1.sync",
+        "lfo.lfo1.division",
+        "lfo.lfo1.waveform",
+        "lfo.lfo1.level",
+        "lfo.lfo1.phase_deg",
+        "lfo.lfo1.shuffle",
+        "lfo.lfo1.lag",
+        "1 ON",
+        "1 RATE",
+        "1 SYNC",
+        "1 DIV",
+        "1 WAVE",
+        "1 LEVEL",
+        "1 PHASE",
+        "1 SHUFFLE",
+        "1 LAG"
+    ),
+    lfo_rows!(
+        1,
+        "lfo.lfo2.on",
+        "lfo.lfo2.rate_hz",
+        "lfo.lfo2.sync",
+        "lfo.lfo2.division",
+        "lfo.lfo2.waveform",
+        "lfo.lfo2.level",
+        "lfo.lfo2.phase_deg",
+        "lfo.lfo2.shuffle",
+        "lfo.lfo2.lag",
+        "2 ON",
+        "2 RATE",
+        "2 SYNC",
+        "2 DIV",
+        "2 WAVE",
+        "2 LEVEL",
+        "2 PHASE",
+        "2 SHUFFLE",
+        "2 LAG"
+    ),
+];
+
 /// The table. Ranges and curves are the front panel's (crates/orb-ui/src/masterrack.rs and
 /// masterrack/*.rs); keys never change once added.
 static PARAMS: &[Param] = &[
+    // ORB-LFO2000 (task-191: its controls; task-194: their rows)
+    LFO_ROWS[0][0],
+    LFO_ROWS[0][1],
+    LFO_ROWS[0][2],
+    LFO_ROWS[0][3],
+    LFO_ROWS[0][4],
+    LFO_ROWS[0][5],
+    LFO_ROWS[0][6],
+    LFO_ROWS[0][7],
+    LFO_ROWS[0][8],
+    LFO_ROWS[1][0],
+    LFO_ROWS[1][1],
+    LFO_ROWS[1][2],
+    LFO_ROWS[1][3],
+    LFO_ROWS[1][4],
+    LFO_ROWS[1][5],
+    LFO_ROWS[1][6],
+    LFO_ROWS[1][7],
+    LFO_ROWS[1][8],
+    knob!("lfo.cross", Lfo, "2>1 RATE", -1.0, 1.0, Linear, lfo.cross),
     // INPUT
     knob!(
         "input.trim_db",

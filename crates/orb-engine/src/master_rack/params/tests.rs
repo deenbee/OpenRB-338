@@ -116,6 +116,26 @@ const FROZEN_KEYS: &[&str] = &[
     "limiter.true_peak",
     "limiter.soft_clip",
     "limiter.soft_clip_amount",
+    // task-194: ORB-LFO2000
+    "lfo.lfo1.on",
+    "lfo.lfo1.rate_hz",
+    "lfo.lfo1.sync",
+    "lfo.lfo1.division",
+    "lfo.lfo1.waveform",
+    "lfo.lfo1.level",
+    "lfo.lfo1.phase_deg",
+    "lfo.lfo1.shuffle",
+    "lfo.lfo1.lag",
+    "lfo.lfo2.on",
+    "lfo.lfo2.rate_hz",
+    "lfo.lfo2.sync",
+    "lfo.lfo2.division",
+    "lfo.lfo2.waveform",
+    "lfo.lfo2.level",
+    "lfo.lfo2.phase_deg",
+    "lfo.lfo2.shuffle",
+    "lfo.lfo2.lag",
+    "lfo.cross",
 ];
 
 fn id(key: &str) -> ParamId {
@@ -182,6 +202,12 @@ fn varied() -> MasterRackSettings {
     let l = &mut s.limiter;
     (l.enabled, l.boost_db, l.ceiling_db, l.release_ms) = (false, 7.0, -2.2, 125.0);
     (l.true_peak, l.soft_clip, l.soft_clip_amount) = (false, true, 0.9);
+    for (i, o) in s.lfo.lfo.iter_mut().enumerate() {
+        (o.on, o.rate_hz, o.sync, o.division) = (i == 1, 0.3 + 7.0 * i as f32, i == 0, 5 + i as u8);
+        (o.waveform, o.level, o.phase_deg) = (Waveform::ALL[3 + i], 0.6, 45.0 + 90.0 * i as f32);
+        (o.shuffle, o.lag) = (0.2 + 0.3 * i as f32, 0.7 - 0.5 * i as f32);
+    }
+    s.lfo.cross = -0.35;
     s
 }
 
@@ -458,12 +484,15 @@ fn a_field_without_a_control_or_an_exclusion_fails() {
     // the paths really are the settings' fields
     assert!(all.contains_key("eq.bands[2].freq"));
     assert!(all.contains_key("rotary.speed"));
+    assert!(all.contains_key("lfo.lfo[1].phase_deg"));
     for path in NOT_CV_TARGETS {
         assert!(
-            all.contains_key(*path),
+            all.keys().any(|p| is_excluded(p) && p.starts_with(path)),
             "the exclusion {path} is not a field"
         );
     }
+    assert!(is_excluded("cables.cables[3]") && is_excluded("active"));
+    assert!(!is_excluded("activeness") && !is_excluded("eq.enabled"));
     let mut reached = BTreeSet::new();
     for p in params() {
         let mut values = vec![p.min, p.max];
@@ -485,13 +514,13 @@ fn a_field_without_a_control_or_an_exclusion_fails() {
     }
     for path in all.keys() {
         assert!(
-            reached.contains(path) || NOT_CV_TARGETS.contains(&path.as_str()),
+            reached.contains(path) || is_excluded(path),
             "the settings field {path} has no registry entry and is not in NOT_CV_TARGETS"
         );
     }
-    for path in NOT_CV_TARGETS {
+    for path in &reached {
         assert!(
-            !reached.contains(*path),
+            !is_excluded(path),
             "{path} is excluded but a control writes it"
         );
     }

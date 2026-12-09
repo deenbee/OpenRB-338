@@ -697,6 +697,9 @@ impl Audio {
         // a faulting call writes nothing (`Engine::fault`): silence rather than the last call
         self.buf.fill(0);
         let faults = self.faults();
+        // the song's tempo and position before this call renders, for ORB-LFO2000's sync
+        let seq = &self.current.frame.seq;
+        let (song_tempo, song_ticks) = (seq.globals.tempo, seq.pos);
         let [k808, k909] = &mut self.key;
         self.current.render_keyed(
             &mut self.buf[..],
@@ -721,6 +724,9 @@ impl Audio {
         if self.master_rack.settings.active {
             // the vinyl unit's record turns while the song plays
             self.master_rack.transport_playing = self.current.playing();
+            // a synced LFO follows the song's tempo and position
+            self.master_rack.song_tempo = song_tempo;
+            self.master_rack.song_ticks = song_ticks;
             for i in 0..CALL_FRAMES {
                 self.master_l[i] = self.buf[2 * i] as f32 / 32768.0;
                 self.master_r[i] = self.buf[2 * i + 1] as f32 / 32768.0;

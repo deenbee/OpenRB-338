@@ -23,6 +23,18 @@
 //! Every knob and switch has a stable key, a range and a curve in the parameter registry
 //! ([`params`]), which also holds the CV input rule ([`params::apply_cv`]).
 //!
+//! # Modulation
+//!
+//! ORB-LFO2000 (`lfo.rs`, [`LfoUnitSettings`]) runs two LFOs whose CV outputs are patched
+//! with cables ([`CvPatch`] in [`MasterRackSettings::cables`]) into the controls of the
+//! registry. Per control block of [`LFO_BLOCK`] samples (a grid from the start of the
+//! render) the rack computes the LFOs, builds an effective copy of the settings with
+//! [`params::apply_cv`] on each patched control (the user's settings are never written), and
+//! recalculates only the filters whose parameters moved. With no cable the audio is the one of
+//! the panel's settings, sample for sample as without the unit. A synced LFO follows the song
+//! position and tempo the caller sets per call ([`MasterRack::song_ticks`],
+//! [`MasterRack::song_tempo`]).
+//!
 //! # Bypass Rule
 //!
 //! By default, `settings.active` is false. When false, audio passes through completely
@@ -42,6 +54,7 @@
 use std::f64::consts::{LN_2, PI};
 
 mod classcomp;
+mod lfo;
 pub mod params;
 mod rotary;
 
@@ -49,6 +62,13 @@ pub use classcomp::{
     CLASSCOMP_KEY_HZ, CLASSCOMP_RATIO_INF, CLASSCOMP_SOFT_KNEE_DB, ClassCompSettings, KeySource,
 };
 use classcomp::{ClassComp, ClassCompParams};
+pub use lfo::{
+    CV_DEFAULT_TRIM, CvCable, CvOutput, CvPatch, LFO_BLOCK, LFO_LAG_MAX_S, LFO_RATE_MAX_HZ,
+    LFO_RATE_MIN_HZ, LFO_SEED, LFO_SHUFFLE_MAX, LfoSettings, LfoUnitSettings, PatchError,
+    SYNC_DIVISIONS, SYNC_QUARTER, SyncDivision, TICKS_PER_BAR, Waveform,
+};
+use lfo::{Clock, Lfo};
+use params::{CvHold, ParamId};
 pub use rotary::{
     AUTO_JITTER_S, AUTO_MAX_S, AUTO_MIN_S, DRUM_FAST_HZ, DRUM_SLOW_HZ, HORN_FAST_HZ, HORN_SLOW_HZ,
     ROTARY_DELAY, RotarySettings, RotorSpeed, trim_factor,
@@ -517,11 +537,17 @@ pub struct MasterRackSettings {
     pub compressor: BusCompressorSettings,
     pub classcomp: ClassCompSettings,
     pub limiter: LimiterSettings,
+    /// ORB-LFO2000: two LFOs (CV only, no audio).
+    pub lfo: LfoUnitSettings,
+    /// The CV cables from ORB-LFO2000's outputs into the controls (none by default).
+    pub cables: CvPatch,
 }
 
 impl Default for MasterRackSettings {
     fn default() -> Self {
         Self {
+            lfo: LfoUnitSettings::default(),
+            cables: CvPatch::default(),
             active: false, // MUST BE FALSE BY DEFAULT FOR ALL RBS FILES
             input_trim_db: 0.0,
             sub_clean: SubCleanSettings::default(),
@@ -534,6 +560,38 @@ impl Default for MasterRackSettings {
             compressor: BusCompressorSettings::default(),
             classcomp: ClassCompSettings::default(),
             limiter: LimiterSettings::default(),
+        }
+    }
+}
+
+/// Which of the units that delay the audio are in the signal path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DelayPaths {
+    pub vinyl: bool,
+    pub rotary: bool,
+    pub limiter: bool,
+}
+
+/// The ON switches whose units delay the audio (the vinyl unit, ORB-Rotary, the limiter).
+const DELAY_SWITCH_KEYS: [&str; 3] = ["vinyl.enabled", "rotary.enabled", "limiter.enabled"];
+
+impl MasterRackSettings {
+    /// The units that delay the audio and are in the path: those that are on, and those whose
+    /// ON switch a CV cable drives. Such a unit stays in the path while the cable switches it
+    /// off (its dry signal goes through the same delay), so a cable never moves the timeline:
+    /// the rack's latency, the sidechain key's delay and the export's compensation stay put.
+    pub fn delay_paths(&self) -> DelayPaths {
+        let mut cabled = [false; 3];
+        for c in self.cables.cables() {
+            let key = c.to.key();
+            for (flag, k) in cabled.iter_mut().zip(DELAY_SWITCH_KEYS) {
+                *flag |= key == k;
+            }
+        }
+        DelayPaths {
+            vinyl: self.vinyl.enabled || cabled[0],
+            rotary: self.rotary.enabled || cabled[1],
+            limiter: self.limiter.enabled || cabled[2],
         }
     }
 }
@@ -572,11 +630,30 @@ pub struct MasterRackMeters {
     /// Whether ORB-Rotary's rotors head for the fast speed (the lever, or the automatic switch
     /// when it is on), for the lever.
     pub rotary_fast: bool,
+    /// ORB-LFO2000: each LFO's output in the last control block (-1.0 to 1.0, after LEVEL and
+    /// LAG; 0 when off), for its LEDs, and the LFO 1+2 sum jack's.
+    pub lfo: [f32; 2],
+    pub lfo_sum: f32,
+    /// Per output jack ([`CvOutput::index`]), its cable's control and that control's
+    /// effective normalized value (0.0 to 1.0 on its curve) in the last control block, for
+    /// the rings on the front knobs. `None` for a jack without a cable.
+    pub cv: [Option<CvMeter>; CvOutput::COUNT],
+}
+
+/// A modulated control in [`MasterRackMeters::cv`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CvMeter {
+    pub to: ParamId,
+    /// The effective value's position on the control's curve (0.0 to 1.0).
+    pub norm: f32,
 }
 
 impl Default for MasterRackMeters {
     fn default() -> Self {
         Self {
+            lfo: [0.0; 2],
+            lfo_sum: 0.0,
+            cv: [None; CvOutput::COUNT],
             input_peak_l: 0.0,
             input_peak_r: 0.0,
             output_peak_l: 0.0,
@@ -1306,6 +1383,52 @@ impl Vinyl {
     }
 }
 
+/// The meters' accumulators over one call (its control blocks add to them in order).
+#[derive(Debug, Clone, Copy, Default)]
+struct Acc {
+    in_pk_l: f32,
+    in_pk_r: f32,
+    out_pk_l: f32,
+    out_pk_r: f32,
+    max_comp_gr: f32,
+    max_lim_gr: f32,
+    crush_pk: f32,
+    max_cc_gr: f32,
+    sum_ll: f64,
+    sum_rr: f64,
+    sum_lr: f64,
+}
+
+/// Where the song is for the offline path ([`process_interleaved_i16_keyed`]): its tempo
+/// (BPM * 1000) and the position of the first frame, in ticks (the sequencer's position before
+/// the first block renders: the loop start for the export).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SongTransport {
+    pub tempo: u32,
+    pub start_ticks: f64,
+}
+
+impl Default for SongTransport {
+    /// 120 BPM from the song's start.
+    fn default() -> Self {
+        Self {
+            tempo: 120_000,
+            start_ticks: 0.0,
+        }
+    }
+}
+
+impl SongTransport {
+    /// The export's: the song's tempo from its loop start ([`crate::frame::export`] locates
+    /// there; a negative tick is 0).
+    pub fn export(globals: &crate::song::Globals) -> Self {
+        Self {
+            tempo: globals.tempo,
+            start_ticks: (globals.loop_start as i32).max(0) as f64,
+        }
+    }
+}
+
 /// The stateful Master Rack processor.
 #[derive(Debug, Clone)]
 pub struct MasterRack {
@@ -1314,6 +1437,31 @@ pub struct MasterRack {
     /// Whether the transport plays: the vinyl unit's record turns and makes its noise only
     /// then. The player sets it every call; an offline render leaves it true.
     pub transport_playing: bool,
+    /// The song's tempo, BPM * 1000, and its position in ticks at the first frame of the next
+    /// call (the sequencer's position before the call renders): a synced LFO follows them.
+    /// The player sets them every call, the export per chunk ([`SongTransport`]); within a
+    /// call the position moves on at the tempo while the transport plays.
+    pub song_tempo: u32,
+    pub song_ticks: f64,
+
+    // ORB-LFO2000 and the CV cables
+    lfo: Lfo,
+    /// The LFO controls the LFOs ran with in the last control block (the panel's, or modulated
+    /// by a cable in the block before).
+    lfo_settings: LfoUnitSettings,
+    /// The samples left in the current control block (0: a block starts with the next sample).
+    ctl_left: usize,
+    /// The effective settings of the current control block, when cables are plugged.
+    eff: MasterRackSettings,
+    eff_valid: bool,
+    /// The settings the filters' coefficients were computed from.
+    filters_for: MasterRackSettings,
+    /// Per output jack: the state of its cable's CV input, and the cable it belongs to (a
+    /// new cable starts from a fresh state).
+    cv_hold: [CvHold; CvOutput::COUNT],
+    cv_cables: [Option<CvCable>; CvOutput::COUNT],
+    /// Whether the transport played in the last call (play from the start resets the LFOs).
+    was_playing: bool,
 
     // Vinyl simulator
     vinyl: Vinyl,
@@ -1406,6 +1554,17 @@ impl Default for MasterRack {
             settings: MasterRackSettings::default(),
             meters: MasterRackMeters::default(),
             transport_playing: true,
+            song_tempo: 120_000,
+            song_ticks: 0.0,
+            lfo: Lfo::default(),
+            lfo_settings: LfoUnitSettings::default(),
+            ctl_left: 0,
+            eff: MasterRackSettings::default(),
+            eff_valid: false,
+            filters_for: MasterRackSettings::default(),
+            cv_hold: [CvHold::default(); CvOutput::COUNT],
+            cv_cables: [None; CvOutput::COUNT],
+            was_playing: false,
             vinyl: Vinyl::default(),
             vinyl_was_on: false,
             crush_hold: [0.0; 2],
@@ -1474,19 +1633,18 @@ impl MasterRack {
     }
 
     /// The delay the rack adds to the audio, in samples, while the rack is active: the limiter's
-    /// lookahead when the limiter is on, plus [`VINYL_DELAY`] when the vinyl unit is on.
+    /// lookahead when the limiter is on, plus [`VINYL_DELAY`] when the vinyl unit is on and
+    /// [`ROTARY_DELAY`] when ORB-Rotary is. A unit whose ON switch a CV cable drives counts as
+    /// on ([`MasterRackSettings::delay_paths`]): the latency stays the same while it toggles.
     pub fn latency_samples(&self) -> usize {
         let s = &self.settings;
         if !s.active {
             return 0;
         }
-        let limiter = if s.limiter.enabled {
-            LOOKAHEAD_SAMPLES
-        } else {
-            0
-        };
-        let vinyl = if s.vinyl.enabled { VINYL_DELAY } else { 0 };
-        let rotary = if s.rotary.enabled { ROTARY_DELAY } else { 0 };
+        let p = s.delay_paths();
+        let limiter = if p.limiter { LOOKAHEAD_SAMPLES } else { 0 };
+        let vinyl = if p.vinyl { VINYL_DELAY } else { 0 };
+        let rotary = if p.rotary { ROTARY_DELAY } else { 0 };
         limiter + vinyl + rotary
     }
 
@@ -1554,25 +1712,67 @@ impl MasterRack {
         self.lufs_part_n = 0;
         self.correlation = 0.0;
         self.meters = MasterRackMeters::default();
+        self.reset_modulation();
+        self.was_playing = false;
+    }
+
+    /// Back to the start of a render for ORB-LFO2000 and the cables: the LFOs, the control
+    /// block grid and the CV inputs' state.
+    fn reset_modulation(&mut self) {
+        self.lfo.reset();
+        self.ctl_left = 0;
+        self.eff_valid = false;
+        self.cv_hold = [CvHold::default(); CvOutput::COUNT];
+        self.cv_cables = [None; CvOutput::COUNT];
     }
 
     /// Recompute all filter coefficients from current settings.
     pub fn recalculate_filters(&mut self) {
-        let sub_fc = self.settings.sub_clean.cutoff_hz as f64;
-        for b in self
-            .sub_clean_l
-            .iter_mut()
-            .chain(self.sub_clean_r.iter_mut())
-        {
-            b.set_highpass(sub_fc);
+        let s = self.settings;
+        self.set_filters(&s, None);
+        self.k_shelf_l.set_k_shelf();
+        self.k_shelf_r.set_k_shelf();
+        self.k_high_l.set_k_highpass();
+        self.k_high_r.set_k_highpass();
+    }
+
+    /// Sets the coefficients of the filters `s` sets (sub clean, the EQ's cuts and bands, bass
+    /// mono, the compressor's sidechain), keeping their state; with `old`, only those whose
+    /// parameters differ from `old`'s.
+    fn set_filters(&mut self, s: &MasterRackSettings, old: Option<&MasterRackSettings>) {
+        let moved = |f: &dyn Fn(&MasterRackSettings) -> bool| old.is_none_or(f);
+        if moved(&|o| o.sub_clean.cutoff_hz != s.sub_clean.cutoff_hz) {
+            let sub_fc = s.sub_clean.cutoff_hz as f64;
+            for b in self
+                .sub_clean_l
+                .iter_mut()
+                .chain(self.sub_clean_r.iter_mut())
+            {
+                b.set_highpass(sub_fc);
+            }
         }
 
-        let eq = self.settings.eq;
-        for ch in 0..2 {
-            set_cut(&mut self.eq_low_cut[ch], &eq.low_cut, true);
-            set_cut(&mut self.eq_high_cut[ch], &eq.high_cut, false);
+        let eq = s.eq;
+        if moved(&|o| o.eq.low_cut != eq.low_cut) {
+            for ch in 0..2 {
+                set_cut(&mut self.eq_low_cut[ch], &eq.low_cut, true);
+            }
+        }
+        if moved(&|o| o.eq.high_cut != eq.high_cut) {
+            for ch in 0..2 {
+                set_cut(&mut self.eq_high_cut[ch], &eq.high_cut, false);
+            }
         }
         for (i, (pair, band)) in self.eq_bands.iter_mut().zip(&eq.bands).enumerate() {
+            // the target (stereo, mid, side) picks the path, not the coefficients
+            let same = |o: &MasterRackSettings| {
+                let b = &o.eq.bands[i];
+                (b.enabled, b.freq, b.gain_db, b.q)
+                    == (band.enabled, band.freq, band.gain_db, band.q)
+            };
+            if old.is_some_and(same) {
+                continue;
+            }
             let f = band_filter(i, band);
             for b in pair {
                 // keep the state, take the new coefficients
@@ -1580,19 +1780,66 @@ impl MasterRack {
             }
         }
 
-        let cross_fc = self.settings.stereo.bass_mono_freq as f64;
-        for b in &mut self.side_hp {
-            b.set_highpass(cross_fc);
+        if moved(&|o| o.stereo.bass_mono_freq != s.stereo.bass_mono_freq) {
+            let cross_fc = s.stereo.bass_mono_freq as f64;
+            for b in &mut self.side_hp {
+                b.set_highpass(cross_fc);
+            }
         }
 
-        let sc_fc = (self.settings.compressor.sidechain_hz as f64).clamp(20.0, 300.0);
-        self.comp_sidechain_l.set_highpass(sc_fc);
-        self.comp_sidechain_r.set_highpass(sc_fc);
+        if moved(&|o| o.compressor.sidechain_hz != s.compressor.sidechain_hz) {
+            let sc_fc = (s.compressor.sidechain_hz as f64).clamp(20.0, 300.0);
+            self.comp_sidechain_l.set_highpass(sc_fc);
+            self.comp_sidechain_r.set_highpass(sc_fc);
+        }
+        self.filters_for = *s;
+    }
 
-        self.k_shelf_l.set_k_shelf();
-        self.k_shelf_r.set_k_shelf();
-        self.k_high_l.set_k_highpass();
-        self.k_high_r.set_k_highpass();
+    /// Starts a control block `offset` samples into the call: the LFOs' outputs, and with
+    /// cables (`patched`) the block's effective settings and the filters that moved.
+    fn control_block(&mut self, offset: usize, patched: bool) {
+        let mut ticks = self.song_ticks;
+        if self.transport_playing {
+            // the sequencer moves `tempo * TEMPO_STEP` ticks per 64-sample block
+            let per_sample = self.song_tempo as f64 * crate::seq::TEMPO_STEP / 64.0;
+            ticks += offset as f64 * per_sample;
+        }
+        if !patched {
+            self.lfo_settings = self.settings.lfo;
+        }
+        let out = self.lfo.step(&self.lfo_settings, Clock { ticks });
+        self.meters.lfo = out.map(|v| v as f32);
+        self.meters.lfo_sum = CvOutput::SUM.value(out) as f32;
+        if patched {
+            let base = self.settings;
+            let mut eff = base;
+            for (i, slot) in base.cables.slots().iter().enumerate() {
+                if self.cv_cables[i].map(|c| (c.from, c.to)) != slot.map(|c| (c.from, c.to)) {
+                    // a new cable (or none): its input starts fresh
+                    self.cv_hold[i].reset();
+                }
+                self.cv_cables[i] = *slot;
+                self.meters.cv[i] = slot.map(|c| {
+                    let cv = c.from.value(out);
+                    let v = params::apply_cv(&base, c.to, cv, c.trim as f64, &mut self.cv_hold[i]);
+                    let p = c.to.param();
+                    p.set(&mut eff, v);
+                    CvMeter {
+                        to: c.to,
+                        norm: p.get_norm(&eff) as f32,
+                    }
+                });
+            }
+            let old = self.filters_for;
+            self.set_filters(&eff, Some(&old));
+            self.lfo_settings = eff.lfo;
+            self.eff = eff;
+            self.eff_valid = true;
+        } else {
+            self.meters.cv = [None; CvOutput::COUNT];
+            self.eff_valid = false;
+        }
+        self.ctl_left = LFO_BLOCK;
     }
 
     /// The loudness in LUFS over the last `blocks` 100 ms sub-blocks: the completed ones and the
@@ -1638,15 +1885,84 @@ impl MasterRack {
         if !self.settings.active {
             return;
         }
-        let s = self.settings;
+        // play from the start: the LFOs and the CV inputs start over, as a render does
+        if self.transport_playing && !self.was_playing && self.song_ticks <= 0.0 {
+            self.reset_modulation();
+        }
+        self.was_playing = self.transport_playing;
+        let n = left.len();
+        let mut acc = Acc::default();
+        if self.settings.cables.is_empty() {
+            // no cable: the LFOs only move on (for their LEDs), and the audio is the panel's,
+            // in one pass over the call as before the modulation existed
+            self.eff_valid = false;
+            let mut o = 0;
+            while o < n {
+                if self.ctl_left == 0 {
+                    self.control_block(o, false);
+                }
+                let m = self.ctl_left.min(n - o);
+                self.ctl_left -= m;
+                o += m;
+            }
+            let s = self.settings;
+            self.run(left, right, key, &s, &mut acc);
+        } else {
+            if !self.eff_valid {
+                // the cables were just plugged: a control block starts now, the LFOs with the
+                // panel's controls
+                self.ctl_left = 0;
+                self.lfo_settings = self.settings.lfo;
+                // every cable is new: no switch or step state from an earlier patch
+                self.cv_hold = [CvHold::default(); CvOutput::COUNT];
+                self.cv_cables = [None; CvOutput::COUNT];
+            }
+            let mut o = 0;
+            while o < n {
+                if self.ctl_left == 0 {
+                    self.control_block(o, true);
+                }
+                let m = self.ctl_left.min(n - o);
+                let part =
+                    |k: &[f32]| -> std::ops::Range<usize> { o.min(k.len())..(o + m).min(k.len()) };
+                let key_part = key.map(|[a, b]| [&a[part(a)], &b[part(b)]]);
+                let s = self.eff;
+                self.run(
+                    &mut left[o..o + m],
+                    &mut right[o..o + m],
+                    key_part,
+                    &s,
+                    &mut acc,
+                );
+                self.ctl_left -= m;
+                o += m;
+            }
+        }
+        self.finish_meters(&acc, n);
+    }
+
+    /// The rack's audio over `left` and `right` with the settings `s` (the panel's, or a
+    /// control block's effective ones), adding to the meters' accumulators.
+    fn run(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        key: Option<[&[f32]; 2]>,
+        s: &MasterRackSettings,
+        acc: &mut Acc,
+    ) {
+        let s = *s;
         let key_ch = match s.classcomp.key {
             KeySource::Mix => None,
             KeySource::Tr808 => Some(0),
             KeySource::Tr909 => Some(1),
         };
+        // the units in the path: those on, and those a cable switches (a cable never changes
+        // the delay; with no cable these are the ON switches)
+        let paths = s.delay_paths();
         // the key waits as long as the audio does before ORB-ClassComp
-        let key_delay = if s.vinyl.enabled { VINYL_DELAY } else { 0 }
-            + if s.rotary.enabled { ROTARY_DELAY } else { 0 };
+        let key_delay =
+            if paths.vinyl { VINYL_DELAY } else { 0 } + if paths.rotary { ROTARY_DELAY } else { 0 };
 
         let trim_t = 10.0f64.powf(s.input_trim_db as f64 / 20.0);
         let width_t = s.stereo.width as f64;
@@ -1669,8 +1985,13 @@ impl MasterRack {
         let stereo_enabled = s.stereo.enabled;
         let bass_mono = s.stereo.bass_mono_enabled;
 
-        let vinyl_enabled = s.vinyl.enabled;
-        let vinyl = VinylParams::new(&s.vinyl, self.transport_playing);
+        let vinyl_enabled = paths.vinyl;
+        // switched off by a cable: still in the path, all dry (the mix glides to 0)
+        let mut vinyl_s = s.vinyl;
+        if !vinyl_s.enabled {
+            vinyl_s.mix = 0.0;
+        }
+        let vinyl = VinylParams::new(&vinyl_s, self.transport_playing);
         // the record starts and stops in about 150 ms
         let vinyl_gate_k = 1.0 - (-1.0 / (0.150 * SAMPLE_RATE)).exp();
         if vinyl_enabled && !self.vinyl_was_on {
@@ -1679,7 +2000,7 @@ impl MasterRack {
         }
         self.vinyl_was_on = vinyl_enabled;
         if vinyl_enabled {
-            self.vinyl.set_cartridge(&s.vinyl);
+            self.vinyl.set_cartridge(&vinyl_s);
         }
 
         let crush_enabled = s.bitcrush.enabled;
@@ -1714,8 +2035,14 @@ impl MasterRack {
         let comp_slow_k = 1.0 - (-1.0 / (2.0 * SAMPLE_RATE)).exp();
         let comp_sc_hpf = s.compressor.sidechain_hpf;
 
-        let rotary_enabled = s.rotary.enabled;
-        let rotary = RotaryParams::new(&s.rotary);
+        let rotary_enabled = paths.rotary;
+        // switched off by a cable: still in the path, dry at unity (mix and volume glide)
+        let mut rotary_s = s.rotary;
+        if !rotary_s.enabled {
+            rotary_s.mix = 0.0;
+            rotary_s.volume_db = 0.0;
+        }
+        let rotary = RotaryParams::new(&rotary_s);
         if rotary_enabled && !self.rotary_was_on {
             // a unit switched on starts clean: no stale audio in its delay lines
             self.rotary = Rotary::default();
@@ -1729,6 +2056,8 @@ impl MasterRack {
         let cc = ClassCompParams::new(&s.classcomp);
 
         let lim_enabled = s.limiter.enabled;
+        // switched off by a cable: the lookahead delay stays, without the gain
+        let lim_path = paths.limiter;
         let lim_true_peak = s.limiter.true_peak;
         let lim_boost_t = 10.0f64.powf(s.limiter.boost_db as f64 / 20.0);
         let lim_ceiling = 10.0f64.powf(s.limiter.ceiling_db as f64 / 20.0);
@@ -1757,15 +2086,19 @@ impl MasterRack {
             self.sat_r.primed = false;
         }
 
-        let mut in_pk_l = 0.0f32;
-        let mut in_pk_r = 0.0f32;
-        let mut out_pk_l = 0.0f32;
-        let mut out_pk_r = 0.0f32;
-        let mut max_comp_gr = 0.0f32;
-        let mut max_lim_gr = 0.0f32;
-        let mut crush_pk = 0.0f32;
-        let mut max_cc_gr = 0.0f32;
-        let (mut sum_ll, mut sum_rr, mut sum_lr) = (0.0f64, 0.0f64, 0.0f64);
+        let Acc {
+            mut in_pk_l,
+            mut in_pk_r,
+            mut out_pk_l,
+            mut out_pk_r,
+            mut max_comp_gr,
+            mut max_lim_gr,
+            mut crush_pk,
+            mut max_cc_gr,
+            mut sum_ll,
+            mut sum_rr,
+            mut sum_lr,
+        } = *acc;
 
         for (i, (l_sample, r_sample)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
             // the sidechain key: in, and out delayed
@@ -2017,6 +2350,10 @@ impl MasterRack {
                     // Absolute safety ceiling clamp
                     l = (delayed_l * gain).clamp(-lim_ceiling, lim_ceiling);
                     r = (delayed_r * gain).clamp(-lim_ceiling, lim_ceiling);
+                } else if lim_path {
+                    // off by a cable: the same delay, so the timeline does not move
+                    l = delayed_l;
+                    r = delayed_r;
                 }
             }
 
@@ -2043,6 +2380,36 @@ impl MasterRack {
             *r_sample = r as f32;
         }
 
+        *acc = Acc {
+            in_pk_l,
+            in_pk_r,
+            out_pk_l,
+            out_pk_r,
+            max_comp_gr,
+            max_lim_gr,
+            crush_pk,
+            max_cc_gr,
+            sum_ll,
+            sum_rr,
+            sum_lr,
+        };
+    }
+
+    /// The meters of a call of `n` frames, from its accumulators.
+    fn finish_meters(&mut self, acc: &Acc, n: usize) {
+        let Acc {
+            in_pk_l,
+            in_pk_r,
+            out_pk_l,
+            out_pk_r,
+            max_comp_gr,
+            max_lim_gr,
+            crush_pk,
+            max_cc_gr,
+            sum_ll,
+            sum_rr,
+            sum_lr,
+        } = *acc;
         let denom = (sum_ll * sum_rr).sqrt();
         if denom > 1e-12 {
             self.correlation += 0.3 * (sum_lr / denom - self.correlation);
@@ -2054,7 +2421,7 @@ impl MasterRack {
         self.meters.input_peak_r = in_pk_r;
         self.meters.output_peak_l = out_pk_l;
         self.meters.output_peak_r = out_pk_r;
-        let n = left.len().max(1) as f64;
+        let n = n.max(1) as f64;
         self.meters.output_rms_l = (sum_ll / n).sqrt() as f32;
         self.meters.output_rms_r = (sum_rr / n).sqrt() as f32;
         self.meters.compressor_gr_db = max_comp_gr;
@@ -2078,20 +2445,22 @@ impl MasterRack {
 /// compensated: the first [`LOOKAHEAD_SAMPLES`] output frames are dropped and the tail is
 /// flushed with silence, so the audio stays in time with the original and nothing is cut.
 pub fn process_interleaved_i16(settings: &MasterRackSettings, samples: &[i16]) -> Vec<i16> {
-    process_interleaved_i16_keyed(settings, samples, &[])
+    process_interleaved_i16_keyed(settings, samples, &[], SongTransport::default())
 }
 
 /// [`process_interleaved_i16`] with the sidechain key: per frame, the TR-808's and the TR-909's
 /// channel bus (`export_keyed`). A key shorter than the audio is silence past its end.
+/// `transport` is the song's tempo and start position, for a synced LFO.
 pub fn process_interleaved_i16_keyed(
     settings: &MasterRackSettings,
     samples: &[i16],
     keys: &[[f32; 2]],
+    transport: SongTransport,
 ) -> Vec<i16> {
     if !settings.active {
         return samples.to_vec();
     }
-    let mut out: Vec<i16> = process_interleaved_f32_keyed(settings, samples, keys)
+    let mut out: Vec<i16> = process_interleaved_f32_keyed(settings, samples, keys, transport)
         .into_iter()
         .map(|v| (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
         .collect();
@@ -2104,14 +2473,16 @@ pub fn process_interleaved_i16_keyed(
 /// stereo floats (full scale 1.0) of the same number of frames, for a 24-bit export. An odd
 /// trailing sample is dropped. With `settings.active` false the samples are only converted.
 pub fn process_interleaved_f32(settings: &MasterRackSettings, samples: &[i16]) -> Vec<f32> {
-    process_interleaved_f32_keyed(settings, samples, &[])
+    process_interleaved_f32_keyed(settings, samples, &[], SongTransport::default())
 }
 
-/// [`process_interleaved_f32`] with the sidechain key of [`process_interleaved_i16_keyed`].
+/// [`process_interleaved_f32`] with the sidechain key and the transport of
+/// [`process_interleaved_i16_keyed`].
 pub fn process_interleaved_f32_keyed(
     settings: &MasterRackSettings,
     samples: &[i16],
     keys: &[[f32; 2]],
+    transport: SongTransport,
 ) -> Vec<f32> {
     let frames = samples.len() / 2;
     if !settings.active {
@@ -2140,7 +2511,12 @@ pub fn process_interleaved_f32_keyed(
         .chunks_mut(4096)
         .zip(right.chunks_mut(4096))
         .zip(k808.chunks(4096).zip(k909.chunks(4096)));
-    for ((l, r), (a, b)) in chunks {
+    // the song position of each chunk's first frame: the sequencer moves `tempo * TEMPO_STEP`
+    // ticks per 64-frame block
+    let per_frame = transport.tempo as f64 * crate::seq::TEMPO_STEP / 64.0;
+    rack.song_tempo = transport.tempo;
+    for (c, ((l, r), (a, b))) in chunks.enumerate() {
+        rack.song_ticks = transport.start_ticks + (c * 4096) as f64 * per_frame;
         rack.process_stereo_keyed(l, r, Some([a, b]));
     }
     let mut out = Vec::with_capacity(frames * 2);

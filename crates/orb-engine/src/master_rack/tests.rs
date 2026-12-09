@@ -1465,3 +1465,548 @@ fn the_key_waits_for_the_vinyl_and_rotary_delays() {
     }
     assert_eq!(first_gr, Some(100 + VINYL_DELAY + ROTARY_DELAY));
 }
+
+// ---- the rack before CV modulation (task-194) -----------------------------------------------
+
+/// Every unit on and away from its defaults (the vinyl unit, ORB-Rotary with AUTO, ORB-ClassComp
+/// on the TR-808's key, Mid/Side bands, cuts, soft clip): the settings of the golden hashes.
+fn busy_settings() -> MasterRackSettings {
+    let mut s = MasterRackSettings {
+        active: true,
+        input_trim_db: 1.5,
+        ..Default::default()
+    };
+    s.eq.low_cut.enabled = true;
+    s.eq.low_cut.freq = 45.0;
+    s.eq.high_cut.enabled = true;
+    s.eq.high_cut.steep = true;
+    s.eq.high_cut.freq = 15_000.0;
+    for (i, b) in s.eq.bands.iter_mut().enumerate() {
+        b.gain_db = -5.0 + 2.0 * i as f32;
+        b.target = [EqTarget::Stereo, EqTarget::Mid, EqTarget::Side][i % 3];
+    }
+    s.eq.output_db = -1.0;
+    s.stereo.width = 1.3;
+    s.vinyl.enabled = true;
+    s.vinyl.cartridge = Cartridge::Ceramic;
+    s.bitcrush.enabled = true;
+    s.bitcrush.mode = CrushMode::HighCrush;
+    s.bitcrush.mix = 0.3;
+    s.rotary.enabled = true;
+    s.rotary.auto_s = 5.0;
+    s.rotary.mix = 0.6;
+    s.saturation.drive = 4.0;
+    s.compressor.release_ms = -1.0;
+    s.classcomp.enabled = true;
+    s.classcomp.key = KeySource::Tr808;
+    s.classcomp.threshold_db = -20.0;
+    s.limiter.soft_clip = true;
+    s.limiter.boost_db = 3.0;
+    s
+}
+
+/// A deterministic program: two tones and a noise, and a kick-like key.
+fn golden_input(n: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+    let mut x = 0x1234_5678u32;
+    let mut noise = move || {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (x >> 8) as f64 / (1u32 << 24) as f64 - 0.5
+    };
+    let (mut l, mut r, mut k8, mut k9) = (vec![], vec![], vec![], vec![]);
+    for i in 0..n {
+        let t = i as f64 / SAMPLE_RATE;
+        let a = 0.3 * (2.0 * PI * 110.0 * t).sin() + 0.1 * (2.0 * PI * 3_100.0 * t).sin();
+        l.push((a + 0.05 * noise()) as f32);
+        r.push((0.8 * a + 0.05 * noise()) as f32);
+        let kick = (-((i % 11_025) as f64) / 800.0).exp();
+        k8.push((0.7 * kick) as f32);
+        k9.push((0.2 * noise()) as f32);
+    }
+    (l, r, k8, k9)
+}
+
+fn fnv(h: &mut u64, bits: u32) {
+    for b in bits.to_le_bytes() {
+        *h ^= b as u64;
+        *h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+}
+
+/// The hash of the busy rack's output (and its meters) over 3 s in calls of 1024 and 333
+/// frames, and of the offline path's 16-bit output.
+fn golden_hashes(settings: &MasterRackSettings) -> (u64, u64) {
+    let n = 3 * 44_100;
+    let (mut l, mut r, k8, k9) = golden_input(n);
+    let mut rack = MasterRack::new();
+    rack.settings = *settings;
+    rack.recalculate_filters();
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let (mut i, mut odd) = (0, false);
+    while i < n {
+        let m = if odd { 333 } else { 1024 }.min(n - i);
+        odd = !odd;
+        rack.process_stereo_keyed(
+            &mut l[i..i + m],
+            &mut r[i..i + m],
+            Some([&k8[i..i + m], &k9[i..i + m]]),
+        );
+        let mt = rack.meters;
+        for v in [
+            mt.output_peak_l,
+            mt.compressor_gr_db,
+            mt.limiter_gr_db,
+            mt.classcomp_gr_db,
+            mt.crush_peak,
+            mt.lufs_short,
+        ] {
+            fnv(&mut h, v.to_bits());
+        }
+        i += m;
+    }
+    for (a, b) in l.iter().zip(&r) {
+        fnv(&mut h, a.to_bits());
+        fnv(&mut h, b.to_bits());
+    }
+    let (l, r, k8, k9) = golden_input(n);
+    let samples: Vec<i16> = l
+        .iter()
+        .zip(&r)
+        .flat_map(|(a, b)| [(a * 20_000.0) as i16, (b * 20_000.0) as i16])
+        .collect();
+    let keys: Vec<[f32; 2]> = k8.iter().zip(&k9).map(|(a, b)| [*a, *b]).collect();
+    let out = process_interleaved_i16_keyed(settings, &samples, &keys, SongTransport::default());
+    let mut g = 0xcbf2_9ce4_8422_2325u64;
+    for v in out {
+        fnv(&mut g, v as u16 as u32);
+    }
+    (h, g)
+}
+
+/// The hashes of [`golden_hashes`] measured on the rack before task-194 (commit ab1dc10).
+const GOLDEN_BEFORE_CV: (u64, u64) = (0xa708_62f6_5035_713b, 0x0420_87ed_362f_66fb);
+
+#[test]
+fn the_rack_without_cables_sounds_as_before_cv() {
+    let got = golden_hashes(&busy_settings());
+    println!("golden hashes {:#018x} {:#018x}", got.0, got.1);
+    assert_eq!(got, GOLDEN_BEFORE_CV);
+}
+
+// ---- ORB-LFO2000 and the CV cables (task-194) -----------------------------------------------
+
+fn pid(key: &str) -> ParamId {
+    ParamId::from_key(key).unwrap()
+}
+
+fn cable(from: CvOutput, key: &str, trim: f32) -> CvCable {
+    CvCable {
+        from,
+        to: pid(key),
+        trim,
+    }
+}
+
+/// LFO settings away from the defaults: LFO 1 synced, random step with shuffle and lag, LFO 2
+/// free random smooth, the cross knob.
+fn busy_lfo(s: &mut MasterRackSettings) {
+    let [a, b] = &mut s.lfo.lfo;
+    (a.sync, a.division, a.waveform, a.shuffle, a.lag) = (true, 16, Waveform::RandomStep, 0.4, 0.2);
+    (b.rate_hz, b.waveform, b.phase_deg, b.level) = (3.3, Waveform::RandomSmooth, 120.0, 0.8);
+    s.lfo.cross = 0.6;
+}
+
+#[test]
+fn the_lfo_unit_without_cables_changes_nothing() {
+    let mut s = busy_settings();
+    busy_lfo(&mut s);
+    assert_eq!(golden_hashes(&s), GOLDEN_BEFORE_CV);
+}
+
+#[test]
+fn bypass_with_cables_leaves_samples_untouched() {
+    let mut s = busy_settings();
+    busy_lfo(&mut s);
+    s.cables
+        .plug(cable(CvOutput::normal(0, 0), "eq.band2.gain_db", 1.0))
+        .unwrap();
+    s.cables
+        .plug(cable(CvOutput::SUM, "limiter.boost_db", -0.5))
+        .unwrap();
+    s.active = false;
+    let mut rack = MasterRack::new();
+    rack.settings = s;
+    rack.recalculate_filters();
+    let (l0, r0, k8, k9) = golden_input(20_000);
+    let (mut l, mut r) = (l0.clone(), r0.clone());
+    for ((cl, cr), (a, b)) in l
+        .chunks_mut(1000)
+        .zip(r.chunks_mut(1000))
+        .zip(k8.chunks(1000).zip(k9.chunks(1000)))
+    {
+        rack.process_stereo_keyed(cl, cr, Some([a, b]));
+    }
+    assert_eq!((l, r), (l0.clone(), r0.clone()));
+    let samples: Vec<i16> = l0.iter().map(|v| (v * 20_000.0) as i16).collect();
+    assert_eq!(process_interleaved_i16(&s, &samples), samples);
+}
+
+/// The busy rack with LFO 1 (random step, synced) into band 2's gain, LFO 2 (random smooth)
+/// inverted into the width, and the sum into the bitcrusher's mix.
+fn modulated_settings() -> MasterRackSettings {
+    let mut s = busy_settings();
+    busy_lfo(&mut s);
+    s.cables
+        .plug(cable(CvOutput::normal(0, 1), "eq.band2.gain_db", 0.7))
+        .unwrap();
+    s.cables
+        .plug(cable(CvOutput::inverted(1, 0), "stereo.width", 0.5))
+        .unwrap();
+    s.cables
+        .plug(cable(CvOutput::SUM, "bitcrush.mix", 0.4))
+        .unwrap();
+    s
+}
+
+#[test]
+fn two_modulated_renders_are_equal_and_differ_from_the_unmodulated() {
+    let s = modulated_settings();
+    let (l, r, k8, k9) = golden_input(3 * 44_100);
+    let samples: Vec<i16> = l
+        .iter()
+        .zip(&r)
+        .flat_map(|(a, b)| [(a * 20_000.0) as i16, (b * 20_000.0) as i16])
+        .collect();
+    let keys: Vec<[f32; 2]> = k8.iter().zip(&k9).map(|(a, b)| [*a, *b]).collect();
+    let t = SongTransport {
+        tempo: 133_000,
+        start_ticks: 768.0,
+    };
+    let a = process_interleaved_i16_keyed(&s, &samples, &keys, t);
+    let b = process_interleaved_i16_keyed(&s, &samples, &keys, t);
+    assert_eq!(a, b);
+    let mut plain = s;
+    plain.cables = CvPatch::default();
+    let c = process_interleaved_i16_keyed(&plain, &samples, &keys, t);
+    assert_ne!(a, c);
+    assert_eq!(a.len(), c.len());
+}
+
+#[test]
+fn the_control_blocks_do_not_depend_on_the_calls() {
+    // free LFOs (the synced one would follow each call's position): calls of 1024 frames and
+    // calls of 333 frames give the same samples
+    let mut s = modulated_settings();
+    s.lfo.lfo[0].sync = false;
+    let render = |call: usize| {
+        let (mut l, mut r, k8, k9) = golden_input(44_100);
+        let mut rack = MasterRack::new();
+        rack.settings = s;
+        rack.recalculate_filters();
+        for (((cl, cr), a), b) in l
+            .chunks_mut(call)
+            .zip(r.chunks_mut(call))
+            .zip(k8.chunks(call))
+            .zip(k9.chunks(call))
+        {
+            rack.process_stereo_keyed(cl, cr, Some([a, b]));
+        }
+        (l, r)
+    };
+    assert_eq!(render(1024), render(333));
+}
+
+/// LFO 1's meter per control block over `seconds` of silence, the song position moving at
+/// `tempo` from `start` as the player would set it each 32-frame call.
+fn lfo_trace(s: &MasterRackSettings, tempo: u32, start: f64, seconds: f64) -> Vec<f32> {
+    let mut rack = neutral_rack();
+    rack.settings.lfo = s.lfo;
+    let per_frame = tempo as f64 * crate::seq::TEMPO_STEP / 64.0;
+    rack.song_tempo = tempo;
+    let calls = (seconds * SAMPLE_RATE / LFO_BLOCK as f64) as usize;
+    let mut out = Vec::with_capacity(calls);
+    for c in 0..calls {
+        rack.song_ticks = start + (c * LFO_BLOCK) as f64 * per_frame;
+        let (mut l, mut r) = ([0.0f32; LFO_BLOCK], [0.0f32; LFO_BLOCK]);
+        rack.process_stereo(&mut l, &mut r);
+        out.push(rack.meters.lfo[0]);
+    }
+    out
+}
+
+#[test]
+fn a_synced_lfo_follows_the_tempo_and_the_song_position() {
+    let mut s = MasterRackSettings::default();
+    let o = &mut s.lfo.lfo[0];
+    (o.sync, o.division, o.waveform) = (true, SYNC_QUARTER, Waveform::SawUp);
+    for bpm in [120.0, 90.0] {
+        let tempo = (bpm * 1000.0) as u32;
+        let trace = lfo_trace(&s, tempo, 0.0, 6.0);
+        // the saw wraps once a beat
+        let wraps: Vec<usize> = (1..trace.len())
+            .filter(|&k| trace[k] < trace[k - 1] - 1.0)
+            .collect();
+        let period = (wraps[wraps.len() - 1] - wraps[0]) as f64 / (wraps.len() - 1) as f64;
+        let want = 60.0 / bpm * SAMPLE_RATE / LFO_BLOCK as f64;
+        // the wraps fall on whole blocks: within one block over the span
+        let tol = 1.0 / (wraps.len() - 1) as f64;
+        assert!(wraps.len() >= 6, "{wraps:?}");
+        assert!(
+            (period - want).abs() <= tol,
+            "{bpm}: {period} blocks, want {want}"
+        );
+        // at the song's start the phase is 0, on every render
+        assert_eq!(trace[0], -1.0);
+        assert_eq!(lfo_trace(&s, tempo, 0.0, 0.1), trace[..137]);
+        // half a beat into the song, half a cycle
+        assert!(lfo_trace(&s, tempo, 96.0, 0.01)[0].abs() < 1e-6);
+    }
+    // PHASE shifts it against the bar: 90 degrees is a quarter cycle
+    s.lfo.lfo[0].phase_deg = 90.0;
+    assert_eq!(lfo_trace(&s, 120_000, 0.0, 0.01)[0], -0.5);
+    // and 1 bar at 120 BPM is 2 s
+    s.lfo.lfo[0].division = 7;
+    s.lfo.lfo[0].phase_deg = 0.0;
+    let trace = lfo_trace(&s, 120_000, 0.0, 5.0);
+    let first = (1..trace.len())
+        .find(|&k| trace[k] < trace[k - 1] - 1.0)
+        .unwrap();
+    assert!(
+        (first as f64 - 2.0 * SAMPLE_RATE / 32.0).abs() <= 1.0,
+        "{first}"
+    );
+}
+
+#[test]
+fn play_from_the_start_resets_the_lfos() {
+    let mut s = MasterRackSettings::default();
+    s.lfo.lfo[0].waveform = Waveform::RandomStep;
+    s.lfo.lfo[0].rate_hz = 20.0;
+    let mut rack = neutral_rack();
+    rack.settings.lfo = s.lfo;
+    let block = |rack: &mut MasterRack| {
+        let (mut l, mut r) = ([0.0f32; LFO_BLOCK], [0.0f32; LFO_BLOCK]);
+        rack.process_stereo(&mut l, &mut r);
+        rack.meters.lfo[0]
+    };
+    let first: Vec<f32> = (0..200).map(|_| block(&mut rack)).collect();
+    rack.transport_playing = false;
+    block(&mut rack);
+    rack.transport_playing = true;
+    rack.song_ticks = 0.0;
+    let again: Vec<f32> = (0..200).map(|_| block(&mut rack)).collect();
+    assert_eq!(first, again);
+}
+
+/// A neutral rack with ORB-EQ1's band 3 (900 Hz, Q 1, 0 dB) on, LFO 1 a 2 Hz `wave`, and a
+/// cable from LFO 1 into `key`.
+fn eq_cv_rack(wave: Waveform, key: &str, trim: f32) -> MasterRack {
+    let mut rack = neutral_rack();
+    let s = &mut rack.settings;
+    s.eq.enabled = true;
+    s.eq.bands[2].freq = 900.0;
+    s.eq.bands[2].q = 1.0;
+    s.lfo.lfo[0].waveform = wave;
+    s.lfo.lfo[0].rate_hz = 2.0;
+    s.cables
+        .plug(cable(CvOutput::normal(0, 0), key, trim))
+        .unwrap();
+    rack.recalculate_filters();
+    rack
+}
+
+#[test]
+fn a_cable_moves_the_eq_band_gain_within_the_trim_span() {
+    // trim 25 %: the gain swings over a quarter of -12..+12 dB each way, -6 to +6 dB
+    let mut rack = eq_cv_rack(Waveform::Sine, "eq.band3.gain_db", 0.25);
+    let n = 2 * 44_100;
+    let input = sine(0.25, 900.0, 0.0, n);
+    let (mut l, mut r) = (input.clone(), input.clone());
+    let mut norms = vec![];
+    for (cl, cr) in l.chunks_mut(LFO_BLOCK).zip(r.chunks_mut(LFO_BLOCK)) {
+        rack.process_stereo(cl, cr);
+        let m = rack.meters.cv[0].unwrap();
+        assert_eq!(m.to, pid("eq.band3.gain_db"));
+        norms.push(m.norm);
+    }
+    let lo = norms.iter().copied().fold(1.0f32, f32::min);
+    let hi = norms.iter().copied().fold(0.0f32, f32::max);
+    assert!(
+        (lo - 0.25).abs() < 1e-3 && (hi - 0.75).abs() < 1e-3,
+        "{lo} {hi}"
+    );
+    // the level of the sine, 10 ms at a time, after the first 50 ms
+    let w = 441;
+    let gains: Vec<f64> = (5..n / w)
+        .map(|k| db(rms(&l[k * w..(k + 1) * w]) / rms(&input[k * w..(k + 1) * w])))
+        .collect();
+    let top = gains.iter().copied().fold(f64::MIN, f64::max);
+    let bottom = gains.iter().copied().fold(f64::MAX, f64::min);
+    assert!(top > 5.5 && top < 6.2, "{top}");
+    assert!(bottom < -5.5 && bottom > -6.2, "{bottom}");
+    // the panel's knob is untouched
+    assert_eq!(rack.settings.eq.bands[2].gain_db, 0.0);
+    assert_eq!(rack.settings, {
+        let mut s = rack.settings;
+        s.eq.bands[2].gain_db = 0.0;
+        s
+    });
+}
+
+#[test]
+fn a_cable_toggles_a_switch_at_the_threshold() {
+    // a saw up into band 3's ON (on at the panel) with trim 100 %: off while the saw is above
+    // CV_SWITCH_ON, until it falls below CV_SWITCH_OFF (the wrap)
+    let mut rack = eq_cv_rack(Waveform::SawUp, "eq.band3.enabled", 1.0);
+    rack.settings.eq.bands[2].gain_db = 6.0;
+    rack.recalculate_filters();
+    let mut toggled = false;
+    let mut flips = 0;
+    for _ in 0..(2.1 * SAMPLE_RATE) as usize / LFO_BLOCK {
+        let input = sine(0.25, 900.0, 0.0, LFO_BLOCK);
+        let (mut l, mut r) = (input.clone(), input);
+        rack.process_stereo(&mut l, &mut r);
+        let cv = rack.meters.lfo[0] as f64;
+        let was = toggled;
+        toggled = if was {
+            cv >= params::CV_SWITCH_OFF
+        } else {
+            cv > params::CV_SWITCH_ON
+        };
+        flips += usize::from(was != toggled);
+        let on = rack.meters.cv[0].unwrap().norm;
+        assert_eq!(on, if toggled { 0.0 } else { 1.0 }, "cv {cv}");
+    }
+    // two saw cycles a second for 2.1 seconds: off and on again in each of the first four
+    assert_eq!(flips, 8);
+    assert!(rack.settings.eq.bands[2].enabled);
+}
+
+#[test]
+fn a_cable_switching_a_delaying_unit_keeps_the_timeline() {
+    // the vinyl unit, ORB-Rotary and the limiter off at the panel, each switched by a 3 Hz
+    // square; their wet parts out (mix 0, the limiter below its ceiling), so the rack is a
+    // pure delay, which must stay the same length while they toggle
+    let mut s = neutral_rack().settings;
+    s.vinyl.mix = 0.0;
+    s.rotary.mix = 0.0;
+    s.lfo.lfo[0].waveform = Waveform::Square;
+    s.lfo.lfo[0].rate_hz = 3.0;
+    let panel = s;
+    for (from, key) in [
+        (CvOutput::normal(0, 0), "vinyl.enabled"),
+        (CvOutput::normal(0, 1), "rotary.enabled"),
+        (CvOutput::inverted(0, 0), "limiter.enabled"),
+    ] {
+        s.cables.plug(cable(from, key, 1.0)).unwrap();
+    }
+    let lat = LOOKAHEAD_SAMPLES + VINYL_DELAY + ROTARY_DELAY;
+    let rack_of = |s: &MasterRackSettings| {
+        let mut rack = MasterRack::new();
+        rack.settings = *s;
+        rack.recalculate_filters();
+        rack
+    };
+    assert_eq!(rack_of(&s).latency_samples(), lat);
+    // no such cable: the panel's latency (here none), also with a cable elsewhere
+    assert_eq!(rack_of(&panel).latency_samples(), 0);
+    let mut other = panel;
+    other
+        .cables
+        .plug(cable(CvOutput::SUM, "eq.band3.gain_db", 0.5))
+        .unwrap();
+    assert_eq!(rack_of(&other).latency_samples(), 0);
+    assert_eq!(other.delay_paths(), panel.delay_paths());
+
+    let n = 2 * 44_100;
+    let input = sine(0.3, 440.0, 0.0, n);
+    // the player's way: calls of 1024 frames, the output `lat` frames late
+    let mut rack = rack_of(&s);
+    let mut l = input.clone();
+    l.resize(n + lat, 0.0);
+    let mut r = l.clone();
+    for (cl, cr) in l.chunks_mut(1024).zip(r.chunks_mut(1024)) {
+        rack.process_stereo(cl, cr);
+    }
+    for i in 0..n {
+        assert!((l[i + lat] - input[i]).abs() < 1e-6, "player frame {i}");
+    }
+    // the export's way: the same length, in time with the input
+    let samples: Vec<i16> = input
+        .iter()
+        .flat_map(|v| {
+            let x = (v * 32_768.0) as i16;
+            [x, x]
+        })
+        .collect();
+    let out = process_interleaved_f32(&s, &samples);
+    assert_eq!(out.len(), samples.len());
+    for (i, (o, x)) in out.iter().zip(&samples).enumerate() {
+        assert!((o - *x as f32 / 32_768.0).abs() < 1e-6, "export sample {i}");
+    }
+}
+
+#[test]
+fn unplugging_every_cable_forgets_the_inputs_state() {
+    // LFO 1 a square at the lowest rate: +1 for 50 s
+    let mut rack = neutral_rack();
+    rack.settings.lfo.lfo[0].waveform = Waveform::Square;
+    rack.settings.lfo.lfo[0].rate_hz = LFO_RATE_MIN_HZ;
+    let into_on = |trim| cable(CvOutput::normal(0, 0), "eq.band3.enabled", trim);
+    let block = |rack: &mut MasterRack| {
+        let (mut l, mut r) = ([0.0f32; LFO_BLOCK], [0.0f32; LFO_BLOCK]);
+        rack.process_stereo(&mut l, &mut r);
+        rack.meters.cv[0].map(|m| m.norm)
+    };
+    rack.settings.cables.plug(into_on(1.0)).unwrap();
+    assert_eq!(block(&mut rack), Some(0.0), "toggled off");
+    rack.settings.cables = CvPatch::default();
+    assert_eq!(block(&mut rack), None);
+    // the same cable at trim 20 %: a fresh input stays below CV_SWITCH_ON (no toggle), while
+    // the old state would hold the toggle (above CV_SWITCH_OFF)
+    rack.settings.cables.plug(into_on(0.2)).unwrap();
+    assert_eq!(block(&mut rack), Some(1.0));
+}
+
+#[test]
+fn the_meters_carry_the_lfos_and_the_modulated_controls() {
+    let mut rack = neutral_rack();
+    let s = &mut rack.settings;
+    s.lfo.lfo[1].waveform = Waveform::Square;
+    s.lfo.lfo[0].phase_deg = 90.0;
+    s.cables
+        .plug(cable(CvOutput::inverted(1, 2), "input.trim_db", 0.5))
+        .unwrap();
+    s.cables
+        .plug(cable(CvOutput::SUM, "compressor.release_auto", 1.0))
+        .unwrap();
+    s.compressor.release_ms = 640.0;
+    let user = *s;
+    let (mut l, mut r) = ([0.0f32; LFO_BLOCK], [0.0f32; LFO_BLOCK]);
+    rack.process_stereo(&mut l, &mut r);
+    let m = rack.meters;
+    // LFO 1 a sine at 90 degrees (1.0), LFO 2 a square (1.0); the sum clamps
+    assert_eq!(m.lfo, [1.0, 1.0]);
+    assert_eq!(m.lfo_sum, 1.0);
+    for (i, slot) in m.cv.iter().enumerate() {
+        match i {
+            14 => {
+                // -1 * 50 % of 24 dB from 0 dB: -12 dB, the bottom
+                let c = slot.unwrap();
+                assert_eq!((c.to, c.norm), (pid("input.trim_db"), 0.0));
+            }
+            16 => {
+                // the sum toggles AUTO release on (the knob then reads 200 ms)
+                let c = slot.unwrap();
+                assert_eq!((c.to, c.norm), (pid("compressor.release_auto"), 1.0));
+            }
+            _ => assert_eq!(*slot, None, "{i}"),
+        }
+    }
+    // the user's settings (the release of 640 ms) are never written
+    assert_eq!(rack.settings, user);
+    // without cables, no modulated control
+    rack.settings.cables = CvPatch::default();
+    rack.process_stereo(&mut l, &mut r);
+    assert!(rack.meters.cv.iter().all(Option::is_none));
+    assert_eq!(rack.meters.lfo[1], 1.0);
+}

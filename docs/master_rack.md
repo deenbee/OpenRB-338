@@ -201,7 +201,93 @@ es la posición del panel.
   por cable (task-194 lo corre cada 32 muestras); se reinicia al enchufar o al empezar a
   renderizar.
 
-El registro no se usa todavía fuera de sus tests: no cambia el audio.
+El registro lo usan los cables de ORB-LFO2000 (sección 3c).
+
+## 3c. ORB-LFO2000 y la modulación por CV (`master_rack/lfo.rs`, task-194)
+
+La unidad de la decisión task-191: arriba del rack, debajo de los medidores. **No procesa
+audio**: solo da CV a los controles del registro (3b). Sus ajustes son
+`MasterRackSettings::lfo` (`LfoUnitSettings`) y los cables `MasterRackSettings::cables`
+(`CvPatch`).
+
+**Controles** (por LFO, `lfo.lfo[0]` y `lfo.lfo[1]`; claves `lfo.lfo1.*`, `lfo.lfo2.*` en el
+registro, unidad `Unit::Lfo`):
+
+- ON/OFF (`on`): apagado da 0.
+- RATE libre 0,01–30 Hz, logarítmico (`rate_hz`), o con SYNC (`sync`) una división de tempo
+  (`division`, índice de `SYNC_DIVISIONS`): 4 compases, 2, 1, 1/2, 1/4, 1/8, 1/16 y 1/32, cada
+  una también con puntillo (×1,5, `.`) y tresillo (×2/3, `T`); 24 posiciones ordenadas de la más
+  larga (4 compases con puntillo, 6 compases) a la más corta (1/32 tresillo). Por defecto 1/4.
+- WAVEFORM (`waveform`): seno, triángulo, sierra subiendo, sierra bajando, cuadrada, aleatorio
+  escalonado y aleatorio suave. Todas bipolares (−1 a 1); fase 0 a 1 por ciclo; el seno y el
+  triángulo empiezan en 0 subiendo, la sierra subiendo en −1, la cuadrada en +1 la primera
+  mitad. El escalonado sortea un valor al empezar cada ciclo y lo mantiene; el suave va del
+  valor anterior al nuevo durante el ciclo en curva coseno.
+- LEVEL 0–100 % (`level`), PHASE 0–360° (`phase_deg`, se suma a la posición en ciclos),
+  SHUFFLE 0–75 % (`shuffle`: de cada par de ciclos el primero dura `1 + shuffle` y el segundo
+  `1 - shuffle`), LAG 0–100 % (`lag`: un suavizado de un polo de constante `1 s · lag²`,
+  `LFO_LAG_MAX_S`).
+- La perilla cruzada **LFO2 → LFO1 RATE** (`lfo.cross`, −100 a +100 %): un cable interno de la
+  salida del LFO 2 al RATE del LFO 1 con ese trim, con la regla de CV: el RATE libre se mueve
+  `cross · lfo2` de su rango logarítmico, y con SYNC la división se mueve en pasos con la
+  histéresis de los selectores. El LFO 2 se calcula primero en cada bloque.
+
+**Salidas** (`CvOutput`, 17 jacks, clave estable para los archivos): por LFO cuatro normales
+(`lfo1.out1`..`out4`) y cuatro invertidas (`lfo1.inv1`..`inv4`), y la suma `sum` = LFO 1 + LFO 2
+limitada a −1..1. Un cable por jack de salida y uno por entrada: `CvPatch::plug` rechaza un
+cable a una salida o a una entrada ocupada y un trim que no sea un número de −1 a 1. Los
+cables son un arreglo fijo de 17 (uno por salida), no un `Vec`: los ajustes siguen siendo
+`Copy` y el hilo de audio no reserva memoria. `active` y `cables` están en `NOT_CV_TARGETS`.
+
+**Tasa de control.** El rack corre la modulación por bloques de 32 muestras (`LFO_BLOCK`, unos
+0,73 ms) en una grilla que empieza al empezar el render, no en cada llamada: un render cortado en
+llamadas de otro tamaño da las mismas muestras (test). En cada bloque: (1) los dos LFO dan su
+valor; (2) se arma una **copia efectiva** de los ajustes, y para cada cable
+`apply_cv(ajustes del usuario, control, salida, trim, &mut CvHold)` escribe el valor del control
+en la copia (un `CvHold` por jack de salida, que dura entre bloques y llamadas y vuelve a cero al
+cambiar el cable, al desenchufar todos, con `reset` y al tocar desde el principio); (3) se recalculan **solo los
+filtros cuyos parámetros cambiaron** (sub clean, cada corte, cada banda, el bass mono, el
+sidechain del compresor) y (4) el audio del bloque corre con esa copia, con los suavizadores de
+siempre. Los ajustes del usuario nunca se escriben (así `compressor.release_auto` apagado por
+un cable no pierde el RELEASE del panel). Un cable a un control del propio LFO actúa desde el
+bloque siguiente.
+
+**Sin cables**, o con el rack en bypass, el audio es el de antes de la unidad muestra por
+muestra: sin cables la llamada corre en una sola pasada con los ajustes del panel, como antes, y
+los LFO solo avanzan (para los LED). El test `the_rack_without_cables_sounds_as_before_cv`
+compara con hashes medidos antes de task-194.
+
+**Tempo y posición.** El rack tiene `song_tempo` (BPM × 1000) y `song_ticks` (la posición del
+secuenciador antes de la llamada, 768 ticks por compás), que el reproductor pone en cada
+llamada como `transport_playing` (`seq.pos` y el tempo antes de `render_keyed`); dentro de la
+llamada la posición avanza al tempo (`tempo · TEMPO_STEP / 64` por muestra) mientras el
+transporte toca. Un LFO sincronizado tiene fase `posición / (compases · 768) + PHASE`: sigue el
+tempo y la posición (al localizar, al hacer loop) y queda quieto con el transporte parado. La
+exportación pasa `SongTransport::export(globals)` (tempo de la canción, desde el inicio del
+loop) a `process_interleaved_*_keyed`, que pone la posición de cada trozo de 4096 cuadros.
+
+**Determinismo.** El escalonado y el suave sortean de un xorshift64* por LFO con semilla fija
+(`LFO_SEED`); el LFO libre cuenta sus ciclos desde el reinicio. Todo vuelve al principio al
+empezar un render (rack nuevo), con `reset()` y al tocar desde el principio (el transporte
+empieza a tocar con `song_ticks` 0): dos renders iguales dan las mismas muestras.
+
+**Medidores.** `meters.lfo` (cada LFO, tras LEVEL y LAG) y `meters.lfo_sum` para los LED;
+`meters.cv[jack]` = el control de ese cable y su valor efectivo normalizado (0..1 en su curva)
+para los anillos de las perillas.
+
+**Latencia constante con cables** (`MasterRackSettings::delay_paths`, revisión 1 de
+task-194). ORB-Vinyl, ORB-Rotary y el limitador retrasan el audio (192, 40 y 64 muestras). Si
+un cable va al ON de una de esas unidades, la unidad cuenta como encendida para la latencia
+todo el tiempo: `latency_samples`, el retardo de la llave del sidechain y el relleno de la
+exportación la incluyen, y cuando el cable la apaga su camino sigue retrasando lo mismo con la
+señal seca (vinilo con MIX llevado a 0; ORB-Rotary con DRY/WET a 0 y VOLUME a 0 dB, los dos
+suavizados, sin clic; el limitador sin ganancia, solo su retardo). Así conmutar nunca corre la
+línea de tiempo ni corta el final de una exportación (test
+`a_cable_switching_a_delaying_unit_keeps_the_timeline`). Sin un cable así no cambia nada.
+
+Los cables son un arreglo fijo de 17 (uno por jack de salida; `plug` impone uno por entrada y
+uno por salida), y un cable a un control del propio LFO actúa un bloque después: dos
+desviaciones aceptadas en la revisión.
 
 ## 4. Exportación (WAV, FLAC, OGG)
 
@@ -318,6 +404,15 @@ El DSP es Rust puro y determinista (sin dependencias de plataforma).
   de CV en cv −1/0/+1 y trim −100/0/+100 % para continuos, interruptores y selectores (con la
   histéresis), y un test que recorre los campos de `MasterRackSettings` (su forma `Debug`) y
   falla si uno no tiene entrada ni está en `NOT_CV_TARGETS`.
+- ORB-LFO2000 y CV (`master_rack/lfo/tests.rs` y la sección del final de
+  `master_rack/tests.rs`): divisiones ordenadas, formas de onda, LEVEL/OFF/PHASE/LAG/SHUFFLE,
+  la perilla cruzada, los jacks y sus claves, un cable por jack; sin cables el rack da los
+  hashes medidos antes de task-194 (también con el LFO cambiado), en bypass con cables nada
+  cambia, dos renders modulados iguales (con las formas aleatorias), la misma salida con
+  llamadas de 1024 o de 333 cuadros, el período sincronizado a 120 y 90 BPM y la fase al
+  principio, tocar desde el principio reinicia los LFO, un cable mueve la ganancia de una banda
+  dentro del trim (medido sobre un seno), un cable conmuta un interruptor en el umbral, y los
+  medidores.
 - UI: `rack_file` (ida y vuelta, rangos, errores, ruta hermana, archivo real) y `masterrack`
   (presets en rango y exportables a `.rbr`, presets del EQ en rango, con nombre único, que
   cambian la respuesta y se reconocen aunque el EQ esté apagado, mapeo de perillas y del
