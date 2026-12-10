@@ -6,7 +6,10 @@
 //! (paths, absent until a file is chosen: the folder of the last song chosen in Open, Save As
 //! or Export, and of the last mod; task-144), `startup_sound` (a bool), `rack_texture` (`off`,
 //! `grain` or `desk`: the Master Rack's module plates), `rack_zoom` (0.75 to 1.5: the Master
-//! Rack's zoom), `rack_cable_anim` (a bool: the cables swing after a flip), `drum_auto_play_808`,
+//! Rack's zoom), `rack_cable_anim` (a bool: the cables swing after a flip), `rack_lfo` (a
+//! table) and `rack_cv` (an array of tables: ORB-LFO2000's controls and the CV cables the rack
+//! ends a session with, in the layout of the `.rbr` file's `lfo` and `cv`, task-197),
+//! `drum_auto_play_808`,
 //! `drum_auto_play_909`, `tb303_auto_play_1`, `tb303_auto_play_2` and `show_automation`
 //! (bools), and the table
 //! `preferred_mods` (an INFO name to the file name preferred among mods that share it,
@@ -30,6 +33,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use orb_engine::master_rack::{CvPatch, LfoUnitSettings};
 use serde::{Deserialize, Serialize};
 
 /// How many recent folders are kept.
@@ -173,6 +177,14 @@ pub struct Settings {
     /// Whether the Master Rack's cables swing when the rack is turned to its back (its top
     /// bar's CABLES ANIM). Stored as the bool `rack_cable_anim`.
     pub rack_cable_anim: bool,
+    /// ORB-LFO2000's controls, as the rack had them when the settings were last saved; the
+    /// rack starts with them. Stored as the table `rack_lfo` (the `.rbr` file's `lfo`); without
+    /// the table both LFOs are off. Only the LFO and the cables are kept here, not the rest of
+    /// the rack, so restored cables act on the rack's current units.
+    pub rack_lfo: LfoUnitSettings,
+    /// The CV cables, likewise. Stored as the array `rack_cv` (the `.rbr` file's `cv`); a
+    /// cable that cannot be plugged is dropped on reading.
+    pub rack_cables: CvPatch,
     /// Whether the TR-808 step editor previews hits while editing.
     pub drum_auto_play_808: bool,
     /// Whether the TR-909 step editor previews hits while editing.
@@ -229,6 +241,8 @@ impl Default for Settings {
             rack_texture: RackTexture::default(),
             rack_zoom: 1.0,
             rack_cable_anim: true,
+            rack_lfo: crate::rack_file::lfo_off(),
+            rack_cables: CvPatch::default(),
             drum_auto_play_808: false,
             drum_auto_play_909: false,
             tb303_auto_play_1: false,
@@ -305,6 +319,9 @@ struct Stored<'a> {
     rack_texture: RackTexture,
     rack_zoom: f32,
     rack_cable_anim: bool,
+    rack_lfo: toml::Table,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rack_cv: Option<toml::Value>,
     drum_auto_play_808: bool,
     drum_auto_play_909: bool,
     tb303_auto_play_1: bool,
@@ -394,6 +411,13 @@ impl Settings {
         if let Some(b) = table.get("rack_cable_anim").and_then(|v| v.as_bool()) {
             s.rack_cable_anim = b;
         }
+        // a damaged table (an unknown waveform) leaves the defaults, like any wrong-typed key
+        if let Some(t) = table.get("rack_lfo").and_then(|v| v.as_table())
+            && let Ok(unit) = crate::rack_file::lfo_from_table(Some(t), LfoUnitSettings::default())
+        {
+            s.rack_lfo = unit;
+        }
+        s.rack_cables = crate::rack_file::cables_from_value(table.get("rack_cv")).0;
         if let Some(b) = table.get("drum_auto_play_808").and_then(|v| v.as_bool()) {
             s.drum_auto_play_808 = b;
         }
@@ -535,6 +559,8 @@ impl Settings {
             rack_texture: self.rack_texture,
             rack_zoom: self.rack_zoom,
             rack_cable_anim: self.rack_cable_anim,
+            rack_lfo: crate::rack_file::lfo_to_table(&self.rack_lfo),
+            rack_cv: crate::rack_file::cables_to_value(&self.rack_cables),
             drum_auto_play_808: self.drum_auto_play_808,
             drum_auto_play_909: self.drum_auto_play_909,
             tb303_auto_play_1: self.tb303_auto_play_1,

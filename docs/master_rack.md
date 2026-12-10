@@ -39,7 +39,7 @@ Reglas:
 
 ### Formato `.rbr`
 
-TOML con `format = "OpenRB-F38 Master Rack"` y `version = 1`, una tabla por etapa
+TOML con `format = "OpenRB-F38 Master Rack"` y `version = 1` (la versión 2 va abajo), una tabla por etapa
 (`sub_clean`, `eq` con `eq.bands`, `stereo`, `vinyl`, `bitcrush`, `saturation`, `compressor`,
 `limiter`; `vinyl.cartridge` es `moving_magnet`, `moving_coil`, `ceramic` o `shellac`,
 `bitcrush.mode` es `bitcrush`, `high_crush` o `sine_crush`, y un preset sin la tabla `vinyl`,
@@ -49,6 +49,56 @@ se guarda: un preset cargado está encendido. El lector parte de los valores por
 clave que falta los conserva), limita cada número al rango de su control (un archivo editado a
 mano no puede sacar el rack de rango) e ignora los `NaN`. Una versión mayor que la que conoce la
 app se rechaza con un mensaje. Código: `crates/orb-ui/src/rack_file.rs` (con tests).
+
+### Formato `.rbr`, versión 2 (ORB-LFO2000 y cables CV, task-197)
+
+La versión actual es `version = 2`: añade la tabla `lfo` y el arreglo de tablas `[[cv]]`.
+
+```toml
+format = "OpenRB-F38 Master Rack"
+version = 2
+# ...las tablas de la versión 1...
+
+[lfo]
+cross = 0.0              # LFO2 -> LFO1 RATE, -1 a 1
+[lfo.lfo1]               # y [lfo.lfo2]
+on = true
+rate_hz = 1.0            # 0,01 a 30
+sync = false
+division = 13            # índice de SYNC_DIVISIONS, 0 a 23 (13 = 1/4)
+waveform = "sine"        # sine, triangle, saw_up, saw_down, square, random_step, random_smooth
+level = 1.0              # 0 a 1
+phase_deg = 0.0          # 0 a 360
+shuffle = 0.0            # 0 a 0,75
+lag = 0.0                # 0 a 1
+
+[[cv]]                   # un cable por tabla, en el orden de las salidas
+from = "lfo1.out1"       # la salida
+to = "eq.band3.freq"     # la clave del registro de parámetros (3b)
+trim = 0.5               # -1 a 1
+```
+
+- **Claves de las 17 salidas** (`CvOutput::key`, estables): `lfo1.out1` a `lfo1.out4` y
+  `lfo1.inv1` a `lfo1.inv4` (normales e invertidas del LFO 1), `lfo2.out1`..`lfo2.out4` y
+  `lfo2.inv1`..`lfo2.inv4` (LFO 2), y `sum` (LFO 1 + LFO 2). `to` es la clave de un control del
+  registro (`ParamId::key`, sección 3b); `active` y `cables` no son destinos.
+- **Versión 1**: un archivo sin la tabla `lfo` ni cables carga con **los dos LFO apagados** (`on
+  = false`) y sin cables, así que suena igual que antes. Un archivo de versión 2 sin tabla `lfo`
+  también los deja apagados (como cualquier unidad sin su tabla); con la tabla, una clave que
+  falta conserva el valor por defecto (`on = true`). Una versión mayor que 2 se rechaza.
+- **Cables que no se pueden enchufar** se descartan al leer: una clave `from` o `to` desconocida,
+  un `trim` que no es un número, una salida o un control que ya tiene cable (vale el primero del
+  archivo). Un `trim` fuera de −1..1 se limita y el cable se queda. Un `trim` que falta vale
+  0,5 (`CV_DEFAULT_TRIM`). La barra de estado dice cuántos: `Master Rack preset loaded: RUTA (2
+  CV cables dropped, 1 trim clamped)` (`rack_file::CableReport`, `read_report`). Un `waveform`
+  desconocido rechaza el archivo, como un cartucho o un modo desconocidos.
+- **Los ajustes de la app** (`ui.toml`, `settings.rs`) guardan lo mismo: la tabla `rack_lfo`
+  (el `lfo` del `.rbr`) y el arreglo `rack_cv` (el `cv`), con las mismas reglas al leer (los
+  cables malos se descartan en silencio; sin la tabla `rack_lfo` los dos LFO quedan apagados).
+  **Solo** se restauran el LFO y los cables, no el resto del rack, así que los cables
+  restaurados actúan sobre las unidades que el rack tenga en ese momento. Son el estado con que terminó la última sesión: el
+  rack arranca con ese LFO y esos cables; un `.rbr` cargado los reemplaza, y se guardan al
+  soltar el ratón tras un cambio.
 
 ## 3. Cadena de señal (`crates/orb-engine/src/master_rack.rs`)
 

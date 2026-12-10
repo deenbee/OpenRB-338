@@ -364,6 +364,8 @@ impl App {
         this.master_rack.texture = this.settings.rack_texture;
         this.master_rack.zoom = this.settings.rack_zoom;
         this.master_rack.cable_anim = this.settings.rack_cable_anim;
+        this.master_rack.settings.lfo = this.settings.rack_lfo;
+        this.master_rack.settings.cables = this.settings.rack_cables;
         this
     }
 
@@ -1403,7 +1405,12 @@ impl App {
         if rack.texture != self.settings.rack_texture
             || rack.cable_anim != self.settings.rack_cable_anim
             || (rack.zoom != self.settings.rack_zoom && !ctx.input(|i| i.pointer.any_down()))
+            || ((rack.settings.lfo != self.settings.rack_lfo
+                || rack.settings.cables != self.settings.rack_cables)
+                && !ctx.input(|i| i.pointer.any_down()))
         {
+            self.settings.rack_lfo = rack.settings.lfo;
+            self.settings.rack_cables = rack.settings.cables;
             self.settings.rack_texture = rack.texture;
             self.settings.rack_cable_anim = rack.cable_anim;
             self.settings.rack_zoom = rack.zoom;

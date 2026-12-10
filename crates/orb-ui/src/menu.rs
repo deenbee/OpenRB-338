@@ -612,10 +612,10 @@ impl App {
         self.master_rack.bypass = true;
         self.master_rack.settings.active = false;
         if let Some(file) = rack_file.filter(|f| f.is_file()) {
-            match rack_file::read(&file) {
-                Ok(settings) => {
+            match rack_file::read_report(&file) {
+                Ok((settings, report)) => {
                     self.master_rack.apply(settings);
-                    self.status = Some(format!("Master Rack preset loaded: {}", file.display()));
+                    self.status = Some(rack_file::loaded_message(&file, &report));
                 }
                 // a broken preset never blocks the song: it plays in bypass
                 Err(e) => self.status = Some(format!("Master Rack preset not loaded: {e}")),
@@ -795,11 +795,11 @@ impl App {
 
     /// Loads the `.rbr` preset file at `path` into the rack (it turns the rack on).
     pub fn load_rack_file(&mut self, path: &Path) {
-        match rack_file::read(path) {
-            Ok(settings) => {
+        match rack_file::read_report(path) {
+            Ok((settings, report)) => {
                 self.master_rack.apply(settings);
                 self.send_rack();
-                self.status = Some(format!("Master Rack preset loaded: {}", path.display()));
+                self.status = Some(rack_file::loaded_message(path, &report));
             }
             Err(e) => self.fail(e),
         }
