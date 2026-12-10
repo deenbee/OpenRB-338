@@ -15,20 +15,21 @@ use super::{
     AMBER, BG, CREAM, LABEL, MasterRack, OFF_LED, PLATE_EDGE, PLATE_LIGHT, WELL, screw, screw_head,
 };
 
-/// The units, top to bottom: the header, the meters, the input, the EQ, the vinyl unit, the
-/// bitcrusher, ORB-Rotary, the saturation, the compressor, ORB-ClassComp and the limiter (the
-/// order of the front, `rack_ui`).
-pub const UNITS: usize = 11;
+/// The units, top to bottom: the header, the meters, ORB-LFO2000, the input, the EQ, the vinyl
+/// unit, the bitcrusher, ORB-Rotary, the saturation, the compressor, ORB-ClassComp and the limiter
+/// (the order of the front, `rack_ui`).
+pub const UNITS: usize = 12;
 
 /// The unit heights used until the front has been drawn once.
 pub const DEFAULT_HEIGHTS: [f32; UNITS] = [
-    120.0, 130.0, 150.0, 260.0, 230.0, 200.0, 220.0, 160.0, 160.0, 170.0, 170.0,
+    120.0, 130.0, 184.0, 150.0, 260.0, 230.0, 200.0, 220.0, 160.0, 160.0, 170.0, 170.0,
 ];
 
 /// The names printed on the back plates.
 const NAMES: [&str; UNITS] = [
     "MASTERING RACK",
     "ORB-METER 9700",
+    "ORB-LFO2000",
     "INPUT / SUB CLEAN / STEREO",
     "ORB-EQ1",
     "VINYL SIMULATOR",
@@ -41,13 +42,13 @@ const NAMES: [&str; UNITS] = [
 ];
 
 /// The EQ, whose back has the cooling fan and the warning label.
-const EQ_UNIT: usize = 3;
+const EQ_UNIT: usize = 4;
 
 /// The bitcrusher, whose back has a grille over a window onto its circuit board.
-const CRUSH_UNIT: usize = 5;
+const CRUSH_UNIT: usize = 6;
 
 /// ORB-Rotary, whose back has its two preamp tubes and a grille.
-const ROTARY_UNIT: usize = 6;
+const ROTARY_UNIT: usize = 7;
 
 /// The rear plate's color: darker than the front's.
 const BACK_PLATE: Color32 = Color32::from_rgb(0x1c, 0x1d, 0x20);
@@ -79,27 +80,32 @@ fn groups(unit: usize) -> &'static [Group] {
     match unit {
         0 => &HEADER,
         1 => &METERS,
+        // ORB-LFO2000 has no audio: its CV jacks come with the cables (task-196)
+        LFO_UNIT => &[],
         LIMITER_UNIT => &LIMITER,
         _ => &PROCESSOR,
     }
 }
+
+/// ORB-LFO2000, under the meters: a rear plate without audio jacks.
+const LFO_UNIT: usize = 2;
 
 /// The limiter, the last unit, whose back also has the meter output.
 const LIMITER_UNIT: usize = UNITS - 1;
 
 /// The patch cables: (from unit, its group, to unit, its group, color).
 const CABLES: [(usize, usize, usize, usize, Color32); 11] = [
-    (0, 0, 2, 1, Color32::from_rgb(0xd8, 0x3a, 0x32)),
-    (2, 0, 3, 1, Color32::from_rgb(0xe8, 0xb4, 0x2c)),
-    (3, 0, 4, 1, Color32::from_rgb(0x3c, 0xa8, 0x4c)),
-    (4, 0, 5, 1, Color32::from_rgb(0x34, 0x7c, 0xd8)),
-    (5, 0, 6, 1, Color32::from_rgb(0xd0, 0xd0, 0xd0)),
-    (6, 0, 7, 1, Color32::from_rgb(0xb8, 0x5c, 0x2c)),
-    (7, 0, 8, 1, Color32::from_rgb(0xe0, 0x74, 0x2a)),
-    (8, 0, 9, 1, Color32::from_rgb(0xd4, 0xb0, 0x48)),
-    (9, 0, 10, 2, Color32::from_rgb(0x9c, 0x5c, 0xd0)),
-    (10, 0, 0, 1, Color32::from_rgb(0xd8, 0x3a, 0x32)),
-    (10, 1, 1, 0, Color32::from_rgb(0x2c, 0xb8, 0xb8)),
+    (0, 0, 3, 1, Color32::from_rgb(0xd8, 0x3a, 0x32)),
+    (3, 0, 4, 1, Color32::from_rgb(0xe8, 0xb4, 0x2c)),
+    (4, 0, 5, 1, Color32::from_rgb(0x3c, 0xa8, 0x4c)),
+    (5, 0, 6, 1, Color32::from_rgb(0x34, 0x7c, 0xd8)),
+    (6, 0, 7, 1, Color32::from_rgb(0xd0, 0xd0, 0xd0)),
+    (7, 0, 8, 1, Color32::from_rgb(0xb8, 0x5c, 0x2c)),
+    (8, 0, 9, 1, Color32::from_rgb(0xe0, 0x74, 0x2a)),
+    (9, 0, 10, 1, Color32::from_rgb(0xd4, 0xb0, 0x48)),
+    (10, 0, 11, 2, Color32::from_rgb(0x9c, 0x5c, 0xd0)),
+    (11, 0, 0, 1, Color32::from_rgb(0xd8, 0x3a, 0x32)),
+    (11, 1, 1, 0, Color32::from_rgb(0x2c, 0xb8, 0xb8)),
 ];
 
 /// The distance between a pair's L and R jacks.
@@ -111,6 +117,7 @@ fn bypassed(rack: &MasterRack) -> [bool; UNITS] {
     let off = !s.active;
     [
         off,
+        false,
         false,
         off,
         off || !s.eq.enabled,
@@ -1088,7 +1095,7 @@ mod tests {
             }
             unit = to;
         }
-        assert_eq!(path, vec![2, 3, 4, 5, 6, 7, 8, 9, 10, 0]);
+        assert_eq!(path, vec![3, 4, 5, 6, 7, 8, 9, 10, 11, 0]);
     }
 
     /// Right after a turn the cables swing wide; a few seconds later only the slight sway is

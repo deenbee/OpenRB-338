@@ -198,6 +198,17 @@ impl Param {
         }
     }
 
+    /// The address of the settings field this row reads, when it is a plain `f32` or `bool`
+    /// field (a computed row, such as a division index, has none). Only for telling which row
+    /// a UI widget edits, by the address of the value it holds: never dereferenced.
+    pub fn field_addr(&self, settings: &Settings) -> Option<usize> {
+        match self.access {
+            Access::F32(get, _) => Some(std::ptr::from_ref(get(settings)) as usize),
+            Access::Bool(get, _) => Some(std::ptr::from_ref(get(settings)) as usize),
+            Access::Custom(..) => None,
+        }
+    }
+
     /// Writes `value` (its own units) into `settings`, clamped to the range; a switch is on
     /// from 0.5, a stepped control takes the nearest step. NaN writes nothing.
     pub fn set(&self, settings: &mut Settings, value: f64) {

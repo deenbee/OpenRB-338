@@ -1,0 +1,104 @@
+//! The live state of the modulated controls (task-195): a control that a cable of ORB-LFO2000
+//! drives shows its effective value on its knob (a thin teal ring from the knob's own position
+//! to the effective one, with a dot at the end) and says in its tooltip which LFO output
+//! drives it. The rack publishes the list once per frame from the meters (`publish`), and each
+//! knob looks itself up (`find`) by the address of the value it edits or, for a knob that edits
+//! something else (a synced RATE edits the division index), by the registry key.
+
+use std::sync::Arc;
+
+use eframe::egui::{self, Color32, Painter, Pos2, Shape, Stroke, Ui};
+use orb_engine::master_rack::params::ParamId;
+
+use super::MasterRack;
+use super::lfo::cv_name;
+use crate::behavior;
+
+/// The ring's and the dot's color: teal, apart from the amber of the knob's own scale.
+pub(super) const RING: Color32 = Color32::from_rgb(0x3c, 0xd6, 0xd0);
+
+/// One modulated control in this frame.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Live {
+    /// The registry key of the control.
+    pub key: &'static str,
+    /// The address of the settings field the control reads, when it has one.
+    addr: Option<usize>,
+    /// The effective value's position on the control's curve (0 to 1).
+    pub norm: f32,
+    /// The effective value, in the control's own units.
+    pub effective: f32,
+    /// The output jack that drives it (`LFO 1 OUT 2`).
+    pub driver: String,
+}
+
+/// The radius of the ring's dot at the effective value (the waveform display's dot is bigger).
+pub(super) const DOT_RADIUS: f32 = 1.9;
+
+fn id() -> egui::Id {
+    egui::Id::unique("master_rack_live")
+}
+
+/// The modulated controls of the rack: one for each cable the meters report. Empty while the
+/// rack is in bypass (the meters then hold the last block's).
+pub(super) fn list(rack: &MasterRack) -> Vec<Live> {
+    if !rack.settings.active {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (jack, m) in rack.meters.cv.iter().enumerate() {
+        let (Some(m), Some(from)) = (m, orb_engine::master_rack::CvOutput::from_index(jack)) else {
+            continue;
+        };
+        let p = ParamId::param(m.to);
+        out.push(Live {
+            key: p.key,
+            addr: p.field_addr(&rack.settings),
+            norm: m.norm.clamp(0.0, 1.0),
+            effective: p.from_norm(f64::from(m.norm)) as f32,
+            driver: cv_name(from),
+        });
+    }
+    out
+}
+
+/// Makes the rack's modulated controls known to the knobs drawn this frame.
+pub(super) fn publish(ui: &Ui, rack: &MasterRack) {
+    let l = Arc::new(list(rack));
+    ui.data_mut(|d| d.insert_temp(id(), l));
+}
+
+/// The modulation of the control whose value lives at `addr`, or whose registry key is `key`.
+pub(super) fn find(ui: &Ui, addr: usize, key: Option<&str>) -> Option<Live> {
+    let l = ui.data(|d| d.get_temp::<Arc<Vec<Live>>>(id()))?;
+    l.iter()
+        .find(|m| match key {
+            Some(k) => m.key == k,
+            None => m.addr == Some(addr),
+        })
+        .cloned()
+}
+
+/// The point at `angle` degrees (0 up, clockwise) at `radius` from `center`.
+fn at(center: Pos2, radius: f32, angle: f32) -> Pos2 {
+    let a = angle.to_radians();
+    center + egui::vec2(a.sin(), -a.cos()) * radius
+}
+
+/// The ring: an arc from the knob's position `t` to the effective position `norm` (both 0 to
+/// 1 over the knob's 270 degrees) and a dot at the effective one.
+pub(super) fn ring(p: &Painter, center: Pos2, radius: f32, t: f32, norm: f32) {
+    let angle = |x: f32| behavior::knob_angle((x * behavior::KNOB_MAX as f32).round() as i32);
+    let (a0, a1) = (angle(t), angle(norm));
+    let steps = (((a1 - a0).abs() / 4.0).ceil() as usize).max(1);
+    let points: Vec<Pos2> = (0..=steps)
+        .map(|i| at(center, radius, a0 + (a1 - a0) * i as f32 / steps as f32))
+        .collect();
+    p.add(Shape::line(
+        points,
+        Stroke::new(1.5, RING.gamma_multiply(0.55)),
+    ));
+    let tip = at(center, radius, a1);
+    p.circle_filled(tip, 2.4, Color32::from_black_alpha(160));
+    p.circle_filled(tip, DOT_RADIUS, RING);
+}

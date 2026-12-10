@@ -21,6 +21,8 @@ use orb_engine::master_rack::{
 
 mod back;
 mod classcomp;
+mod lfo;
+mod live;
 mod rotary;
 
 use crate::app::{paint_part, paint_part_rotated};
@@ -471,8 +473,16 @@ pub fn vinyl_presets() -> Vec<VinylPreset> {
     ]
 }
 
+/// Switches ORB-LFO2000's two LFOs off (task-195: the factory presets keep the LFO off; they
+/// have no cables either, so no control is modulated).
+fn lfo_off(s: &mut MasterRackSettings) {
+    for l in &mut s.lfo.lfo {
+        l.on = false;
+    }
+}
+
 pub fn factory_presets() -> Vec<Preset> {
-    vec![
+    let mut presets = vec![
         Preset {
             name: "Default (Bypass: classic ReBirth)",
             description: "No processing: the 1998 ReBirth sound, bit for bit.",
@@ -576,7 +586,11 @@ pub fn factory_presets() -> Vec<Preset> {
                 s.limiter.ceiling_db = -0.2;
             }),
         },
-    ]
+    ];
+    for p in &mut presets {
+        lfo_off(&mut p.settings);
+    }
+    presets
 }
 
 // ---- small widgets ------------------------------------------------------------------------
@@ -659,6 +673,32 @@ impl<'a> Spec<'a> {
 /// value text (the AUTO of the release); a knob that is `locked` does not turn. Returns whether
 /// the value changed.
 fn knob(ui: &mut Ui, spec: &Spec, value: &mut f32, text: Option<&str>, locked: bool) -> bool {
+    knob_with(ui, spec, value, text, locked, &KnobExtra::default())
+}
+
+/// What [`knob_with`] adds to a plain knob.
+#[derive(Default)]
+struct KnobExtra<'a> {
+    /// The knob's full name for its value tooltip (`LFO2 to LFO1 Rate`): the tooltip reads
+    /// `name: value`.
+    tip: Option<&'a str>,
+    /// The key of the registry row the knob edits, for a knob whose value is not the row's
+    /// field itself (the division index of a synced LFO); else the row is found by the address
+    /// of the value.
+    key: Option<&'static str>,
+}
+
+/// [`knob`] with a value tooltip, and a live ring and a driver in the tooltip when a cable
+/// modulates the control it edits (see [`live`]).
+fn knob_with(
+    ui: &mut Ui,
+    spec: &Spec,
+    value: &mut f32,
+    text: Option<&str>,
+    locked: bool,
+    extra: &KnobExtra,
+) -> bool {
+    let live = live::find(ui, std::ptr::from_ref(value) as usize, extra.key);
     let sense = if locked {
         Sense::hover()
     } else {
@@ -699,6 +739,10 @@ fn knob(ui: &mut Ui, spec: &Spec, value: &mut f32, text: Option<&str>, locked: b
             [center + dir * r0, center + dir * (r0 + 3.5)],
             Stroke::new(width, color),
         );
+    }
+    if let Some(l) = &live {
+        // in the gap between the knob art (radius 21) and the scale ticks (from 25)
+        live::ring(painter, center, KNOB_SIZE / 2.0 + 1.8, t, l.norm);
     }
     let knob_rect = Rect::from_center_size(center, Vec2::splat(KNOB_SIZE));
     // the knob art follows the TEXTURE switch: OFF the 808's red knob, 1 the 909's, 2 the 303's
@@ -742,8 +786,25 @@ fn knob(ui: &mut Ui, spec: &Spec, value: &mut f32, text: Option<&str>, locked: b
         FontId::monospace(10.5),
         if locked { LABEL } else { AMBER },
     );
+    let mut tip = String::new();
+    if let Some(name) = extra.tip {
+        tip = format!("{name}: {}", (spec.fmt)(*value));
+    }
+    if let Some(l) = &live {
+        let eff = (spec.fmt)(l.effective);
+        if !tip.is_empty() {
+            tip.push('\n');
+        }
+        tip += &format!("Driven by {}: now {eff} (ring)", l.driver);
+    }
     if !locked {
-        resp.on_hover_text("Drag or wheel: turn. Shift: fine. Double click: reset.");
+        if !tip.is_empty() {
+            tip.push('\n');
+        }
+        tip += "Drag or wheel: turn. Shift: fine. Double click: reset.";
+    }
+    if !tip.is_empty() {
+        resp.on_hover_text(tip);
     }
     *value != before
 }
@@ -1629,6 +1690,8 @@ fn rack_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     let (left, right) = art::wood_part_names();
     // the units read it to draw their plates on the desk texture
     ui.data_mut(|d| d.insert_temp(texture_id(), rack.texture));
+    // the knobs read which controls the cables modulate
+    live::publish(ui, rack);
     let frame = egui::Frame::new()
         .fill(BG)
         .inner_margin(Margin {
@@ -1647,6 +1710,7 @@ fn rack_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
             let units: [fn(&mut Ui, &mut MasterRack) -> bool; back::UNITS] = [
                 header_unit,
                 meters_unit,
+                lfo::lfo_unit,
                 input_unit,
                 eq_unit,
                 vinyl_unit,
@@ -2725,11 +2789,15 @@ mod tests {
             );
             assert!((1.0..=10.0).contains(&s.compressor.ratio), "{}", p.name);
             assert!((0.0..=15.0).contains(&s.compressor.makeup_db), "{}", p.name);
-            // every factory preset survives the .rbr round trip
-            assert_eq!(
-                crate::rack_file::from_text(&crate::rack_file::to_text(&s)).unwrap(),
-                s
-            );
+            // the factory presets keep ORB-LFO2000 off, without cables
+            assert!(s.lfo.lfo.iter().all(|l| !l.on), "{}", p.name);
+            assert_eq!(s.cables, Default::default(), "{}", p.name);
+            // every factory preset survives the .rbr round trip (the LFO unit's settings
+            // are the .rbr's business from task-197 on: compared without them)
+            let mut back = crate::rack_file::from_text(&crate::rack_file::to_text(&s)).unwrap();
+            back.lfo = s.lfo;
+            back.cables = s.cables;
+            assert_eq!(back, s);
         }
         let names: Vec<_> = presets.iter().map(|p| p.name).collect();
         let mut sorted = names.clone();
@@ -2926,5 +2994,128 @@ mod tests {
         assert_eq!(fmt_db(1.0), "+1.0 dB");
         assert_eq!(fmt_ms(5.0), "5.0 ms");
         assert_eq!(fmt_ms(250.0), "250 ms");
+    }
+
+    /// Runs two frames of the rack's window in a headless egui context; gives the circles
+    /// (radius, fill) the last frame drew.
+    fn run_frames(rack: &mut MasterRack) -> Vec<(f32, Color32)> {
+        fn circles(s: &Shape, out: &mut Vec<(f32, Color32)>) {
+            match s {
+                Shape::Circle(c) => out.push((c.radius, c.fill)),
+                Shape::Vec(v) => v.iter().for_each(|s| circles(s, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut drawn = Vec::new();
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 1000.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                zoomed_rack_ui(ui, rack);
+            });
+            out.textures_delta.clear();
+            drawn.clear();
+            for c in &out.shapes {
+                circles(&c.shape, &mut drawn);
+            }
+        }
+        drawn
+    }
+
+    /// The LFO unit draws in every TEXTURE and zoom, front and back, at the height the back
+    /// gives its plate.
+    #[test]
+    fn the_lfo_unit_draws_in_every_texture_and_zoom_and_the_back_matches() {
+        for texture in [RackTexture::Off, RackTexture::Grain, RackTexture::Desk] {
+            for zoom in [0.75, 1.0, 1.5] {
+                let mut rack = MasterRack {
+                    texture,
+                    zoom,
+                    ..Default::default()
+                };
+                rack.settings.lfo.lfo[0].sync = true;
+                run_frames(&mut rack);
+                let h = rack.unit_heights;
+                eprintln!("{texture:?} zoom {zoom}: unit heights {h:?}");
+                assert_eq!(h[2], back::DEFAULT_HEIGHTS[2], "{texture:?} {zoom}: {h:?}");
+                rack.flip();
+                run_frames(&mut rack);
+                assert_eq!(rack.unit_heights, h, "the back keeps the front's heights");
+            }
+        }
+    }
+
+    /// With a cable plugged the modulated knob draws its ring's dot, and the rate LEDs show
+    /// the LFOs' outputs.
+    #[test]
+    fn a_plugged_cable_draws_a_ring_and_the_leds_follow_the_outputs() {
+        use orb_engine::master_rack::params::ParamId;
+        use orb_engine::master_rack::{CvMeter, CvOutput};
+        let dots = |drawn: &[(f32, Color32)]| {
+            drawn
+                .iter()
+                .filter(|&&(r, c)| r == live::DOT_RADIUS && c == live::RING)
+                .count()
+        };
+        let mut rack = MasterRack::default();
+        rack.settings.active = true;
+        assert_eq!(dots(&run_frames(&mut rack)), 0, "no cable, no ring");
+        rack.meters.cv[CvOutput::normal(0, 0).index()] = Some(CvMeter {
+            to: ParamId::from_key("input.trim_db").unwrap(),
+            norm: 0.75,
+        });
+        let drawn = run_frames(&mut rack);
+        assert_eq!(dots(&drawn), 1, "one modulated knob, one ring");
+        // the LEDs: LFO 1 at its top, LFO 2 at its bottom
+        rack.meters.lfo = [1.0, -1.0];
+        let drawn = run_frames(&mut rack);
+        let (r, top) = lfo::led_disc(1.0, true);
+        let (_, bottom) = lfo::led_disc(-1.0, true);
+        assert_ne!(top, bottom);
+        assert!(drawn.contains(&(r, top)), "LFO 1's LED is lit");
+        assert!(drawn.contains(&(r, bottom)), "LFO 2's LED is dark");
+        // an LFO that is off shows no light whatever its output
+        assert_eq!(lfo::led_disc(1.0, false), lfo::led_disc(-1.0, false));
+        assert_eq!(lfo::led_disc(1.0, false).1, bottom);
+    }
+
+    /// A cable's control is found by the address of its value, or by key for the division,
+    /// and its driver is named.
+    #[test]
+    fn a_modulated_control_is_found_with_its_driver() {
+        use orb_engine::master_rack::params::ParamId;
+        use orb_engine::master_rack::{CvMeter, CvOutput};
+        let mut rack = MasterRack::default();
+        rack.settings.active = true;
+        rack.meters.cv[CvOutput::inverted(1, 2).index()] = Some(CvMeter {
+            to: ParamId::from_key("input.trim_db").unwrap(),
+            norm: 0.75,
+        });
+        rack.meters.cv[CvOutput::SUM.index()] = Some(CvMeter {
+            to: ParamId::from_key("lfo.lfo2.division").unwrap(),
+            norm: 0.5,
+        });
+        let l = live::list(&rack);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].key, "input.trim_db");
+        assert_eq!(l[0].driver, "LFO 2 INV 3");
+        assert!((l[0].effective - 6.0).abs() < 1e-3, "{}", l[0].effective);
+        assert_eq!(l[1].driver, "LFO 1+2 SUM");
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            live::publish(ui, &rack);
+            let addr = std::ptr::from_ref(&rack.settings.input_trim_db) as usize;
+            assert_eq!(live::find(ui, addr, None).unwrap().driver, "LFO 2 INV 3");
+            let other = std::ptr::from_ref(&rack.settings.limiter.boost_db) as usize;
+            assert!(live::find(ui, other, None).is_none());
+            assert!(live::find(ui, 0, Some("lfo.lfo2.division")).is_some());
+        });
+        out.textures_delta.clear();
+        // in bypass the meters are stale: nothing is shown
+        rack.settings.active = false;
+        assert!(live::list(&rack).is_empty());
     }
 }

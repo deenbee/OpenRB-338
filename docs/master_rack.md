@@ -339,6 +339,26 @@ Los cables son un arreglo fijo de 17 (uno por jack de salida; `plug` impone uno 
 uno por salida), y un cable a un control del propio LFO actúa un bloque después: dos
 desviaciones aceptadas en la revisión.
 
+**La placa en la ventana** (`crates/orb-ui/src/masterrack/lfo.rs`, `live.rs`, task-195). La
+unidad va arriba, debajo de los medidores, en la misma placa y textura que el resto (TEXTURE OFF,
+1 y 2, a todo zoom). Dos secciones, LFO 1 y LFO 2, con la perilla cruzada `2>1 RATE` entre ellas;
+cada sección: ON, SYNC, un LED de tasa que sigue la salida del LFO (`meters.lfo`), el selector
+de forma de onda (flechas arriba y abajo o la rueda sobre la pantalla) con su pantalla (dos
+ciclos de la onda escalados por LEVEL y movidos por PHASE, y un punto con la salida de ahora),
+y RATE, LEVEL, PHASE, SHUFFLE y LAG. RATE muestra Hz (logarítmico) o, con SYNC, la división
+(la perilla da pasos). Cada perilla tiene un tooltip con su valor (`LFO2 to LFO1 Rate: 0%`).
+Los presets de fábrica dejan los dos LFO apagados y sin cables.
+
+**Anillos vivos.** Una perilla de cualquier unidad cuyo control lleva un cable muestra su valor
+efectivo (`meters.cv`, normalizado en la curva del control): un arco fino turquesa desde la
+posición de la perilla hasta el valor efectivo, con un punto, y su tooltip dice qué salida la
+maneja (`Driven by LFO 1 OUT 2: now ...`). La perilla se reconoce por la dirección del valor que
+edita (`Param::field_addr`, nunca se desreferencia) o, la RATE con SYNC (el índice de la
+división), por su clave. En bypass no se muestra nada (los medidores guardan el último bloque).
+La perilla RATE del LFO 1 no muestra el efecto del cable interno de `2>1 RATE` (no hay medidor
+de él). La parte de atrás tiene la placa de la unidad con la misma altura que la del frente y
+sin jacks (los jacks de CV llegan con task-196).
+
 ## 4. Exportación (WAV, FLAC, OGG)
 
 `File > Export` renderiza la canción con el motor original (lo mismo que `orb render`) y:
