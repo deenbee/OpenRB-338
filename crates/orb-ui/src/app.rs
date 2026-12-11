@@ -1801,13 +1801,21 @@ impl App {
         ui: &mut Ui,
         window: impl std::hash::Hash + std::fmt::Debug,
     ) {
+        self.transport_bar_control_lit(ui, window, true);
+    }
+
+    /// `transport_bar_control`, its digits off (blank, only unlit segments) when `lit` is false:
+    /// the same box and arrows, so the layout does not move.
+    pub(crate) fn transport_bar_control_lit(
+        &mut self,
+        ui: &mut Ui,
+        window: impl std::hash::Hash + std::fmt::Debug,
+        lit: bool,
+    ) {
         let size = Vec2::new(39.0, 19.0);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let value = self.panel.transport.bar_display();
-        for (i, frame) in behavior::digit_frames(Some(value), 3)
-            .into_iter()
-            .enumerate()
-        {
+        let value = lit.then(|| self.panel.transport.bar_display());
+        for (i, frame) in behavior::digit_frames(value, 3).into_iter().enumerate() {
             let digit_rect = Rect::from_min_size(
                 rect.min + Vec2::new(i as f32 * 9.0, 1.5),
                 Vec2::new(9.0, 16.0),

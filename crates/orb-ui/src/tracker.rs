@@ -832,9 +832,9 @@ impl App {
                     ui,
                     &mut t,
                     readout,
-                    |ui| {
+                    |ui, lit| {
                         app.borrow_mut()
-                            .transport_bar_control(ui, ("orb_tkr", serial))
+                            .transport_bar_control_lit(ui, ("orb_tkr", serial), lit)
                     },
                     |ui| {
                         app.borrow_mut()
@@ -1056,17 +1056,32 @@ struct Readout {
     loop_start: i32,
     loop_end: i32,
     looping: bool,
+    /// Song mode: the song position and the time are lit; in pattern mode they are off.
+    song_mode: bool,
 }
 
 impl Readout {
     fn of(t: &crate::model::Transport) -> Self {
         Self {
+            song_mode: t.song_mode,
             tick: t.position,
             tempo: t.tempo,
             loop_start: t.loop_start,
             loop_end: t.loop_end,
             looping: t.looping,
         }
+    }
+
+    /// The position and the time as the displays show them, and whether they are dim: in pattern
+    /// mode there is no song position, so the digits are blank (same widths) and the displays
+    /// draw only unlit segments.
+    fn shown(&self) -> (String, String, bool) {
+        let (pos, time) = (self.position(), self.time());
+        if self.song_mode {
+            return (pos, time, false);
+        }
+        let blank = |s: String| s.replace(|c: char| c.is_ascii_digit(), " ");
+        (blank(pos), blank(time), true)
     }
 
     /// The position as bar.beat.sixteenth.tick, each counted from 1 (a beat is four
@@ -1133,13 +1148,11 @@ fn lcd_face(p: &egui::Painter, r: Rect) {
 }
 
 /// One line of a display at `at` (its cells' top left): digits and blanks in the panel's
-/// seven-segment parts, `.` and `:` as lit dots; `dim` draws it as unlit (a switch that is off).
+/// seven-segment parts, `.` and `:` as lit dots; `dim` draws the dots unlit. A blank cell
+/// (`seg_blank`) already is the part's unlit face (the disabled display, which the panel's
+/// SONG POS shows at full tint), so a dim line is blanks at full tint and unlit dots.
 fn lcd_line(ui: &Ui, at: egui::Pos2, s: &str, dim: bool) {
-    let tint = if dim {
-        Color32::WHITE.gamma_multiply(0.35)
-    } else {
-        Color32::WHITE
-    };
+    let tint = Color32::WHITE;
     let lit = if dim { LCD_UNLIT } else { LCD_LIT };
     let mut x = at.x;
     for c in s.chars() {
@@ -1202,7 +1215,7 @@ fn mode_led(p: &egui::Painter, r: Rect, on: bool) {
 }
 
 /// A one-line display of two readouts side by side, `gap` apart, under a small caption.
-fn lcd_box_pair(ui: &mut Ui, caption: &str, (a, b): (&str, &str), gap: f32, tip: &str) {
+fn lcd_box_pair(ui: &mut Ui, caption: &str, (a, b): (&str, &str), dim: bool, gap: f32, tip: &str) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         ui.label(RichText::new(caption).size(9.0).color(INK_DIM));
@@ -1210,8 +1223,8 @@ fn lcd_box_pair(ui: &mut Ui, caption: &str, (a, b): (&str, &str), gap: f32, tip:
         let (rect, resp) = ui.allocate_exact_size(vec2(wa + gap + wb + 6.0, 22.0), Sense::hover());
         lcd_face(ui.painter(), rect);
         let y = rect.min.y + 3.0;
-        lcd_line(ui, pos2(rect.min.x + 3.0, y), a, false);
-        lcd_line(ui, pos2(rect.min.x + 3.0 + wa + gap, y), b, false);
+        lcd_line(ui, pos2(rect.min.x + 3.0, y), a, dim);
+        lcd_line(ui, pos2(rect.min.x + 3.0 + wa + gap, y), b, dim);
         resp.on_hover_text(tip);
     });
 }
@@ -1224,7 +1237,7 @@ fn position_strip(
     ui: &mut Ui,
     t: &mut Tracker,
     r: Readout,
-    song_pos: impl FnOnce(&mut Ui),
+    song_pos: impl FnOnce(&mut Ui, bool),
     transport: impl FnOnce(&mut Ui),
 ) {
     ui.horizontal(|ui| {
@@ -1232,14 +1245,16 @@ fn position_strip(
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.label(RichText::new("SONG POS").size(9.0).color(INK_DIM));
-            song_pos(ui);
+            // lit in song mode only; the box is drawn either way, so the layout stays
+            song_pos(ui, r.song_mode);
         });
-        let (pos, time) = (r.position(), r.time());
+        let (pos, time, dim) = r.shown();
         // one line: the position, then the time a little apart (no second row)
         lcd_box_pair(
             ui,
             "BAR . BEAT . 16TH . TICK  /  TIME",
             (&pos, &time),
+            dim,
             14.0,
             "The song position to the tick, and the time from the song's start at the tempo \
              (h:mm:ss:ms)",
@@ -2384,6 +2399,7 @@ mod tests {
             loop_start: 4 * BAR,
             loop_end: 12 * BAR,
             looping: true,
+            song_mode: true,
         };
         assert_eq!(r.position(), "  1.1.1. 1");
         assert_eq!(r.time(), "0:00:00:000");
@@ -2403,6 +2419,177 @@ mod tests {
         assert_eq!(r.tempo(), "100");
         assert_eq!(r.looped(), "  5   8");
         assert_eq!(lcd_size("  1.1.1. 1").x, 7.0 * 9.0 + 3.0 * 4.0 + 6.0);
+    }
+
+    /// What one frame of the position strip painted: its rect, the lit and the unlit display
+    /// dots, and the image parts (digit cells and arrows) in painting order.
+    #[derive(Debug, PartialEq)]
+    struct Painted {
+        rect: Rect,
+        lit_dots: usize,
+        unlit_dots: usize,
+        /// (texture, tint, rect) of each image part.
+        images: Vec<(egui::TextureId, Color32, Rect)>,
+    }
+
+    fn collect(s: &egui::Shape, p: &mut Painted) {
+        match s {
+            egui::Shape::Rect(r) => {
+                if let Some(brush) = &r.brush {
+                    p.images.push((brush.fill_texture_id, r.fill, r.rect));
+                } else if r.fill == LCD_LIT {
+                    p.lit_dots += 1;
+                } else if r.fill == LCD_UNLIT {
+                    p.unlit_dots += 1;
+                }
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, p)),
+            _ => {}
+        }
+    }
+
+    /// Runs `ui` for two frames in `ctx` (the art's textures settle in the first) and gives
+    /// what the second painted.
+    fn paint_frames(ctx: &egui::Context, mut ui: impl FnMut(&mut Ui) -> Rect) -> Painted {
+        let mut p = None;
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 300.0))),
+                ..Default::default()
+            };
+            let mut rect = Rect::NOTHING;
+            let mut out = ctx.run_ui(input, |u| rect = ui(u));
+            out.textures_delta.clear();
+            let mut painted = Painted {
+                rect,
+                lit_dots: 0,
+                unlit_dots: 0,
+                images: Vec::new(),
+            };
+            out.shapes
+                .iter()
+                .for_each(|c| collect(&c.shape, &mut painted));
+            p = Some(painted);
+        }
+        p.unwrap()
+    }
+
+    /// The tracker's position strip for the app's transport, painted through the app as in
+    /// the window.
+    fn strip_frame(ctx: &egui::Context, app: &mut App) -> Painted {
+        paint_frames(ctx, |ui| {
+            let top = ui.cursor().min;
+            let r = Readout::of(&app.panel.transport);
+            let mut t = Tracker::default();
+            position_strip(
+                ui,
+                &mut t,
+                r,
+                |ui, lit| app.transport_bar_control_lit(ui, "test", lit),
+                |_| {},
+            );
+            Rect::from_min_max(top, ui.min_rect().max)
+        })
+    }
+
+    #[test]
+    fn the_song_position_displays_are_off_in_pattern_mode() {
+        let mut r = Readout {
+            tick: 3 * BAR + 100,
+            tempo: 120_000,
+            loop_start: 0,
+            loop_end: 4 * BAR,
+            looping: true,
+            song_mode: true,
+        };
+        // the text: song mode as before, pattern mode blank digits of the same widths
+        let (pos, time, dim) = r.shown();
+        assert_eq!(
+            (pos.as_str(), time.as_str(), dim),
+            ("  4.1.3. 5", "0:00:06:260", false)
+        );
+        r.song_mode = false;
+        let (off_pos, off_time, dim) = r.shown();
+        assert_eq!(
+            (off_pos.as_str(), off_time.as_str(), dim),
+            ("   . . .  ", " :  :  :   ", true)
+        );
+        assert_eq!(lcd_size(&off_pos), lcd_size(&pos));
+        assert_eq!(lcd_size(&off_time), lcd_size(&time));
+    }
+
+    /// Painted through the app: SONG POS (3 digits and 2 arrows), the position (7 cells), the
+    /// time (8), TEMPO (3) and the loop (7). In pattern mode the position, the time and the
+    /// SONG POS digits are all `seg_blank` (the part's unlit face) at the same tint and their
+    /// dots unlit; in song mode they show digits and lit dots; TEMPO, the loop and the arrows
+    /// are the same, and the strip does not move, whether stopped or playing.
+    #[test]
+    fn the_song_position_displays_draw_off_in_pattern_mode_and_follow_the_switch() {
+        let mut app = App::new(crate::model::Panel::new(), None);
+        let ctx = egui::Context::default();
+        // the blank cell's texture, from a part painted alone
+        let blank = paint_frames(&ctx, |ui| {
+            let at = Rect::from_min_size(pos2(10.0, 10.0), vec2(9.0, 16.0));
+            crate::app::paint_part_tinted(ui, "seg_blank", at, Color32::WHITE);
+            at
+        })
+        .images[0];
+        let (blank_id, blank_tint) = (blank.0, blank.1);
+        let blanks = |p: &Painted, r: std::ops::Range<usize>| {
+            p.images[r].iter().filter(|i| i.0 == blank_id).count()
+        };
+        let digits = |p: &Painted, r: std::ops::Range<usize>| p.images[r].to_vec();
+        // image order: SONG POS 0..3, its arrows 3..5, position 5..12, time 12..20,
+        // TEMPO 20..23, loop 23..30
+        let (song_pos, arrows, pos, time, tempo, looped) =
+            (0..3, 3..5, 5..12, 12..20, 20..23, 23..30);
+
+        for playing in [false, true] {
+            let t = &mut app.panel.transport;
+            (t.song_mode, t.playing, t.position, t.looping) = (true, playing, 3 * BAR + 100, true);
+            let song = strip_frame(&ctx, &mut app);
+            assert_eq!(song.images.len(), 30, "{song:?}");
+            // song mode: digits and lit dots (the position's 3 and the time's 3 colons x 2)
+            assert_eq!(
+                (song.lit_dots, song.unlit_dots),
+                (9, 0),
+                "playing {playing}"
+            );
+            assert_eq!(blanks(&song, song_pos.clone()), 2, "bar 4: two blank cells");
+            assert_eq!(blanks(&song, pos.clone()), 3, "bar and tick padding");
+            assert_eq!(blanks(&song, time.clone()), 0);
+
+            // pattern mode, the next frame: only unlit faces, same tint, unlit dots
+            app.panel.set_switch("transport.mode", 0);
+            let off = strip_frame(&ctx, &mut app);
+            assert_eq!(off.images.len(), 30);
+            assert_eq!((off.lit_dots, off.unlit_dots), (0, 9), "playing {playing}");
+            for (name, range) in [("song pos", &song_pos), ("pos", &pos), ("time", &time)] {
+                assert_eq!(
+                    blanks(&off, range.clone()),
+                    range.len(),
+                    "{name} is all blank"
+                );
+                for i in &off.images[range.clone()] {
+                    assert_eq!(i.1, blank_tint, "{name}: the same tint as the panel's");
+                }
+            }
+            // the layout and everything else stay put
+            assert_eq!(off.rect, song.rect);
+            for r in [&arrows, &tempo, &looped] {
+                assert_eq!(digits(&off, r.clone()), digits(&song, r.clone()));
+            }
+            for r in [&song_pos, &pos, &time] {
+                let cells = |p: &Painted| -> Vec<Rect> {
+                    p.images[r.clone()].iter().map(|i| i.2).collect()
+                };
+                assert_eq!(cells(&off), cells(&song), "same cells");
+            }
+            // and back to song mode, at once
+            app.panel.set_switch("transport.mode", 1);
+            let back = strip_frame(&ctx, &mut app);
+            assert_eq!(back, song);
+        }
     }
 
     #[test]
