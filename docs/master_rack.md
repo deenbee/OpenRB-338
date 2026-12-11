@@ -76,6 +76,10 @@ lag = 0.0                # 0 a 1
 from = "lfo1.out1"       # la salida
 to = "eq.band3.freq"     # la clave del registro de parámetros (3b)
 trim = 0.5               # -1 a 1
+
+[cv_trim]                # opcional (task-196): las perillas de trim de las entradas
+"eq.band3.freq" = 0.25   # que no están en 50 %, por clave del registro
+"vinyl.wow" = -0.5
 ```
 
 - **Claves de las 17 salidas** (`CvOutput::key`, estables): `lfo1.out1` a `lfo1.out4` y
@@ -92,10 +96,21 @@ trim = 0.5               # -1 a 1
   0,5 (`CV_DEFAULT_TRIM`). La barra de estado dice cuántos: `Master Rack preset loaded: RUTA (2
   CV cables dropped, 1 trim clamped)` (`rack_file::CableReport`, `read_report`). Un `waveform`
   desconocido rechaza el archivo, como un cartucho o un modo desconocidos.
+- **Trims de las entradas** (`cv_trim`, task-196; la decisión task-191: el trim es la perilla
+  de la entrada, 50 % por defecto). La tabla opcional guarda, por clave del registro, el trim
+  de cada entrada que no está en 50 %, tenga cable o no (`rack_file::CvTrims`,
+  `cv_trims_to_value` / `cv_trims_from_value`). Sin la tabla todas las entradas quedan en 50 %.
+  Al leer se aplican las mismas reglas: un valor fuera de −1..1 se limita (cuenta en
+  `clamped`), una clave que no es un control (o `active`) o un valor que no es un número se
+  descarta y se cuenta (`CableReport::trims_dropped`: `3 CV trims dropped` en la barra de
+  estado). El trim de un cable es el de su entrada: al escribir, el de cada cable va también a
+  `cv_trim`, y al leer, si el cable y la tabla difieren, gana el del cable.
 - **Los ajustes de la app** (`ui.toml`, `settings.rs`) guardan lo mismo: la tabla `rack_lfo`
-  (el `lfo` del `.rbr`) y el arreglo `rack_cv` (el `cv`), con las mismas reglas al leer (los
-  cables malos se descartan en silencio; sin la tabla `rack_lfo` los dos LFO quedan apagados).
-  **Solo** se restauran el LFO y los cables, no el resto del rack, así que los cables
+  (el `lfo` del `.rbr`), el arreglo `rack_cv` (el `cv`) y la tabla `rack_cv_trim` (el
+  `cv_trim`), con las mismas reglas al leer (los cables y los trims malos se descartan en
+  silencio; sin la tabla `rack_lfo` los dos LFO quedan apagados, sin `rack_cv_trim` todas las
+  entradas en 50 %). **Solo** se restauran el LFO, los cables y los trims, no el resto del
+  rack, así que los cables
   restaurados actúan sobre las unidades que el rack tenga en ese momento. Son el estado con que terminó la última sesión: el
   rack arranca con ese LFO y esos cables; un `.rbr` cargado los reemplaza, y se guardan al
   soltar el ratón tras un cambio.
@@ -356,8 +371,75 @@ maneja (`Driven by LFO 1 OUT 2: now ...`). La perilla se reconoce por la direcci
 edita (`Param::field_addr`, nunca se desreferencia) o, la RATE con SYNC (el índice de la
 división), por su clave. En bypass no se muestra nada (los medidores guardan el último bloque).
 La perilla RATE del LFO 1 no muestra el efecto del cable interno de `2>1 RATE` (no hay medidor
-de él). La parte de atrás tiene la placa de la unidad con la misma altura que la del frente y
-sin jacks (los jacks de CV llegan con task-196).
+de él). La parte de atrás tiene la placa de la unidad con la misma altura que la del frente,
+sin jacks de audio y con sus 17 salidas de CV (sección 3d).
+
+## 3d. Patching: los jacks de CV y los cables en la parte de atrás (task-196)
+
+Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP RACK). Código:
+`crates/orb-ui/src/masterrack/patch.rs` (lógica, dibujo e interacción) y `masterrack/back.rs`
+(las placas y los cables).
+
+- **CV INPUT.** Cada placa trasera de una unidad (de ORB-LFO2000 a ORB-LIMAX; la cabecera y
+  los medidores no tienen) lleva abajo una franja `CV INPUT` con un jack chico por cada control
+  del registro (3b) de las unidades de esa placa, en el orden de `params::ids_of` (la placa de
+  entrada junta INPUT, SUB CLEAN y STEREO: 7 jacks; ORB-EQ1 tiene 38; ORB-LFO2000 sus 19
+  controles), con la etiqueta corta del registro debajo y al lado una **perilla de trim** chica
+  (−100 a +100 %). Las celdas (64 × 32 puntos) van en filas que se cortan según el ancho de la
+  placa (13 por fila a 1x en la ventana normal). Lo de antes (rejillas, ventanas, nombre, luz
+  BYPASS, etiqueta y jacks de audio) queda en la parte de arriba, de al menos 100 puntos.
+- **Alturas.** Una placa crece donde su franja lo pide: `patch::needed_height(placa, ancho)` =
+  100 + la franja. `rack_ui` se lo pasa a cada unidad del frente (dato temporal de egui) y
+  `unit_with` le pone esa altura mínima, así **el frente y la parte de atrás tienen siempre las
+  mismas alturas** (`back::plate_height`). En la ventana normal (1x, 880 puntos de placa)
+  crecen, con el hueco de 6 debajo: la de entrada de 134 a 158, la de saturación de 134 a 158,
+  el compresor de 154 a 158 y ORB-LFO2000 de 184 a 190; el resto ya era más alto que su franja.
+- **Salidas de ORB-LFO2000.** Su placa no tiene jacks de audio: en su lugar, `CV OUTPUT` con
+  cinco grupos rotulados, `LFO 1 OUT` 1–4, `LFO 1 INV` 1–4, `LFO 2 OUT`, `LFO 2 INV` y `SUM`
+  (1+2), las 17 salidas de 3c. Los jacks de salida tienen la tuerca color crema; los de entrada,
+  de acero.
+- **Conectar.** Apretar sobre un jack libre y arrastrar: un cable suelto sigue al puntero con
+  la misma caída que los cables de audio, y se iluminan (verde) los jacks donde puede ir: los
+  libres del otro tipo. Soltarlo sobre uno lo conecta; soltarlo en otro lado no hace nada. Vale
+  de una salida a una entrada o al revés.
+- **Mover y quitar.** Apretar sobre un jack que tiene cable levanta esa punta (la otra queda
+  enchufada): soltada sobre otro jack libre del mismo tipo se mueve ahí; soltada **sobre nada**
+  se desenchufa; soltada sobre un jack que no la acepta (ocupado o del otro tipo) vuelve a donde
+  estaba. Clic derecho sobre un jack: `Disconnect`. Dar vuelta el rack con un cable en la mano
+  lo suelta donde estaba.
+- **Un cable por jack**: un jack ocupado no se ilumina ni acepta otro (`CvPatch::plug`, 3c).
+- **El trim es de la entrada** (decisión task-191; revisión 1 de task-196). Cada entrada
+  tiene su trim (`rack_file::CvTrims`, 50 % por defecto, `CV_DEFAULT_TRIM`), y el motor lo
+  lleva en el cable (`CvCable::trim`): un cable nuevo toma el trim de la perilla de su
+  entrada; girar la perilla con un cable cambia los dos; sin cable la perilla guarda su valor.
+  Mover la punta de salida conserva el trim, mover la punta de entrada toma el de la nueva
+  entrada, y al desenchufar la perilla se queda con el trim del cable. Los trims se guardan:
+  en el `.rbr` (tabla `cv_trim`) y en `ui.toml` (`rack_cv_trim`), solo los que no están en
+  50 % (sección 2); `MasterRack::cv_trims` / `set_cv_trims` los dan y los ponen (al poner,
+  gana el trim de cada cable enchufado). Arrastrar arriba/abajo (Shift fino), rueda, doble
+  clic = +50 %. Trim negativo invierte la modulación (3b).
+- **Colores.** Los cables de CV tienen su propia paleta de ocho colores (rosa, cian, lima,
+  violeta, damasco, celeste, amarillo pálido, menta), distinta de la de audio: cada cable nuevo
+  toma el siguiente, y el color se queda con el cable (también al mover su salida). Los cables
+  que llegan de un `.rbr` o de los ajustes toman colores al dibujarse. Son más finos que los de
+  audio (0,6 del grosor) y se dibujan encima de ellos, con la misma caída y el mismo vaivén
+  (`cable_swing`, CABLES ANIM), cada uno un poco desfasado.
+- **Tooltips.** Sobre una entrada: `CV into EQ band 3 freq, trim +50%` y de dónde viene el
+  cable (`Cable from LFO 1 OUT 2`) o que no tiene; sobre una salida: `LFO 1 OUT 2: CV into EQ
+  band 3 freq, trim -25%`; sobre la perilla, su trim. El nombre del control sale de su clave
+  (`patch::control_name`: `eq.band3.freq` → `EQ band 3 freq`, `lfo.lfo1.rate_hz` → `LFO 1
+  rate`).
+- **Al reproductor y a disco.** Cada cambio (conectar, mover, quitar, girar un trim con cable)
+  cambia `MasterRackSettings::cables`: `back_ui` lo devuelve como cualquier perilla, `show` →
+  `send_rack` lo manda al reproductor en ese mismo cuadro, y la app guarda los cables y los
+  trims en `ui.toml` al soltar el ratón y en el `.rbr` (sección 2, task-197). Girar el trim de
+  una entrada sin cable no cambia el sonido, pero se guarda igual.
+- **TEXTURE y zoom.** Las placas traseras siguen TEXTURE: OFF lisa (`BACK_PLATE`), 1 la veta
+  del panel y 2 la textura del escritorio, las dos oscurecidas (la parte de atrás es más oscura
+  que el frente); las perillas de trim usan el mismo arte que las del frente (808 roja, 909,
+  303). El zoom es la transformación de capa de siempre (gráficos y puntero).
+- **Sin deshacer.** El rack no tiene deshacer (no hay undo en `orb-ui`), así que un cambio de
+  cable no es un paso de deshacer.
 
 ## 4. Exportación (WAV, FLAC, OGG)
 
@@ -487,6 +569,19 @@ El DSP es Rust puro y determinista (sin dependencias de plataforma).
   (presets en rango y exportables a `.rbr`, presets del EQ en rango, con nombre único, que
   cambian la respuesta y se reconocen aunque el EQ esté apagado, mapeo de perillas y del
   gráfico).
+- Patching (`masterrack/patch.rs` y `masterrack.rs`, task-196): cada control con un solo
+  jack, nombres de los controles y tooltips, cables hechos en los dos sentidos, un cable por
+  jack, mover cada punta, quitar soltando sobre nada y con Disconnect, filas de la franja; en
+  egui sin ventana: arrastres reales del puntero a 1x, 1,5x y 0,75x (conectar, al revés, jack
+  ocupado rechazado, mover entrada y salida, quitar) y cada cambio devuelto para el
+  reproductor; con un cable en la mano se iluminan todas las entradas libres y no la ocupada;
+  la perilla de trim girada con el puntero y el motor moviendo el control con el
+  trim (+25 % y −25 % dan el mismo rango invertido, 12,5 % la mitad, 0 nada); el trim de
+  una entrada sin cable sobrevive a guardar y restaurar y lo toma el próximo cable; la tabla
+  `cv_trim` del `.rbr` y `rack_cv_trim` de `ui.toml` van y vuelven (con entradas malas
+  descartadas o limitadas y el cable ganando a la tabla); las alturas del frente y
+  de atrás iguales y suficientes, y un jack por control más las 17 salidas, en TEXTURE OFF, 1 y
+  2 a 0,75x, 1x y 1,5x.
 
 ## 9. Notas de integración
 

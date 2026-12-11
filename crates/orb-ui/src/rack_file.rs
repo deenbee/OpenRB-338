@@ -15,14 +15,17 @@
 //! and an array of `[[cv]]` tables, one per cable (`from` the output jack's key, `to` the
 //! control's registry key, `trim`). A version 1 file has neither: it loads with both LFOs off
 //! and no cables. A cable that cannot be plugged is dropped and a trim out of range is clamped;
-//! [`CableReport`] counts both so the status bar can say so.
+//! [`CableReport`] counts both so the status bar can say so. An optional `cv_trim` table keeps
+//! the trim knobs of the CV inputs that are not at the default 50 % (`"eq.band3.freq" =
+//! 0.25`, by registry key; [`CvTrims`]): without it every input is at 50 %.
 
 use std::path::{Path, PathBuf};
 
 use orb_engine::master_rack::{
     CLASSCOMP_RATIO_INF, CV_DEFAULT_TRIM, Cartridge, CrushMode, CvCable, CvOutput, CvPatch,
     EQ_BANDS, EqTarget, KeySource, LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ, LFO_SHUFFLE_MAX,
-    LfoUnitSettings, MasterRackSettings, RotorSpeed, SYNC_DIVISIONS, Waveform, params::ParamId,
+    LfoUnitSettings, MasterRackSettings, RotorSpeed, SYNC_DIVISIONS, Waveform,
+    params::{self, ParamId},
 };
 use toml::{Table, Value};
 
@@ -38,8 +41,15 @@ pub fn sibling_path(song: &Path) -> PathBuf {
     song.with_extension(EXTENSION)
 }
 
-/// The text of the preset file for `settings`.
+/// The text of the preset file for `settings`, with every input's trim at 50 % (but the
+/// plugged cables').
 pub fn to_text(settings: &MasterRackSettings) -> String {
+    to_text_with_trims(settings, &CvTrims::default())
+}
+
+/// The text of the preset file for `settings` and the CV inputs' `trims` (the plugged
+/// cables' trims are their inputs').
+pub fn to_text_with_trims(settings: &MasterRackSettings, trims: &CvTrims) -> String {
     let mut root = Table::new();
     root.insert("format".into(), Value::String(FORMAT.into()));
     root.insert("version".into(), Value::Integer(VERSION));
@@ -198,6 +208,10 @@ pub fn to_text(settings: &MasterRackSettings) -> String {
     if let Some(cv) = cables_to_value(&settings.cables) {
         w.0.insert("cv".into(), cv);
     }
+    let trims = trims.clone().with_cables(&settings.cables);
+    if let Some(t) = cv_trims_to_value(&trims) {
+        w.0.insert("cv_trim".into(), t);
+    }
 
     let body = toml::to_string(&w.0).unwrap_or_default();
     format!("# OpenRB-F38 Master Rack preset (.rbr). Edit with care: values are clamped.\n{body}")
@@ -211,6 +225,12 @@ pub fn from_text(text: &str) -> Result<MasterRackSettings, String> {
 
 /// [`from_text`] with the count of the cables that were dropped or clamped.
 pub fn from_text_report(text: &str) -> Result<(MasterRackSettings, CableReport), String> {
+    from_text_full(text).map(|(s, _, r)| (s, r))
+}
+
+/// [`from_text_report`] with the CV inputs' trims (the `cv_trim` table; a plugged cable's trim
+/// is its input's, so it wins over the table's).
+pub fn from_text_full(text: &str) -> Result<(MasterRackSettings, CvTrims, CableReport), String> {
     let root: Table = text
         .parse()
         .map_err(|e| format!("not a rack preset (invalid TOML): {e}"))?;
@@ -390,6 +410,7 @@ pub fn from_text_report(text: &str) -> Result<(MasterRackSettings, CableReport),
     );
 
     let mut report = CableReport::default();
+    let mut trims = CvTrims::default();
     // a version 1 file, or one without the `lfo` table, knows no LFO: both stay off
     s.lfo = lfo_off();
     if version >= 2 {
@@ -397,8 +418,9 @@ pub fn from_text_report(text: &str) -> Result<(MasterRackSettings, CableReport),
             s.lfo = lfo_from_table(Some(t), MasterRackSettings::default().lfo)?;
         }
         (s.cables, report) = cables_from_value(root.get("cv"));
+        trims = cv_trims_from_value(root.get("cv_trim"), &mut report).with_cables(&s.cables);
     }
-    Ok((s, report))
+    Ok((s, trims, report))
 }
 
 /// ORB-LFO2000 with both LFOs off (the state of a file or settings without an `lfo` table).
@@ -417,24 +439,32 @@ pub struct CableReport {
     /// The cables dropped: an unknown output or control key, a trim that is not a number, or
     /// an output or control that already has a cable.
     pub dropped: usize,
-    /// The cables kept with a trim clamped to -1..1.
+    /// The cables kept, and the inputs' trims (`cv_trim`) read, with a trim clamped to -1..1.
     pub clamped: usize,
+    /// The entries of the `cv_trim` table dropped: a key that is no control, or a value that
+    /// is not a number.
+    pub trims_dropped: usize,
 }
 
 impl CableReport {
     /// A sentence for the status bar, empty when nothing was dropped or clamped.
     pub fn note(&self) -> String {
         let plural = |n: usize| if n == 1 { "" } else { "s" };
-        match (self.dropped, self.clamped) {
-            (0, 0) => String::new(),
-            (d, 0) => format!("{d} CV cable{} dropped", plural(d)),
-            (0, c) => format!("{c} CV trim{} clamped", plural(c)),
-            (d, c) => format!(
-                "{d} CV cable{} dropped, {c} trim{} clamped",
-                plural(d),
-                plural(c)
-            ),
+        let mut parts = Vec::new();
+        let d = self.dropped;
+        if d > 0 {
+            parts.push(format!("{d} CV cable{} dropped", plural(d)));
         }
+        let t = self.trims_dropped;
+        if t > 0 {
+            parts.push(format!("{t} CV trim{} dropped", plural(t)));
+        }
+        let c = self.clamped;
+        if c > 0 {
+            let cv = if parts.is_empty() { "CV " } else { "" };
+            parts.push(format!("{c} {cv}trim{} clamped", plural(c)));
+        }
+        parts.join(", ")
     }
 }
 
@@ -567,6 +597,81 @@ pub fn cables_from_value(value: Option<&Value>) -> (CvPatch, CableReport) {
     (patch, report)
 }
 
+/// The trim knobs of the CV inputs, one per control of the registry (by `ParamId::index`):
+/// task-191 makes the trim the input's own setting, -1 to 1 (-100 to +100 %), 50 % by default.
+/// A cable carries its input's trim (`CvCable::trim`); the knob of an input without a cable
+/// keeps its value here, for the files and the settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CvTrims(Vec<f32>);
+
+impl Default for CvTrims {
+    fn default() -> Self {
+        Self(vec![CV_DEFAULT_TRIM; params::params().len()])
+    }
+}
+
+impl CvTrims {
+    /// The trim of `id`'s input.
+    pub fn get(&self, id: ParamId) -> f32 {
+        self.0[id.index()]
+    }
+
+    /// Sets the trim of `id`'s input, clamped to -1..1 (NaN is ignored).
+    pub fn set(&mut self, id: ParamId, trim: f32) {
+        if !trim.is_nan() {
+            self.0[id.index()] = trim.clamp(-1.0, 1.0);
+        }
+    }
+
+    /// The trims with each plugged cable's trim on its input: a cable's trim is its input's.
+    pub fn with_cables(mut self, patch: &CvPatch) -> Self {
+        for c in patch.cables() {
+            self.set(c.to, c.trim);
+        }
+        self
+    }
+}
+
+/// The `cv_trim` table: the inputs whose trim is not the default 50 %, by registry key, or
+/// none when every trim is the default.
+pub fn cv_trims_to_value(trims: &CvTrims) -> Option<Value> {
+    let mut w = Writer(Table::new());
+    for id in params::ids() {
+        let t = trims.get(id);
+        if t != CV_DEFAULT_TRIM {
+            w.num(id.key(), t);
+        }
+    }
+    (!w.0.is_empty()).then_some(Value::Table(w.0))
+}
+
+/// The trims of a `cv_trim` table (a missing or wrong-typed table: every trim 50 %). A key
+/// that is no control or `active`, or a value that is not a number, is dropped and counted in
+/// `report.trims_dropped`; a value out of range is clamped and counted in `report.clamped`.
+pub fn cv_trims_from_value(value: Option<&Value>, report: &mut CableReport) -> CvTrims {
+    let mut trims = CvTrims::default();
+    let Some(Value::Table(t)) = value else {
+        return trims;
+    };
+    for (key, v) in t {
+        let trim = match v {
+            Value::Float(f) => Some(*f as f32),
+            Value::Integer(i) => Some(*i as f32),
+            _ => None,
+        };
+        let (Some(id), Some(trim)) = (ParamId::from_key(key), trim.filter(|t| !t.is_nan())) else {
+            report.trims_dropped += 1;
+            continue;
+        };
+        let clamped = trim.clamp(-1.0, 1.0);
+        if clamped != trim {
+            report.clamped += 1;
+        }
+        trims.set(id, clamped);
+    }
+    trims
+}
+
 /// Reads the preset file at `path`.
 pub fn read(path: &Path) -> Result<MasterRackSettings, String> {
     read_report(path).map(|(s, _)| s)
@@ -574,15 +679,30 @@ pub fn read(path: &Path) -> Result<MasterRackSettings, String> {
 
 /// [`read`] with the count of the cables that were dropped or clamped.
 pub fn read_report(path: &Path) -> Result<(MasterRackSettings, CableReport), String> {
+    read_full(path).map(|(s, _, r)| (s, r))
+}
+
+/// [`read_report`] with the CV inputs' trims (see [`from_text_full`]).
+pub fn read_full(path: &Path) -> Result<(MasterRackSettings, CvTrims, CableReport), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let text = String::from_utf8(bytes)
         .map_err(|_| format!("{}: not a rack preset (not UTF-8 text)", path.display()))?;
-    from_text_report(&text).map_err(|e| format!("{}: {e}", path.display()))
+    from_text_full(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Writes the preset file at `path`.
+/// Writes the preset file at `path` (every input's trim at 50 % but the plugged cables').
 pub fn write(path: &Path, settings: &MasterRackSettings) -> Result<(), String> {
-    std::fs::write(path, to_text(settings)).map_err(|e| format!("{}: {e}", path.display()))
+    write_with_trims(path, settings, &CvTrims::default())
+}
+
+/// Writes the preset file at `path` with the CV inputs' `trims`.
+pub fn write_with_trims(
+    path: &Path,
+    settings: &MasterRackSettings,
+    trims: &CvTrims,
+) -> Result<(), String> {
+    std::fs::write(path, to_text_with_trims(settings, trims))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Builds a TOML table.
@@ -798,7 +918,8 @@ mod tests {
             report,
             CableReport {
                 dropped: 6,
-                clamped: 2
+                clamped: 2,
+                trims_dropped: 0
             }
         );
         let get = |from: &str, key: &str| {
@@ -819,10 +940,80 @@ mod tests {
         assert_eq!(
             CableReport {
                 dropped: 1,
-                clamped: 0
+                ..Default::default()
             }
             .note(),
             "1 CV cable dropped"
+        );
+        assert_eq!(
+            CableReport {
+                dropped: 1,
+                clamped: 2,
+                trims_dropped: 3
+            }
+            .note(),
+            "1 CV cable dropped, 3 CV trims dropped, 2 trims clamped"
+        );
+    }
+
+    /// The inputs' trims off 50 % go in the `cv_trim` table and come back; a plugged cable's
+    /// trim is its input's; a file without the table has every input at 50 %; bad entries
+    /// are dropped or clamped and counted.
+    #[test]
+    fn the_inputs_trims_are_written_and_read() {
+        let id = |k: &str| ParamId::from_key(k).unwrap();
+        let mut s = MasterRackSettings::default();
+        let mut trims = CvTrims::default();
+        trims.set(id("eq.band3.freq"), 0.25);
+        trims.set(id("limiter.ceiling_db"), -1.0);
+        s.cables
+            .plug(CvCable {
+                from: CvOutput::from_key("lfo2.inv1").unwrap(),
+                to: id("vinyl.wow"),
+                trim: -0.5,
+            })
+            .unwrap();
+        let text = to_text_with_trims(&s, &trims);
+        let t: Table = text.parse().unwrap();
+        let ct = t["cv_trim"].as_table().unwrap();
+        assert_eq!(ct.len(), 3, "{ct:?}");
+        assert_eq!(ct["eq.band3.freq"].as_float(), Some(0.25));
+        assert_eq!(ct["vinyl.wow"].as_float(), Some(-0.5), "the cable's trim");
+        let (back, read, report) = from_text_full(&text).unwrap();
+        assert_eq!(report, CableReport::default());
+        assert_eq!(back.cables, s.cables);
+        assert_eq!(read, trims.clone().with_cables(&s.cables));
+        assert_eq!(read.get(id("eq.band3.freq")), 0.25);
+        assert_eq!(read.get(id("eq.band3.q")), CV_DEFAULT_TRIM);
+        // all at the default: no table, and none read back as all 50 %
+        let plain = to_text(&MasterRackSettings::default());
+        assert!(!plain.contains("cv_trim"));
+        assert_eq!(from_text_full(&plain).unwrap().1, CvTrims::default());
+        // bad entries
+        let text = format!(
+            "{HEAD}[cv_trim]\n\"eq.band3.freq\" = 7\n\"eq.bandX.q\" = 0.1\n\
+             \"active\" = 0.2\n\"eq.band2.q\" = \"x\"\n\"eq.band4.q\" = -0.75\n"
+        );
+        let (_, read, report) = from_text_full(&text).unwrap();
+        assert_eq!(
+            report,
+            CableReport {
+                dropped: 0,
+                clamped: 1,
+                trims_dropped: 3
+            }
+        );
+        assert_eq!(read.get(id("eq.band3.freq")), 1.0);
+        assert_eq!(read.get(id("eq.band4.q")), -0.75);
+        assert_eq!(read.get(id("eq.band2.q")), CV_DEFAULT_TRIM);
+        // a cable's trim wins over the table's
+        let text = format!(
+            "{HEAD}[[cv]]\nfrom = \"lfo1.out1\"\nto = \"eq.band3.freq\"\ntrim = 0.1\n\
+             [cv_trim]\n\"eq.band3.freq\" = 0.9\n"
+        );
+        assert_eq!(
+            from_text_full(&text).unwrap().1.get(id("eq.band3.freq")),
+            0.1
         );
     }
 

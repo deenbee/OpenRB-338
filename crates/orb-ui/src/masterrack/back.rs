@@ -7,13 +7,20 @@
 //! unit, then the EQ, the vinyl unit, the F38-BCSH bitcrusher, ORB-Rotary, the saturation, the
 //! compressor, ORB-ClassComp and the limiter, whose output goes back to the audio output and to the
 //! meters. The cables hang on a curve that sags with their length and sway a little.
+//!
+//! Under the audio part each plate has its CV INPUT strip, and ORB-LFO2000's plate its CV
+//! outputs; the CV cables between them are patched by hand (`patch.rs`, task-196). The plates
+//! follow the TEXTURE switch (shaded darker than the front) and grow where the strip needs it,
+//! with the front's units growing to the same height.
 
 use eframe::egui::epaint::CubicBezierShape;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, vec2};
 
 use super::{
-    AMBER, BG, CREAM, LABEL, MasterRack, OFF_LED, PLATE_EDGE, PLATE_LIGHT, WELL, screw, screw_head,
+    AMBER, BG, CREAM, LABEL, MasterRack, OFF_LED, PLATE_EDGE, PLATE_LIGHT, WELL, patch, screw,
+    screw_head,
 };
+use crate::settings::RackTexture;
 
 /// The units, top to bottom: the header, the meters, ORB-LFO2000, the input, the EQ, the vinyl
 /// unit, the bitcrusher, ORB-Rotary, the saturation, the compressor, ORB-ClassComp and the limiter
@@ -22,7 +29,7 @@ pub const UNITS: usize = 12;
 
 /// The unit heights used until the front has been drawn once.
 pub const DEFAULT_HEIGHTS: [f32; UNITS] = [
-    120.0, 130.0, 184.0, 150.0, 260.0, 230.0, 200.0, 220.0, 160.0, 160.0, 170.0, 170.0,
+    120.0, 130.0, 190.0, 158.0, 260.0, 230.0, 200.0, 220.0, 160.0, 160.0, 170.0, 170.0,
 ];
 
 /// The names printed on the back plates.
@@ -80,7 +87,7 @@ fn groups(unit: usize) -> &'static [Group] {
     match unit {
         0 => &HEADER,
         1 => &METERS,
-        // ORB-LFO2000 has no audio: its CV jacks come with the cables (task-196)
+        // ORB-LFO2000 has no audio: its plate has CV outputs instead (`patch`)
         LFO_UNIT => &[],
         LIMITER_UNIT => &LIMITER,
         _ => &PROCESSOR,
@@ -131,24 +138,45 @@ fn bypassed(rack: &MasterRack) -> [bool; UNITS] {
     ]
 }
 
-/// Draws the back of the rack in place of its units.
-pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) {
+/// The height of rear plate `unit` `width` wide, after the front's unit `front` high (its
+/// height plus the gap under it): the front's, or more if its CV strip needs it (the front
+/// grows to the same, see `rack_ui`).
+pub(super) fn plate_height(unit: usize, front: f32, width: f32) -> f32 {
+    (front - 6.0)
+        .max(60.0)
+        .max(patch::needed_height(unit, width))
+}
+
+/// Draws the back of the rack in place of its units. Returns whether a setting changed (a CV
+/// cable or a trim: the app sends it to the player).
+pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     let bypass = bypassed(rack);
     let mut plates = [Rect::NOTHING; UNITS];
+    let width = ui.available_width();
     for (i, plate) in plates.iter_mut().enumerate() {
-        let h = (rack.unit_heights[i] - 6.0).max(60.0);
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-        rear_plate(ui, i, r, bypass[i]);
+        let h = plate_height(i, rack.unit_heights[i], width);
+        let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+        rear_plate(ui, i, r, bypass[i], rack.texture);
         if i == 0 && flip_button(ui, r) {
             rack.flip();
         }
         *plate = r;
         ui.add_space(6.0);
     }
+    rack.back_plates = plates;
+    let mut changed = patch::jacks_ui(ui, rack, &plates);
     let now = ui.input(|i| i.time);
     let t = now as f32;
     // the time since the rack was turned around (none yet: the turn starts this frame)
     let age = rack.flip_start.map_or(0.0, |s| (now - s).max(0.0)) as f32;
+    let anim = rack.cable_anim;
+    let swing = |phase: f32| {
+        if anim {
+            cable_swing(age, t, phase)
+        } else {
+            Swing::default()
+        }
+    };
     for (k, &(from, fg, to, tg, color)) in CABLES.iter().enumerate() {
         for side in 0..2 {
             let a = jack_pos(&plates, from, fg, side);
@@ -159,21 +187,19 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) {
                 color.gamma_multiply(0.8)
             };
             let phase = k as f32 * 1.3 + side as f32 * 0.4;
-            let swing = if rack.cable_anim {
-                cable_swing(age, t, phase)
-            } else {
-                Swing::default()
-            };
-            cable(ui, a, b, shade, swing);
+            cable(ui, a, b, shade, swing(phase), 1.0);
         }
     }
+    // the CV cables over the audio ones, each a little out of step with the others
+    changed |= patch::cables_ui(ui, rack, |slot| swing(0.7 + slot as f32 * 1.1));
     ui.ctx().request_repaint();
+    changed
 }
 
 /// How far a cable's middle is pushed from its rest: down (`sag`) and sideways (`side`), in
 /// points.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
-struct Swing {
+pub(super) struct Swing {
     sag: f32,
     side: f32,
 }
@@ -235,32 +261,50 @@ fn flip_button(ui: &Ui, plate: Rect) -> bool {
     resp.clicked()
 }
 
-/// Where a jack is: unit `unit`'s group `group`, L (`side` 0) or R (1).
+/// Where an audio jack is: unit `unit`'s group `group`, L (`side` 0) or R (1), in the plate's
+/// part above its CV strip.
 fn jack_pos(plates: &[Rect; UNITS], unit: usize, group: usize, side: usize) -> Pos2 {
-    let r = plates[unit];
+    let r = patch::upper_rect(unit, plates[unit]);
     let gr = groups(unit)[group];
     let x = r.left() + r.width() * gr.x + (side as f32 - 0.5) * PAIR;
     egui::pos2(x, r.center().y + 6.0)
 }
 
-/// One unit's rear plate: the plate, its screws, vents, name, serial sticker, BYPASS light and
-/// jacks.
-fn rear_plate(ui: &mut Ui, unit: usize, r: Rect, bypass: bool) {
+/// The shade over a textured rear plate: the back stays darker than the front.
+const BACK_SHADE: Color32 = Color32::from_black_alpha(130);
+
+/// One unit's rear plate in `full`: the plate (flat, or the front's surface shaded after the
+/// TEXTURE switch), its screws, and above its CV strip (drawn by `patch`) its vents, name,
+/// serial sticker, BYPASS light and audio jacks.
+fn rear_plate(ui: &mut Ui, unit: usize, full: Rect, bypass: bool, texture: RackTexture) {
     let p = ui.painter().clone();
-    p.rect_filled(r, 3.0, BACK_PLATE);
+    match texture {
+        RackTexture::Off => {
+            p.rect_filled(full, 3.0, BACK_PLATE);
+        }
+        RackTexture::Grain => {
+            p.add(super::grain_plate(ui, full));
+            p.rect_filled(full, 3.0, BACK_SHADE);
+        }
+        RackTexture::Desk => {
+            p.add(crate::backdrop::surface_shape(ui, full));
+            p.rect_filled(full, 3.0, BACK_SHADE);
+        }
+    }
     p.rect_stroke(
-        r,
+        full,
         3.0,
         Stroke::new(1.0, PLATE_EDGE),
         egui::StrokeKind::Inside,
     );
     p.line_segment(
         [
-            r.left_top() + vec2(3.0, 1.0),
-            r.right_top() + vec2(-3.0, 1.0),
+            full.left_top() + vec2(3.0, 1.0),
+            full.right_top() + vec2(-3.0, 1.0),
         ],
         Stroke::new(1.0, PLATE_LIGHT),
     );
+    let r = patch::upper_rect(unit, full);
     // the vents, at the left (the back of the front's right end); the EQ has a fan there
     if unit == EQ_UNIT {
         let s = (r.height() - 36.0).clamp(80.0, 170.0);
@@ -359,10 +403,10 @@ fn rear_plate(ui: &mut Ui, unit: usize, r: Rect, bypass: bool) {
     }
     let head = screw_head(NAMES[unit]);
     for (k, c) in [
-        r.left_top() + vec2(8.0, 8.0),
-        r.right_top() + vec2(-8.0, 8.0),
-        r.left_bottom() + vec2(8.0, -8.0),
-        r.right_bottom() + vec2(-8.0, -8.0),
+        full.left_top() + vec2(8.0, 8.0),
+        full.right_top() + vec2(-8.0, 8.0),
+        full.left_bottom() + vec2(8.0, -8.0),
+        full.right_bottom() + vec2(-8.0, -8.0),
     ]
     .into_iter()
     .enumerate()
@@ -986,8 +1030,9 @@ fn warning_label(ui: &Ui, r: Rect, serial: usize) {
 
 /// A patch cable from `a` to `b` in `color`: its shadow, the cable hanging on a curve that sags
 /// with its length (pushed off its rest by `swing`), a highlight along it, and a plug at each
-/// end.
-fn cable(ui: &Ui, a: Pos2, b: Pos2, color: Color32, swing: Swing) {
+/// end. `scale` is its thickness and its plugs' size against an audio cable's (1; the CV
+/// cables are thinner).
+pub(super) fn cable(ui: &Ui, a: Pos2, b: Pos2, color: Color32, swing: Swing, scale: f32) {
     let p = ui.painter();
     let d = (b - a).length();
     // the sag never goes above the jacks, however the cable swings
@@ -1015,20 +1060,21 @@ fn cable(ui: &Ui, a: Pos2, b: Pos2, color: Color32, swing: Swing) {
         color.g().saturating_add(70),
         color.b().saturating_add(70),
     );
+    let k = scale;
     p.add(curve(
         pts(vec2(3.0, 6.0)),
-        Stroke::new(6.0, Color32::from_black_alpha(70)),
+        Stroke::new(6.0 * k, Color32::from_black_alpha(70)),
     ));
-    p.add(curve(pts(vec2(0.0, 0.0)), Stroke::new(6.5, dark)));
-    p.add(curve(pts(vec2(0.0, 0.0)), Stroke::new(4.5, color)));
+    p.add(curve(pts(vec2(0.0, 0.0)), Stroke::new(6.5 * k, dark)));
+    p.add(curve(pts(vec2(0.0, 0.0)), Stroke::new(4.5 * k, color)));
     p.add(curve(
-        pts(vec2(-0.8, -1.2)),
-        Stroke::new(1.2, light.gamma_multiply(0.7)),
+        pts(vec2(-0.8, -1.2) * k),
+        Stroke::new(1.2 * k, light.gamma_multiply(0.7)),
     ));
     for c in [a, b] {
-        p.circle_filled(c, 7.5, dark);
-        p.circle_filled(c, 6.0, color);
-        p.circle_filled(c + vec2(-1.8, -1.8), 2.0, light);
+        p.circle_filled(c, 7.5 * k, dark);
+        p.circle_filled(c, 6.0 * k, color);
+        p.circle_filled(c + vec2(-1.8, -1.8) * k, 2.0 * k, light);
     }
 }
 
@@ -1110,6 +1156,18 @@ mod tests {
             let s = cable_swing(4.0 + k as f32 * 0.1, k as f32, 1.0);
             assert!(s.sag.abs() < 5.0 && s.side.abs() < 4.0, "{s:?}");
         }
+    }
+
+    /// The LFO's plate has CV outputs and no audio jacks; a plate grows to its CV strip.
+    #[test]
+    fn the_lfo_plate_has_cv_outputs_only_and_plates_grow_to_their_strip() {
+        assert_eq!(patch::LFO_PLATE, LFO_UNIT);
+        assert!(groups(LFO_UNIT).is_empty());
+        let w = 880.0;
+        let eq = patch::needed_height(EQ_UNIT, w);
+        assert_eq!(plate_height(EQ_UNIT, 60.0, w), eq);
+        assert_eq!(plate_height(EQ_UNIT, eq + 106.0, w), eq + 100.0);
+        assert_eq!(plate_height(0, 120.0, w), 114.0);
     }
 
     #[test]

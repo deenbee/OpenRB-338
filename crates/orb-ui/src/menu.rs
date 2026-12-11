@@ -612,9 +612,10 @@ impl App {
         self.master_rack.bypass = true;
         self.master_rack.settings.active = false;
         if let Some(file) = rack_file.filter(|f| f.is_file()) {
-            match rack_file::read_report(&file) {
-                Ok((settings, report)) => {
+            match rack_file::read_full(&file) {
+                Ok((settings, trims, report)) => {
                     self.master_rack.apply(settings);
+                    self.master_rack.set_cv_trims(trims);
                     self.status = Some(rack_file::loaded_message(&file, &report));
                 }
                 // a broken preset never blocks the song: it plays in bypass
@@ -772,17 +773,20 @@ impl App {
             return;
         }
         let file = rack_file::sibling_path(song);
-        self.status = Some(match rack_file::write(&file, &self.master_rack.settings) {
-            Ok(()) => format!(
-                "Saved {} and the rack preset {}",
-                song.display(),
-                file.display()
-            ),
-            Err(e) => format!(
-                "Saved {}; the rack preset was not saved: {e}",
-                song.display()
-            ),
-        });
+        let rack = &self.master_rack;
+        self.status = Some(
+            match rack_file::write_with_trims(&file, &rack.settings, rack.cv_trims()) {
+                Ok(()) => format!(
+                    "Saved {} and the rack preset {}",
+                    song.display(),
+                    file.display()
+                ),
+                Err(e) => format!(
+                    "Saved {}; the rack preset was not saved: {e}",
+                    song.display()
+                ),
+            },
+        );
     }
 
     /// The rack window asked for a file: opens the browser for it.
@@ -795,9 +799,10 @@ impl App {
 
     /// Loads the `.rbr` preset file at `path` into the rack (it turns the rack on).
     pub fn load_rack_file(&mut self, path: &Path) {
-        match rack_file::read_report(path) {
-            Ok((settings, report)) => {
+        match rack_file::read_full(path) {
+            Ok((settings, trims, report)) => {
                 self.master_rack.apply(settings);
+                self.master_rack.set_cv_trims(trims);
                 self.send_rack();
                 self.status = Some(rack_file::loaded_message(path, &report));
             }
@@ -807,7 +812,8 @@ impl App {
 
     /// Saves the rack as the `.rbr` preset file at `path`.
     pub fn save_rack_file(&mut self, path: &Path) {
-        match rack_file::write(path, &self.master_rack.settings) {
+        let rack = &self.master_rack;
+        match rack_file::write_with_trims(path, &rack.settings, rack.cv_trims()) {
             Ok(()) => self.status = Some(format!("Master Rack preset saved: {}", path.display())),
             Err(e) => self.fail(e),
         }

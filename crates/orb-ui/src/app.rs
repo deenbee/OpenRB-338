@@ -366,6 +366,8 @@ impl App {
         this.master_rack.cable_anim = this.settings.rack_cable_anim;
         this.master_rack.settings.lfo = this.settings.rack_lfo;
         this.master_rack.settings.cables = this.settings.rack_cables;
+        this.master_rack
+            .set_cv_trims(this.settings.rack_cv_trims.clone());
         this
     }
 
@@ -1406,11 +1408,13 @@ impl App {
             || rack.cable_anim != self.settings.rack_cable_anim
             || (rack.zoom != self.settings.rack_zoom && !ctx.input(|i| i.pointer.any_down()))
             || ((rack.settings.lfo != self.settings.rack_lfo
-                || rack.settings.cables != self.settings.rack_cables)
+                || rack.settings.cables != self.settings.rack_cables
+                || *rack.cv_trims() != self.settings.rack_cv_trims)
                 && !ctx.input(|i| i.pointer.any_down()))
         {
             self.settings.rack_lfo = rack.settings.lfo;
             self.settings.rack_cables = rack.settings.cables;
+            self.settings.rack_cv_trims = rack.cv_trims().clone();
             self.settings.rack_texture = rack.texture;
             self.settings.rack_cable_anim = rack.cable_anim;
             self.settings.rack_zoom = rack.zoom;
