@@ -5,6 +5,7 @@ status: Draft
 assignee:
   - '@pingw33n'
 created_date: '2026-12-11T02:04:51Z'
+updated_date: '2026-12-11T02:06:24Z'
 labels:
   - engine
   - ui
@@ -44,4 +45,11 @@ Turn the Master Rack into a modular rack, the way hardware-style software racks 
 
 - Which routing modules to offer (splitter, mixer, send/return, others).
 - What happens to the current fixed rack and its factory presets (converted to a default patch, or kept as a separate mode).
+
+## Layout (from @pingw33n, 2026-12-10)
+
+- The rack keeps its current size and look; nothing in it shrinks.
+- Beside it, an extra column widens the Master Rack window: a browser of the available modules (a list or palette with each module's name and a small picture of its front).
+- The user drags a module from that column into the rack, dropping it between two units to insert it there; dragging a unit inside the rack moves it, and dragging it back to the column (or a Remove action) takes it out.
+- The column can be shown or hidden, so the window is as narrow as today when the user does not need it.
 <!-- SECTION:DESCRIPTION:END -->
