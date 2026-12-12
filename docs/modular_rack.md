@@ -1,0 +1,850 @@
+# Master Rack modular: diseño (m-9)
+
+Diseño del Master Rack modular de m-9 (task-202), antes de escribir código. Parte del rack fijo
+que describe `docs/master_rack.md` (secciones 1 a 3d) y de las decisiones del usuario del
+2026-12-12 (task-201). Las tareas task-203 a task-208 lo implementan; cada una actualiza este
+documento cuando cambia algo de lo que aquí se fija.
+
+**Marcas.** Cada punto lleva una:
+
+- **[U]**: decisión del usuario (task-201, 2026-12-12). No se cambia sin otra decisión suya.
+- **[D]**: decisión de diseño de este documento (task-202). Se puede revisar en las tareas que
+  lo implementan, con nota en la tarea y en este documento.
+- **[?]**: pendiente de una tarea `Decide:` del usuario. Hoy no queda ninguna: la única
+  (task-212, la placa de entrada) la decidió el usuario el 2026-12-12 (1.2).
+
+**Restricciones que vienen de antes y siguen** [U]:
+
+- El rack conserva su tamaño y su aspecto de hoy (task-201 punto 5): la columna de módulos se
+  agrega a la izquierda (2.1). La única excepción aprobada por el usuario es la placa de
+  entrada, que se parte en dos (task-212, 1.2).
+- El rack es un proceso posterior: en bypass la salida es la del motor original bit a bit, sin
+  latencia (`docs/master_rack.md` sección 1), y `corpus_golden` sigue pasando.
+- El *patch* por defecto da las mismas muestras que el rack fijo de hoy con los mismos ajustes
+  (sección 9).
+- El hilo de audio no reserva memoria (test `no_alloc` de orb-player) y los renders son
+  deterministas.
+
+Nombres de código que existen hoy (main `e4fcb4f`): `crates/orb-engine/src/master_rack.rs`
+(`MasterRack`, `MasterRack::run`, `MasterRack::process_stereo_keyed`,
+`MasterRack::control_block`, `MasterRack::set_filters`, `MasterRack::latency_samples`,
+`MasterRackSettings::delay_paths`, `DelayPaths`, `KEY_LINE`, `Acc`, `finish_meters`,
+`process_interleaved_f32_keyed`), `master_rack/params.rs` (`Unit`, `Param`, `ParamId`,
+`apply_cv`, `CvHold`, `NOT_CV_TARGETS`), `master_rack/lfo.rs` (`CvOutput`, `CvCable`,
+`CvPatch`, `LFO_BLOCK`), `master_rack/rotary.rs`, `master_rack/classcomp.rs`;
+`crates/orb-player/src/lib.rs` (`Command::MasterRack`, `Garbage::MasterRack`, `Audio::call`,
+`Audio::apply`, `Player::set_master_rack`); `crates/orb-ui/src/menu.rs` (`send_rack`),
+`masterrack.rs`, `masterrack/back.rs` (`UNITS`, `DEFAULT_HEIGHTS`, `NAMES`, `CABLES`),
+`masterrack/patch.rs` (`LFO_PLATE`), `rack_file.rs` (`VERSION = 2`), `settings.rs`
+(`rack_lfo`, `rack_cv`, `rack_cv_trim`).
+
+## 1. El modelo de módulo
+
+### 1.1 Los tipos de módulo
+
+Un **módulo** es una placa del rack con su estado de DSP, sus puertos de audio, sus entradas y
+salidas de CV y su latencia. Un **tipo** (`ModuleKind`, un `enum`) es la clase; una **instancia**
+es una copia (1 a 4).
+
+Fijos [U] (uno de cada, no se mueven, no se copian, no se quitan):
+
+| Tipo | Puertos de audio | Hoy |
+|---|---|---|
+| `Header` | ninguno | la cabecera (POWER, presets, `Load/Save .rbr`) |
+| `Meters` | ninguno (lee MASTER IN y MASTER OUT, 2.2) | los medidores |
+| `MasterIn` | salidas `mix`, `key808`, `key909` | nuevo (task-201) |
+| `MasterOut` | entrada `in` | nuevo (task-201) |
+
+Movibles [U] (hasta 4 copias de cada uno y 24 en total):
+
+| Tipo | Unidades del registro (`Unit`) | Audio | Latencia | Estado de hoy en `MasterRack` |
+|---|---|---|---|---|
+| `Lfo` | `Lfo` | ninguno; 17 salidas de CV | 0 | `lfo`, `lfo_settings`, `cv_hold`, `cv_cables` |
+| `SubClean` [U, task-212] | `SubClean` | `in` → `out` | 0 | `sub_clean_l`, `sub_clean_r` |
+| `Eq` | `Eq` | `in` → `out` | 0 | `eq_low_cut`, `eq_high_cut`, `eq_bands`, `sm_eq_out` |
+| `Stereo` [U, task-212] | `Stereo` | `in` → `out` | 0 | `side_hp`, `sm_width` |
+| `Vinyl` | `Vinyl` | `in` → `out` | `VINYL_DELAY` (192) | `vinyl`, `vinyl_was_on` |
+| `Bitcrush` | `Bitcrush` | `in` → `out` | 0 | `crush_hold`, `crush_phase`, `crush_low`, `sm_crush_mix`, `sm_crush_level` |
+| `Rotary` | `Rotary` | `in` → `out` | `ROTARY_DELAY` (40) | `rotary`, `rotary_was_on` |
+| `Saturation` | `Saturation` | `in` → `out` | 0 | `sat_l`, `sat_r`, `dc_l`, `dc_r`, `sm_sat_mix` |
+| `Compressor` | `Compressor` | `in` → `out` | 0 | `comp_sidechain_l/r`, `comp_gr`, `comp_slow`, `sm_comp_makeup`, `sm_comp_mix` |
+| `ClassComp` | `ClassComp` | `in` → `out` (+ llave interna, 2.3) | 0 | `classcomp`, `sm_cc_in`, `sm_cc_out`, `key_line`, `key_pos` |
+| `Limiter` | `Limiter` | `in` → `out` | `LOOKAHEAD_SAMPLES` (64) | `limiter_*`, `isp`, `sm_boost` |
+| `Splitter` | ninguna (sin controles) | `in` → `out_a`, `out_b` | 0 | nuevo |
+| `Mixer` | `Mixer` (nueva) | `in1`..`in4` → `out` | 0 | nuevo |
+
+Lo que queda en el rack y no es de ningún módulo: `settings`, `meters`, `transport_playing`,
+`song_tempo`, `song_ticks`, la grilla de control (`ctl_left`), la copia efectiva (`eff`,
+`eff_valid`) y `was_playing`. `primed` y `filters_for` pasan a cada módulo (1.4). El estado de
+los medidores globales (`k_shelf_*`, `k_high_*`, `lufs_*`, `correlation`) es del módulo fijo
+`Meters`, y `sm_trim` de `MasterIn` [D].
+
+### 1.2 La placa de entrada (task-212) [U]
+
+Hoy la placa "INPUT / SUB CLEAN / STEREO" (`back.rs` `NAMES[3]`) junta tres unidades que en
+la cadena **no son vecinas**: `MasterRack::run` hace trim, Sub Clean, **ORB-EQ1** y después
+STEREO. Un módulo es un bloque de la cadena con una entrada y una salida, así que esa placa no
+puede ser un solo módulo sin mover el EQ, y poner STEREO antes del EQ cambia las muestras (dos
+procesos lineales conmutan en la teoría, no en coma flotante).
+
+**Decisión del usuario (task-212, 2026-12-12): opción A.** La placa se parte: el INPUT TRIM
+pasa al módulo fijo MASTER IN (el nivel de entrada del rack; el medidor IN queda después del
+trim, igual que hoy) y SUB CLEAN y STEREO son dos módulos chicos con placa propia, movibles y
+copiables como los demás. El *patch* por defecto suena igual muestra a muestra. El usuario
+aceptó que el rack por defecto muestre dos placas más angostas donde había una: es la **única
+excepción aprobada** a "el rack conserva su tamaño y su aspecto" (task-201 punto 5), solo para
+esta placa.
+
+Descartadas: B, una placa doble con dos secciones (A → EQ → B), único módulo con dos señales;
+y C, trim, Sub Clean y STEREO seguidos con el EQ debajo, que deja de ser igual muestra a
+muestra.
+
+### 1.3 Interfaz: un *trait* estático y despacho por `enum` [D]
+
+```rust
+pub const MAX_COPIES: usize = 4;     // por tipo (task-201)
+pub const MAX_MODULES: usize = 24;   // movibles, en total (task-201)
+pub const SLICE: usize = LFO_BLOCK;  // 32: el trozo máximo que procesa un módulo
+
+/// Audio entre módulos: estéreo en f64, como `l` y `r` dentro de `MasterRack::run` hoy.
+pub type StereoBuf = [[f64; SLICE]; 2];
+
+/// Lo que es igual para todos los módulos en un trozo.
+pub struct SliceCtx {
+    pub n: usize,                 // muestras del trozo, 1..=SLICE
+    pub transport_playing: bool,
+    pub smooth_k: f64,            // 1 - exp(-1 / (SMOOTH_SECONDS * SAMPLE_RATE))
+}
+
+pub trait RackModule: Default {
+    /// Puertos de audio (1 y 1 casi siempre; Splitter 1 y 2; Mixer 4 y 1; Lfo 0 y 0).
+    const INPUTS: usize;
+    const OUTPUTS: usize;
+    /// Si el módulo está en el camino de la señal (1.5, la regla de `delay_paths`):
+    /// encendido, o con un cable de CV en su ON.
+    fn in_path(bank: &MasterRackSettings, on_cabled: bool) -> bool;
+    /// Su retardo en muestras cuando está en el camino (0 casi siempre).
+    const LATENCY: usize;
+    /// Vuelve al estado de un módulo recién puesto (el `Default`).
+    fn reset(&mut self) { *self = Self::default(); }
+    /// Procesa `ctx.n` muestras: `ins[i]` es la entrada `i` ya alineada (5) o silencio,
+    /// `outs[j]` la salida `j`. `bank` son los ajustes de su instancia (7.1), los del panel o
+    /// los efectivos del bloque de control. Suma a sus medidores en `acc`.
+    fn process(
+        &mut self,
+        ctx: &SliceCtx,
+        bank: &MasterRackSettings,
+        ins: &[&StereoBuf],
+        outs: &mut [StereoBuf],
+        acc: &mut ModuleAcc,
+    );
+}
+```
+
+El estado vive en **un arreglo fijo por tipo** dentro del rack, `eq: [EqModule; MAX_COPIES]`,
+`vinyl: [VinylModule; MAX_COPIES]`, etc., reservado entero al crear el rack. El plan (6) dice
+qué `(tipo, instancia)` corre en cada paso, y el rack despacha con un `match` sobre
+`ModuleKind` que llama al método del arreglo de ese tipo. Por qué:
+
+- **Sin `dyn`.** Un `Box<dyn RackModule>` por módulo reserva memoria al insertar; un arreglo
+  de objetos `dyn` preasignados necesita igual un tipo concreto por hueco. El `match` sobre 13
+  tipos por trozo de 32 muestras cuesta lo mismo que una llamada indirecta y deja al compilador
+  ver el bucle por muestra de cada módulo (como hoy, todo en línea).
+- **Sin un `enum` de estados.** Un `enum ModuleState { Vinyl(Vinyl), .. }` en 24 huecos haría
+  cada hueco tan grande como el mayor (`Vinyl`, unos 9 KiB: 8 KiB de sus dos búferes de
+  512 f64, 2 × 512 × 8 B, y el resto de sus 12 filtros, fases y suavizadores) y
+  mover un módulo movería su estado. Con arreglos por tipo el estado no se mueve nunca: un
+  módulo es siempre el hueco `(tipo, instancia)`, y por eso sobrevive a cualquier cambio de
+  *patch* (6.4).
+- **Toda la memoria por adelantado** [U]: 4 huecos de cada tipo, aunque solo 24 se usen a la
+  vez. El total (6.5) es menos de 1 MB.
+
+Los 13 tipos movibles cuentan SUB CLEAN y STEREO como dos tipos (task-212, opción A, [U]):
+todos son módulos de una entrada y una salida salvo Splitter, Mixer y `Lfo`, sin casos
+aparte. El *trait* existe para que los 13 tipos tengan la misma forma y para los tests genéricos
+(reset, determinismo, sin reserva); el rack no lo usa como objeto.
+
+### 1.4 Reglas para que el corte en módulos no cambie ninguna muestra [D]
+
+`MasterRack::run` hace hoy una sola pasada por muestra por todas las unidades. Pasar a "cada
+módulo procesa un trozo y pasa al siguiente" da las mismas muestras si se cumplen estas reglas
+(task-203 las implementa y el test de la sección 9 las prueba):
+
+1. **Cada unidad solo depende de su estado y de su entrada.** Hoy es así salvo la llave del
+   sidechain (que pasa a ser una entrada del ClassComp, 2.3) y los medidores (punto 6).
+2. **Los suavizadores avanzan en cada muestra aunque la unidad esté apagada.** Hoy
+   `sm_trim`, `sm_width`, `sm_sat_mix`, `sm_comp_makeup`, `sm_comp_mix`, `sm_boost`,
+   `sm_eq_out`, `sm_crush_mix`, `sm_crush_level`, `sm_cc_in` y `sm_cc_out` dan un paso por
+   muestra pase lo que pase; cada módulo hace lo mismo con los suyos.
+3. **El cebado (`primed`) es por módulo**, en su primer trozo, con los objetivos de ese trozo.
+   Hoy es uno solo para todo el rack, en la primera llamada; en el *patch* por defecto todos los
+   módulos corren desde la primera llamada, así que es lo mismo.
+4. **El limitador alimenta su línea de retardo siempre**, también apagado y fuera del camino
+   (hoy: "the delay line is fed even while the limiter is off"); solo la salida toma la muestra
+   retrasada cuando está en el camino.
+5. **La preparación por trozo es idempotente** con los mismos ajustes: `Vinyl::set_cartridge`,
+   `Rotary::prepare`, el `sat_*.primed = false` con la saturación apagada, el reinicio del
+   vinilo y del rotativo al encenderse (`vinyl_was_on`, `rotary_was_on`). Hoy sin cables `run`
+   corre una vez por llamada y con cables una vez por bloque de 32; con módulos corre por trozo
+   de hasta `SLICE`. Un módulo cuya preparación no sea idempotente guarda la copia de los
+   ajustes con que se preparó y no la repite.
+6. **Medidores.** Los máximos (`max_comp_gr`, `crush_pk`, ...) no dependen del orden. Las
+   sumas (`sum_ll`, `sum_rr`, `sum_lr`, la sonoridad) se hacen muestra a muestra en `Meters`
+   sobre la entrada de MASTER OUT, en el mismo orden de hoy. El pico IN se mide en MASTER IN
+   después del trim, como hoy.
+7. **Los filtros por módulo.** `set_filters` se reparte: cada módulo recalcula sus
+   coeficientes cuando cambian sus parámetros (su propio `filters_for`), conservando el estado,
+   igual que hoy. `recalculate_filters` (al llegar ajustes nuevos) los recalcula todos.
+8. **Las dos ramas de `process_stereo_keyed` quedan como están**: sin cables de CV una pasada
+   con los ajustes del panel; con cables, bloques de control de `LFO_BLOCK` en la grilla que
+   empieza en el render, y la grilla reinicia cuando se enchufa el primer cable (`eff_valid`).
+   Solo cambia lo que hoy hace `run`.
+9. **El audio entre módulos es f64** (puertos `StereoBuf`): hoy `l` y `r` no se redondean a
+   f32 hasta la salida (`*l_sample = l as f32`). Guardar f32 entre módulos redondearía.
+
+### 1.5 Puertos, CV, latencia, reset y medidores de cada módulo [D]
+
+- **Puertos de audio.** Todos estéreo. Una entrada sin cable es silencio. Las salidas de llave
+  de MASTER IN (`key808`, `key909`) llevan el bus mono en los dos canales.
+- **Splitter.** Una entrada, dos salidas iguales (`out_a`, `out_b`, copias exactas), sin
+  controles ni latencia. Es la única forma de mandar una señal a dos sitios (3.3).
+- **Mixer de 4 canales.** Cuatro entradas estéreo, una salida. Por canal: LEVEL (−60 a +6 dB,
+  −60 es apagado, por defecto 0 dB) y PAN como balance (−1 a 1; `gl = min(1, 1 − p)`,
+  `gr = min(1, 1 + p)`; en el centro los dos valen 1). Sin nivel general (lo da el módulo
+  siguiente). Las ganancias se suavizan por muestra (`SMOOTH_SECONDS`), como las demás. La
+  salida es `in1·g1 + in2·g2 + in3·g3 + in4·g4` en f64, en ese orden; con todo en 0 dB y al
+  centro es la suma exacta (`10f64.powf(0.0)` es exactamente 1,0 y el balance al centro 1,0).
+  **−60 dB es ganancia cero exacta**: con `level_db <= −60` el objetivo de la ganancia es
+  `0.0`, no `10^(−3)`, y el suavizador llega a 0 (su paso `cur + k·(0 − cur)` decae; al
+  llegar por debajo de `1e-30` se pone en 0,0 exacto), así que un canal apagado suma `±0` y no
+  cambia ningún bit de los demás. Registro (unidad nueva `Unit::Mixer`, claves agregadas **al
+  final** de la lista congelada): `mixer.ch1.level_db`, `mixer.ch1.pan`, ... `mixer.ch4.pan`.
+  Ajustes: `MixerSettings` en el banco (7.1).
+- **Entradas de CV.** Las de hoy: un jack por control del registro de las unidades del módulo
+  (`params::ids_of`), con su trim. **Salidas de CV:** solo `Lfo` (las 17 de `CvOutput`).
+- **Latencia.** Vinyl 192, Rotary 40, Limiter 64 cuando están en el camino (`in_path`, 5.3);
+  todos los demás 0. La latencia del rack sale del grafo (5).
+- **Reset.** `reset()` deja el estado de un módulo recién creado (hoy `MasterRack::reset`
+  campo por campo; con módulos, el `Default` de cada uno). `MasterRack::reset` resetea todos los
+  huecos y los medidores.
+- **Medidores.** Cada módulo suma a su `ModuleAcc` en la llamada y al final se publican en
+  `MasterRackMeters::modules` (un arreglo fijo por tipo e instancia: GR del compresor, del
+  ClassComp y del limitador, el pico del bitcrusher, el giro del vinilo y del rotativo, las
+  salidas de cada LFO y su `cv`). Los campos de hoy (`compressor_gr_db`, `limiter_gr_db`,
+  `crush_peak`, `classcomp_gr_db`, `vinyl_turn`, `rotary_*`, `lfo`, `lfo_sum`, `cv`) se siguen
+  llenando con la **instancia de número más bajo presente** hasta que la UI lea por instancia
+  (task-207). La placa METERS muestra COMP y LIMIT de esa misma instancia.
+
+## 2. Los módulos fijos
+
+### 2.1 Orden de la ventana
+
+De arriba abajo: **cabecera, METERS, MASTER IN**, los módulos movibles, **MASTER OUT**. Qué
+es fijo es [U] (task-201 punto 3: la cabecera, MASTER IN arriba, los medidores, MASTER OUT
+abajo). El orden entre METERS y MASTER IN es [D] y **se aparta del orden de las palabras de
+task-201** ("MASTER IN at the top", antes de "the meters"): METERS queda debajo de la
+cabecera, donde está hoy, para conservar el aspecto de hoy (la restricción de tamaño y
+aspecto), y MASTER IN es la primera placa de la señal, justo debajo. Los movibles del
+*patch* por defecto, en el orden de hoy: ORB-LFO2000, SUB CLEAN, ORB-EQ1, STEREO, ORB-Vinyl,
+F38-BCSH, ORB-Rotary, SATURATION, COMPRESSOR, ORB-ClassComp, ORB-LIMAX (11 de 24).
+
+**La columna de módulos** [U, task-201 punto 5; la implementa task-207]. A la **izquierda**
+del rack, una columna lista los tipos de módulo movibles con su nombre y una imagen chica de
+su frente (en la skin y la textura del rack). Se muestra u oculta con un control; mientras se
+ve, la ventana se ensancha en el ancho de la columna y el rack conserva su tamaño y aspecto.
+Arrastrar un tipo de la columna al rack lo **inserta** entre los dos módulos donde se suelta
+(auto-ruteado, 4); arrastrar un módulo dentro del rack lo **mueve**; arrastrarlo de vuelta a
+la columna, o la acción Remove, lo **quita**. Los fijos no se mueven ni se quitan. La columna
+muestra el límite de copias (4 por tipo, 24 en total, 3.2): un tipo en su límite, o el rack
+lleno, no se puede arrastrar.
+
+### 2.2 MASTER IN, METERS y MASTER OUT
+
+- **MASTER IN** [U]: lo que sale de ReBirth. Salidas: `mix` (la mezcla por el INPUT TRIM, que
+  está aquí por la decisión task-212, 1.2), `key808` y `key909` (los buses de los canales
+  del TR-808 y del TR-909 que hoy llegan a `process_stereo_keyed` como `key`, sin trim). Su trim es
+  `input.trim_db` del banco 1.
+- **METERS** [U fijo; D qué mide]: IN = la salida `mix` de MASTER IN (después del trim, como
+  hoy `input_peak_*`); OUT, RMS, LUFS y correlación = la entrada de MASTER OUT (como hoy después
+  del limitador). Sin puertos de audio.
+- **MASTER OUT** [U]: una entrada estéreo `in`; es lo que se oye y se exporta. Sin cable, el
+  rack da silencio [D] (con el rack encendido; en bypass manda la regla de oro). La latencia del
+  rack es la de su entrada (5).
+- **ORB-LFO2000** [U] es movible y copiable, solo con salidas de CV. Su posición no cambia el
+  sonido.
+
+### 2.3 La llave del sidechain [D]
+
+Hoy ORB-ClassComp elige la llave con KEY (MIX, 808, 909) y el rack la retrasa lo mismo que el
+audio antes del compresor (`key_line`, `key_delay` = vinilo + rotativo). En el rack modular:
+
+- KEY sigue igual. Con 808 o 909 la llave viene **siempre de MASTER IN por dentro**, sin cable,
+  a **cada** instancia de ORB-ClassComp, retrasada lo que hace falta para quedar en tiempo con
+  la entrada de audio de esa instancia (5.2). Con MIX es su propia entrada, sin retardo.
+- Las salidas `key808` y `key909` de MASTER IN son además salidas de audio comunes: un cable
+  puede llevarlas a un módulo o al mixer (procesar la batería en paralelo, por ejemplo). Eso
+  no cambia la llave interna.
+- Un jack KEY IN en ORB-ClassComp (llave desde cualquier punto del *patch*) queda fuera de m-9
+  (idea para después).
+
+## 3. El modelo del *patch*
+
+### 3.1 Estructuras [D]
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ModuleRef { pub kind: ModuleKind, pub inst: u8 }   // inst 0..=3 es #1..#4
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PortRef { pub module: ModuleRef, pub port: u8 }    // puerto de entrada o de salida
+
+/// El patch: fijo, `Copy`, sin `Vec` (viaja al hilo de audio, 6).
+#[derive(Clone, Copy, PartialEq)]
+pub struct RackPatch {
+    /// Los módulos movibles de arriba abajo (`len` usados).
+    order: [ModuleRef; MAX_MODULES],
+    len: u8,
+    /// Los cables de audio, uno por puerto de entrada: el hueco de una entrada (tabla fija
+    /// `input_slot(kind, inst, port)`) guarda la salida que la alimenta. 11 tipos de una
+    /// entrada × 4 + Mixer 4 × 4 + MASTER OUT = 61 huecos.
+    audio: [Option<PortRef>; INPUT_SLOTS],
+}
+
+/// Todo lo que el panel y los archivos dan al rack.
+#[derive(Clone, Copy, PartialEq)]
+pub struct RackSettings {
+    pub active: bool,                               // POWER (sale de MasterRackSettings)
+    pub banks: [MasterRackSettings; MAX_COPIES],    // ajustes por instancia (7.1)
+    pub patch: RackPatch,
+    pub cv: CvPatch,                                // cables de CV por instancia (7.3)
+}
+```
+
+`MasterRackSettings` queda como **un banco**: los ajustes de una instancia de cada unidad.
+`active` y `cables` salen de él hacia `RackSettings` (task-204); `NOT_CV_TARGETS` queda vacío
+y el test que recorre los campos sigue valiendo. Hasta task-204, task-203 trabaja con el
+`MasterRackSettings` de hoy como banco 1.
+
+### 3.2 Límites [U] y errores [D]
+
+- Hasta 4 instancias por tipo movible y 24 movibles en total; los fijos no cuentan. Una
+  instancia nueva toma el número libre más bajo y lo conserva toda su vida (al quitar #1, #2
+  sigue siendo #2: sus claves y sus cables no cambian).
+- Errores (`PatchError`, ampliado): `KindFull` (ya hay 4), `RackFull` (ya hay 24), `Fixed`
+  (mover o quitar un fijo), `InputTaken`, `OutputTaken`, `Cycle`, `NoSuchPort`.
+
+### 3.3 Cables de audio [D]
+
+- **Una entrada toma un cable** y **una salida da un cable**: la señal se reparte solo con el
+  Splitter. Es lo que hacen hoy los cables de CV (`CvPatch::plug`, uno por jack) y lo que
+  pide tener un Splitter (task-201): con salidas que alimentan varias entradas no haría falta.
+  La interacción de la parte de atrás (apretar un jack con cable levanta esa punta) sigue
+  igual para el audio.
+- Un cable va de una salida a una entrada, de cualquier módulo a cualquiera (MASTER IN y
+  MASTER OUT incluidos), salvo que **cierre un ciclo**: al enchufar `from → to` se busca (DFS
+  sobre los cables, sin reservar memoria: arreglos fijos de 27 módulos) un camino de `to.module`
+  a `from.module`; si lo hay, o si es el mismo módulo, `Cycle`.
+- Los cables de CV siguen como hoy, pero direccionados por instancia (7.3).
+
+### 3.4 Orden de proceso [D]
+
+- Orden topológico (Kahn) del grafo de audio; entre módulos listos, primero el que está más
+  arriba en el rack. Así el orden es determinista y en el *patch* por defecto es el de hoy.
+- MASTER IN va primero; METERS y MASTER OUT al final.
+- Un módulo sin cables **corre igual**, en su lugar del orden (su estado y sus medidores siguen
+  vivos; su salida no va a ningún lado).
+- Los `Lfo` corren al empezar cada bloque de control, como hoy (`control_block`), no en el
+  orden de audio.
+
+## 4. Auto-ruteo (task-201 punto 2) [U el principio; D las reglas]
+
+**Vecinos.** Para una posición del rack, `A` es el módulo más cercano **arriba** con salida de
+audio (MASTER IN cuenta; los `Lfo` se saltan) y `B` el más cercano **abajo** con entrada de
+audio (MASTER OUT cuenta). **Puertos principales:** la salida 0 (`out`, `out_a` del Splitter,
+`mix` de MASTER IN) y la entrada 0 (`in`, `in1` del Mixer).
+
+**Insertar `M` entre `A` y `B`** (después de comprobar los límites):
+
+1. Si hay un cable `A.salida0 → B.entrada0`, se quita y se ponen `A.salida0 → M.in` y
+   `M.out → B.entrada0`.
+2. Si no: se pone `A.salida0 → M.in` solo si `A.salida0` está libre, y `M.out → B.entrada0`
+   solo si `B.entrada0` está libre. Lo que no se puede queda sin cable.
+3. Un `Lfo` no tiene audio: no se cablea nada.
+4. **Ciclos** [D]. Cada cable que el auto-ruteo pondría pasa por la misma prueba de ciclo que
+   un cable a mano (3.3). Un cable que cerraría un ciclo **no se pone** (se salta ese cable,
+   no se rechaza la operación): el módulo queda insertado o movido, con ese puerto libre, y la
+   UI lo avisa en la barra de estado. Solo puede pasar en la regla 2, cuando cables hechos a
+   mano ya llevan de `B` a `A` (con el cable `A → B` de la regla 1 no puede haber camino
+   `B ⇝ A`, porque ya sería un ciclo). Ejemplo: el usuario cableó a mano
+   `limiter.out → splitter.in` y `splitter.out_a → eq.in` con ORB-EQ1 arriba de ORB-LIMAX, y
+   la entrada de ORB-LIMAX quedó libre; insertar un SATURATION entre ORB-EQ1 (`A`) y ORB-LIMAX
+   (`B`) pone `eq.out → saturation.in` si `eq.out` está libre, y salta
+   `saturation.out → limiter.in`, que cerraría `limiter → splitter → eq → saturation →
+   limiter`. El orden de las pruebas es fijo: primero el cable de entrada (`A → M`), después el
+   de salida (`M → B`). task-204 lo cubre con un test.
+
+**Quitar `M`:**
+
+1. `X` = la salida que alimenta `M.in`, `Y` = la entrada que alimenta `M.out` (si hay).
+2. Se quitan todos los cables de audio de `M` y todos sus cables de CV (de sus entradas y, si
+   es un `Lfo`, de sus salidas), con los trims de sus entradas.
+3. Si había `X` y `Y`, se pone `X → Y` (curar el hueco; no puede cerrar un ciclo porque
+   `X → M → Y` ya existía).
+
+**Mover `M`** de una posición a otra: quitar con curación **solo los cables de audio** del
+puerto principal y del resto de sus puertos de audio, e insertar en la nueva posición con las
+reglas de insertar, incluida la regla 4 (un cable que cerraría un ciclo se salta). Conserva
+instancia, ajustes, estado y **sus cables de CV**. La curación de la salida vieja (`X → Y`)
+nunca cierra un ciclo; si en la nueva posición se salta un cable, el módulo queda movido con
+ese puerto libre.
+
+**Cables hechos a mano.** No hay marca de "cable automático": las reglas miran los cables que
+hay en ese momento, sean de quien sean, y solo tocan (a) el cable `A → B` que reemplazan, (b)
+los cables del propio `M` y (c) el cable de curación `X → Y`. Nunca otro cable. Si el usuario
+recableó a mano, insertar ahí conecta solo lo que esté libre (regla 2).
+
+Ejemplos con el *patch* por defecto:
+
+- Insertar ORB-EQ1 #2 entre ORB-Vinyl y F38-BCSH: el cable `vinyl.out → bitcrush.in` se
+  reemplaza por `vinyl.out → eq#2.in` y `eq#2.out → bitcrush.in`.
+- El usuario sacó `vinyl.out` a un Splitter a mano (`vinyl.out → splitter.in`,
+  `splitter.out_a → bitcrush.in`, `splitter.out_b → mixer.in2`) e inserta un EQ entre el vinilo
+  y el Splitter en el rack: `A` es ORB-Vinyl, `B` el Splitter, y como existe
+  `vinyl.out → splitter.in`, el EQ entra en medio. Los cables del Splitter no se tocan.
+- Quitar ORB-Rotary del *patch* por defecto: `bitcrush.out → saturation.in` cura el hueco.
+
+## 5. Compensación de latencia
+
+### 5.1 La regla [D]
+
+Para cada módulo `m`, en orden topológico:
+
+- `L_in(m, i)` = `L_out` de la salida que alimenta su entrada `i` (0 sin cable).
+- `A(m)` = el máximo de `L_in(m, i)` sobre sus entradas con cable (0 si no tiene).
+- Cada entrada `i` se retrasa `d(m, i) = A(m) − L_in(m, i)` antes de entrar (una línea de
+  compensación). Solo hace falta donde se juntan caminos: las entradas del Mixer y la llave de
+  ORB-ClassComp; un módulo de una entrada tiene `d = 0`.
+- `L_out(m)` = `A(m) + lat(m)`, con `lat(m)` = su `LATENCY` si está en el camino (5.3), si no 0.
+  Las dos salidas del Splitter tienen la misma `L_out`.
+- `L_out(MasterIn) = 0` para sus tres salidas.
+- **La latencia del rack** (`latency_samples`) es `L_in(MasterOut)` (0 sin cable), y 0 en bypass.
+  La exportación la compensa como hoy (`process_interleaved_f32_keyed`: descarta las primeras
+  `latency_samples` muestras y rellena la cola con silencio).
+
+### 5.2 La llave de ORB-ClassComp [D]
+
+La llave (808 o 909) sale de MASTER IN con `L = 0`, así que se retrasa `d_key = A(cc)`: la
+latencia del audio en la entrada de esa instancia. Es la generalización de `key_delay` de hoy
+(vinilo + rotativo antes del compresor). La línea guarda los dos buses (808 y 909) como hoy
+`key_line`, y se escribe en cada muestra aunque KEY sea MIX.
+
+### 5.3 Una unidad conmutada por CV no mueve la línea de tiempo [D]
+
+Generaliza la regla de hoy (`delay_paths`, revisión 1 de task-194) a instancias.
+
+`MasterRackSettings::delay_paths` se generaliza por instancia: `in_path(m)` = su ON encendido
+en el banco **o** un cable de CV en su ON (`vinyl.enabled`, `rotary.enabled`,
+`limiter.enabled` de esa instancia: `vinyl#2.enabled` para la #2). Mientras el cable la apaga,
+sigue en el camino con la señal seca por el mismo retardo (como hoy: vinilo con MIX a 0,
+ORB-Rotary con DRY/WET a 0 y VOLUME a 0 dB, el limitador sin ganancia). Así `L_out`, las `d` y
+la latencia del rack no cambian al conmutar. Conmutar el ON desde el **panel** sí cambia la
+latencia, como hoy (la línea de tiempo salta; es un cambio de ajustes, sin atenuación, 6.3).
+
+### 5.4 Dónde se calcula [D]
+
+Las `L` y las `d` se calculan **en el hilo de audio al empezar cada trozo**, desde el orden del
+plan y los ajustes efectivos del trozo: unas 27 sumas y máximos sobre arreglos fijos, sin
+reservar memoria. Es lo que hace hoy `run` con `key_delay` en cada llamada. El plan (6) lleva
+solo la topología.
+
+### 5.5 Ejemplo [D: aplica las reglas de 5.1 a 5.3]
+
+*Patch* por defecto con vinilo, ORB-Rotary, ORB-ClassComp (KEY 909) y el limitador encendidos:
+
+| Módulo | `A` | `lat` | `L_out` |
+|---|---|---|---|
+| MASTER IN | 0 | 0 | 0 |
+| SUB CLEAN, ORB-EQ1, STEREO | 0 | 0 | 0 |
+| ORB-Vinyl | 0 | 192 | 192 |
+| F38-BCSH | 192 | 0 | 192 |
+| ORB-Rotary | 192 | 40 | 232 |
+| SATURATION, COMPRESSOR | 232 | 0 | 232 |
+| ORB-ClassComp | 232 (llave: `d_key = 232`) | 0 | 232 |
+| ORB-LIMAX | 232 | 64 | 296 |
+| MASTER OUT | 296 | | |
+
+`d_key = 232 = VINYL_DELAY + ROTARY_DELAY` es el `key_delay` de hoy, y 296 es el
+`latency_samples` de hoy (64 + 192 + 40): el *patch* por defecto da los mismos números.
+
+Dos caminos paralelos que se juntan en el Mixer, y la llave:
+
+```
+MASTER IN.mix → SPLITTER.in
+SPLITTER.out_a → ORB-Vinyl (192) → MIXER.in1
+SPLITTER.out_b → ORB-LIMAX #1 (64) → ORB-Rotary (40) → MIXER.in2
+MIXER.out → ORB-ClassComp (KEY 909) → ORB-LIMAX #2 (64) → MASTER OUT.in
+```
+
+| Punto | Cuenta | Valor |
+|---|---|---|
+| `L_out(Splitter)` | 0 + 0 | 0 |
+| `L_out(Vinyl)` | 0 + 192 | 192 |
+| `L_out(LIMAX #1)` | 0 + 64 | 64 |
+| `L_out(Rotary)` | 64 + 40 | 104 |
+| `A(Mixer)` | máx(192, 104) | 192 |
+| `d(Mixer, in1)` | 192 − 192 | 0 |
+| `d(Mixer, in2)` | 192 − 104 | **88** |
+| `L_out(Mixer)` | 192 + 0 | 192 |
+| `d_key(ClassComp)` | `A` = 192, la llave llega con 0 | **192** |
+| `L_out(LIMAX #2)` | 192 + 64 | 256 |
+| `latency_samples` | `L_in(MASTER OUT)` | **256** |
+
+Un impulso en MASTER IN llega a las dos entradas del Mixer y sale en la muestra 192 como un solo
+impulso (las dos copias alineadas), sin peine; el golpe del 909 que ve el ClassComp está en
+tiempo con ese audio; la exportación descarta 256 muestras al principio y agrega 256 de silencio
+al final. Si un cable de CV maneja el ON de ORB-LIMAX #1, al apagarlo `d(Mixer, in2)` sigue en
+88 (5.3).
+
+### 5.6 Tamaño de las líneas [D]
+
+El camino más largo posible es 4 × (192 + 40 + 64) = 1184 muestras (cuatro vinilos, cuatro
+rotativos y cuatro limitadores en serie). Las líneas de compensación tienen `COMP_LINE = 2048`
+muestras (potencia de 2, sobra para un trozo), en f64 estéreo: 32 KiB cada una. Hay una por
+entrada de Mixer (4 × 4 = 16) y una de llave por ClassComp (4, reemplaza `KEY_LINE = 256`):
+20 líneas, 640 KiB, reservadas al crear el rack.
+
+## 6. Tiempo real: el plan y el cambio de *patch*
+
+### 6.1 La entrega que existe hoy (código de main `e4fcb4f`; se conserva [D])
+
+Los ajustes del rack ya llegan al hilo de audio sin cerrojos ni reservas, por la cola de
+comandos de orb-player (`crates/orb-player/src/lib.rs`):
+
+1. La UI llama `Player::set_master_rack(settings)` (desde `menu.rs`, `send_rack` y dos lugares
+   más), que hace `Box::new` **en el hilo de la UI** y empuja `Command::MasterRack(Box<..>)` a
+   la cola `rtrb` (`COMMANDS` = 1024, reservada al crear el `Player`).
+2. `Audio::call`, al empezar cada llamada de 1024 cuadros, saca comandos mientras queden
+   `GARBAGE_PER_COMMAND` huecos libres en la cola de basura, y `Audio::apply` hace
+   `self.master_rack.settings = *settings; self.master_rack.recalculate_filters();
+   self.throw(Garbage::MasterRack(settings))`: copia, y devuelve la caja.
+3. La caja vuelve por la cola `rtrb` de basura (`GARBAGE` = 64) y la UI la libera en
+   `Player::collect_garbage` (lo llama `Player::send`). El hilo de audio solo mueve punteros.
+
+### 6.2 El plan y el comando nuevo [D]
+
+```rust
+/// Lo compilado de un `RackPatch`: fijo, `Copy`, sin `Vec`.
+#[derive(Clone, Copy, PartialEq)]
+pub struct RunPlan {
+    steps: [Step; MAX_STEPS],   // MAX_STEPS = 24 + MASTER IN + METERS + MASTER OUT
+    len: u8,
+    lfos: [ModuleRef; MAX_COPIES], lfo_len: u8,
+    occupied: u64,              // bit por hueco (tipo, instancia): quién está en el rack
+}
+#[derive(Clone, Copy, PartialEq)]
+struct Step {
+    module: ModuleRef,
+    /// Por entrada: de qué paso y qué salida viene (índice en los búferes del plan), o nada.
+    inputs: [Option<(u8, u8)>; 4],
+    out_base: u8,               // su primer búfer de salida
+}
+
+pub struct RackUpdate { pub settings: RackSettings, pub plan: RunPlan }
+// orb-player: Command::MasterRack(Box<RackUpdate>), Garbage::MasterRack(Box<RackUpdate>)
+```
+
+- `RunPlan::compile(&RackPatch) -> Result<RunPlan, PatchError>` corre **fuera del hilo de
+  audio**: en la UI antes de `set_master_rack`, y en la exportación al empezar
+  (`process_interleaved_*`). El ciclo ya se rechazó al enchufar (3.3); `compile` lo vuelve a
+  comprobar.
+- El comando sigue siendo uno: la caja lleva ajustes y plan juntos, así nunca llega un plan
+  sin sus ajustes ni al revés.
+
+### 6.3 En el hilo de audio [D]
+
+- **Cada comando reemplaza a `next`.** Al sacar la cola, `Audio::apply` no aplica un
+  `Command::MasterRack` en el acto: lo guarda en `next: Option<Box<RackUpdate>>`, y si ya había
+  uno, el nuevo lo **reemplaza** y el viejo va a la basura en el acto (cubierto por la reserva
+  de su propio comando). Como la UI manda siempre ajustes y plan juntos, lo que dice el último
+  comando es el estado completo que quiere la UI: un comando solo de ajustes que llega
+  mientras espera un cambio de plan lleva ese plan nuevo y no se pierde, y uno viejo nunca
+  pisa a uno más nuevo (la cola es FIFO). Así vale "el último gana" para ajustes y plan a la
+  vez.
+- Después de sacar la cola, si hay `next`, se compara con lo que corre:
+  - **Mismo plan** (`next.plan == self.plan`): solo ajustes, exactamente como hoy (copiar,
+    recalcular filtros, devolver la caja). Los suavizadores evitan los clics. Vale también si
+    un cambio de plan y su vuelta atrás llegaron en la misma tanda: no hay *duck*.
+  - **Plan distinto**: en la llamada que empieza:
+  1. las primeras `SWAP_FADE` = 64 muestras corren con el plan y los ajustes **viejos**, con la
+     salida multiplicada por una rampa de coseno de 1 a 0;
+  2. cambia: `mem::swap` del plan y los ajustes con los de la caja; **resetea los huecos que
+     entran** (`plan.occupied & !viejo.occupied`, reset de arreglos fijos, sin reservar); los
+     que salen solo dejan de correr;
+  3. el resto corre con el plan nuevo, las primeras 64 muestras con la rampa de 0 a 1;
+  4. la caja (que ahora tiene lo viejo) va a la basura y `next` queda vacío.
+
+  El cambio se termina dentro de la misma llamada de 1024 cuadros (64 < 1024), antes de que se
+  saque la cola otra vez, así que nunca hay un cambio a medias cuando llega el comando
+  siguiente: ese comando vuelve a la regla de arriba.
+
+  **Regla de no-clic:** un cambio de topología hace un *duck* de 2 × 64 muestras (unos 2,9 ms)
+  en la salida del rack; un cambio solo de ajustes no atenúa nada. El *duck* tapa también el
+  salto de la línea de tiempo cuando cambia la latencia.
+- **La basura.** La caja guardada en `next` se tira después de sacar la cola (como lo de hoy,
+  o en el paso 4): mientras hay un `next`, `Audio::call` deja libre un hueco más en la cola de
+  basura (deja de sacar comandos con menos de `GARBAGE_PER_COMMAND + 1` libres). Un comando que
+  reemplaza a `next` tira el anterior en el acto, con la reserva de su propio comando.
+- **Sin cerrojos ni atómicos nuevos:** la entrega es la cola `rtrb` de hoy.
+
+### 6.4 El estado sobrevive [D]
+
+El estado está en el hueco `(tipo, instancia)` (1.3), no en la posición del plan: un módulo que
+sigue en el rack, aunque se mueva o cambien sus cables, conserva su estado, sus suavizadores y
+sus líneas. Un módulo que entra empieza de cero (y se ceba en su primer trozo); uno que sale se
+resetea cuando vuelva a usarse.
+
+### 6.5 La memoria [D]
+
+Todo se reserva al crear el rack (`MasterRack::new`, en `Player::new`, en el hilo de la UI):
+los 4 huecos de cada uno de los 13 tipos (menos de 100 KiB, la mayor parte vinilo y rotativo), las
+20 líneas de compensación (640 KiB, 5.6) y los búferes de los trozos (`StereoBuf` de 512 B,
+uno por salida de cada paso: menos de 64, 32 KiB). En total menos de 1 MB. `Audio` guarda el
+rack en una caja, y los arreglos grandes se crean directamente en el heap
+(`vec![..].into_boxed_slice()` y `try_into`): hoy `MasterRack::default()` arma el valor en la
+pila, y con 1 MB eso no se puede.
+
+### 6.6 El test `no_alloc` [U la regla (sin reserva en el hilo de audio); D cómo se prueba]
+
+Hoy `crates/orb-player/tests/no_alloc.rs` no manda `Command::MasterRack` y deja el rack en
+bypass: no prueba el rack. task-203 lo agrega con el rack activo (cada unidad encendida y un
+cable de CV), task-204 con cambios de *patch* (insertar, mover, quitar, cables a mano) durante
+la reproducción.
+
+### 6.7 Offline [U renders deterministas; D cómo]
+
+La exportación compila un plan, crea un rack y no cambia de plan: determinista como hoy.
+
+## 7. Claves por instancia
+
+### 7.1 Los bancos [D]
+
+La instancia `n` de un tipo usa los ajustes de ese tipo en `banks[n − 1]` (un
+`MasterRackSettings`). Por qué así: el registro (`Param` con
+`fn(&MasterRackSettings) -> &f32`), `apply_cv`, los lectores de tablas del `.rbr` y los widgets
+de la UI quedan como están, aplicados a otro banco. Un banco sin uso para un tipo (sin
+instancia) no cuesta nada más que su tamaño (unos cientos de bytes por banco).
+
+### 7.2 Las claves [U el formato; D los detalles]
+
+- Instancia 1: la clave de hoy, sin cambios (`eq.band3.freq`): los `.rbr` v1/v2, `ui.toml` y
+  la lista congelada del test `keys_never_change` siguen valiendo.
+- Instancia `n` = 2..4: `<unidad>#n.<control>`: `eq#2.band3.freq`, `sub_clean#3.cutoff_hz`,
+  `lfo#2.lfo1.rate_hz`, `mixer#2.ch1.pan`.
+- Al leer, `eq#1.x` se acepta como `eq.x`; al escribir siempre `eq.x`.
+- `input.trim_db` es de MASTER IN (decisión task-212, opción A) y no tiene instancias.
+- `ParamRef { id: ParamId, inst: u8 }` (task-205): `ParamId` sigue siendo el índice de la tabla
+  (por control), `inst` elige el banco. `ParamRef::key` / `ParamRef::from_key` imprimen y leen
+  la forma con `#n`.
+
+### 7.3 CV por instancia [D]
+
+- Salidas: `CvOutput` por instancia de `Lfo`. Claves: `lfo1.out1` (instancia 1, como hoy) y
+  `lfo#2.lfo1.out1` para la #2.
+- `CvPatch` pasa a `[Option<CvCable>; MAX_COPIES * CvOutput::COUNT]` (68 huecos, uno por
+  salida), con `CvCable { from: (inst, CvOutput), to: ParamRef, trim }`; sigue siendo uno por
+  salida y uno por entrada, y `Copy`. Un `CvHold` por hueco.
+- La copia efectiva de cada bloque de control copia los cuatro bancos (unos pocos KB) y aplica
+  `apply_cv(&banks[inst], id, ...)` y `Param::set(&mut eff.banks[inst], v)` por cable.
+
+### 7.4 Migración [U que v1/v2 suenen igual (task-201 punto 1); D cómo]
+
+Nada que reescribir: todo lo guardado antes de m-9 usa claves de la instancia 1, que van al
+banco 1 (los `.rbr` v1/v2, `ui.toml` con `rack_lfo`, `rack_cv` y `rack_cv_trim`).
+
+## 8. `.rbr` versión 3 y `ui.toml`
+
+### 8.1 Esquema [D]
+
+Lo de la versión 2 sigue igual para la instancia 1 (una tabla por unidad, `[lfo]`, `[[cv]]`,
+`[cv_trim]`), y se agrega:
+
+- `rack`: la lista de los módulos movibles de arriba abajo, por clave de instancia (`"eq"`,
+  `"eq#2"`, `"splitter"`, `"mixer#2"`, ...).
+- Una tabla por instancia con la forma de la tabla v2 de su unidad: `[eq]` para la #1,
+  `["eq#2"]` para la #2. El Mixer: `[mixer]` con `ch1`..`ch4` (`level_db`, `pan`). El
+  Splitter no tiene tabla.
+- `[[audio]]`: un cable de audio por tabla, `from` y `to` como `<instancia>.<puerto>`.
+  Puertos: `master_in.mix`, `master_in.key808`, `master_in.key909`, `master_out.in`,
+  `<m>.in`, `<m>.out`, `splitter.out_a`, `splitter.out_b`, `mixer.in1`..`mixer.in4`.
+- En `[[cv]]` y `[cv_trim]`, las claves con instancia (7.2, 7.3).
+
+```toml
+format = "OpenRB-F38 Master Rack"
+version = 3
+input_trim_db = 0.0                  # MASTER IN (decisión task-212)
+
+rack = ["lfo", "sub_clean", "eq", "stereo", "splitter", "vinyl", "eq#2", "mixer",
+        "compressor", "classcomp", "limiter"]
+
+[sub_clean]
+enabled = true
+cutoff_hz = 30.0
+
+[eq]                                 # instancia 1: la tabla de la versión 2
+enabled = true
+output_db = 0.0
+# ...low_cut, high_cut, [[eq.bands]] como en la versión 2...
+
+["eq#2"]                             # instancia 2: las mismas claves
+enabled = true
+output_db = -2.0
+
+[mixer]
+ch1 = { level_db = 0.0, pan = 0.0 }
+ch2 = { level_db = -6.0, pan = 0.0 }
+ch3 = { level_db = -60.0, pan = 0.0 }
+ch4 = { level_db = -60.0, pan = 0.0 }
+
+# ...[stereo], [vinyl], [compressor], [classcomp], [limiter], [lfo] como en la versión 2...
+
+[[audio]]
+from = "master_in.mix"
+to = "sub_clean.in"
+[[audio]]
+from = "sub_clean.out"
+to = "eq.in"
+[[audio]]
+from = "eq.out"
+to = "stereo.in"
+[[audio]]
+from = "stereo.out"
+to = "splitter.in"
+[[audio]]
+from = "splitter.out_a"
+to = "vinyl.in"
+[[audio]]
+from = "splitter.out_b"
+to = "eq#2.in"
+[[audio]]
+from = "vinyl.out"
+to = "mixer.in1"
+[[audio]]
+from = "eq#2.out"
+to = "mixer.in2"
+[[audio]]
+from = "mixer.out"
+to = "compressor.in"
+[[audio]]
+from = "compressor.out"
+to = "classcomp.in"
+[[audio]]
+from = "classcomp.out"
+to = "limiter.in"
+[[audio]]
+from = "limiter.out"
+to = "master_out.in"
+
+[[cv]]
+from = "lfo1.out1"
+to = "eq#2.band3.freq"
+trim = 0.5
+
+[cv_trim]
+"eq#2.band3.freq" = 0.5
+```
+
+### 8.2 Reglas de lectura [D]
+
+- **Versión 1 o 2** (sin `rack`): el *patch* por defecto (2.1) con los cables de la cadena de
+  hoy, y las tablas al banco 1 con las reglas de hoy (una unidad sin su tabla queda apagada, los
+  LFO apagados en la versión 1, etc.). Suena igual que antes de m-9 (test de task-206).
+- **`rack`**: una entrada de tipo desconocido, repetida, con instancia mayor que 4, de un tipo
+  fijo o pasado el número 24 se descarta y se cuenta (`CableReport` suma `modules_dropped`).
+  Una tabla de una instancia que no está en `rack` se ignora y se cuenta.
+- **`audio` ausente** (un archivo escrito a mano): cadena en serie en el orden de `rack`, de
+  `master_in.mix` a `master_out.in`, saltando los `Lfo`. **`audio` presente** (aunque vacío):
+  exactamente esos cables; uno con un puerto desconocido, a una entrada o salida ya ocupada o
+  que cierre un ciclo se descarta y se cuenta, en el orden del archivo (vale el primero).
+- Los números se limitan a su rango y los `NaN` se ignoran, como en la versión 2. Una versión
+  mayor que 3 se rechaza.
+- El escritor siempre escribe `version = 3`, `rack`, todas las tablas de las instancias de
+  `rack` y todos los cables.
+
+### 8.3 `ui.toml` [D]
+
+Hoy guarda solo el LFO, los cables de CV y los trims (`rack_lfo`, `rack_cv`, `rack_cv_trim`),
+no el resto del rack (`docs/master_rack.md` sección 2). Se sigue esa regla y se agrega el
+*patch*:
+
+- `rack_patch`: una tabla con `rack` y `audio` (las mismas formas que en el `.rbr`).
+- `rack_lfo` sigue siendo el LFO #1; los demás van en `rack_lfos` (tabla por clave de
+  instancia: `rack_lfos."lfo#2"`).
+- `rack_cv` y `rack_cv_trim` con claves de instancia.
+- Los ajustes de los demás módulos **no** se guardan (como hoy): una copia restaurada arranca
+  con los valores por defecto de su tipo. Un `.rbr` cargado reemplaza todo.
+- Un `ui.toml` sin `rack_patch` (de antes de m-9) da el *patch* por defecto.
+
+### 8.4 Presets de fábrica [D]
+
+Un preset (`masterrack.rs`, `factory_presets`) pasa a ser *patch* por defecto + banco 1 con sus
+ajustes, y se guarda con el escritor de la versión 3. Cargar un preset de fábrica reemplaza el
+*patch* entero por el por defecto (igual que cargar un `.rbr` v1/v2). Los presets de EQ y de
+vinilo (`eq_presets`, `vinyl_presets`) actúan sobre la instancia de la placa donde se eligen.
+
+## 9. El test de equivalencia [D]
+
+**Qué se compara.** El rack modular con el *patch* por defecto contra una **copia congelada del
+rack fijo de hoy**: el código de `master_rack.rs` y de `master_rack/{classcomp,lfo,rotary}.rs`
+de main `e4fcb4f` (con `Biquad`, `Vinyl`, `apply_cv` y lo demás que usa), en un módulo solo de
+test, `crates/orb-engine/src/master_rack/legacy/` (`#[cfg(test)]`), **sin dependencias del
+código vivo** (sus propias copias de los ayudantes y su propio tipo de ajustes), con una
+conversión de `RackSettings` (banco 1 y cables de la instancia 1) a sus ajustes.
+
+**Por qué una copia y no renders capturados antes.** Hashes capturados (como hace
+`the_rack_without_cables_sounds_as_before_cv`) cubren solo los casos elegidos ese día. Con el
+código congelado, un generador con semilla prueba cualquier ajuste, y cualquier cambio futuro
+del *patch* por defecto se sigue comparando. Los tests de hashes de hoy se quedan como segunda
+guarda.
+
+**Casos.** Un generador xorshift con semilla fija arma 200 escenarios de 3 s:
+
+- cada control del registro en una posición al azar (`Param::set_norm`), con todas las unidades
+  encendidas en la mitad de los escenarios y al azar en la otra;
+- de 0 a 17 cables de CV al azar con trims al azar (incluido el ON del vinilo, del rotativo y del
+  limitador, para `delay_paths`);
+- KEY en MIX, 808 y 909 con buses de llave sintéticos distintos de la mezcla;
+- transporte tocando y parado, dos tempos, reproducción desde el principio;
+- llamadas de 1024, 333 y 4096 cuadros, y ajustes nuevos entre llamadas (como el reproductor);
+- y la exportación (`process_interleaved_f32_keyed` y `_i16_keyed`) contra la de la copia.
+
+**Igualdad.** Cada muestra de salida igual bit a bit (`f32::to_bits`), todos los campos de
+`MasterRackMeters` iguales después de cada llamada, y `latency_samples` igual.
+`corpus_golden` en release sigue pasando (bypass).
+
+**Vida.** La copia se queda hasta el final de m-9 por lo menos; quitarla es una decisión de
+después (task-208 en adelante).
+
+## 10. Revisión del reparto en tareas [D]
+
+Se confirma el reparto task-203 a task-208 con estos ajustes (aplicados en el backlog; la
+lista está en las notas de task-202):
+
+- **task-212** (`Decide:`, **decidida** por el usuario el 2026-12-12: opción A, [U], 1.2): la
+  placa de entrada. Dependen de ella task-202, task-203 y task-207.
+- **task-203**: sigue las reglas de 1.4, crea la copia congelada de la sección 9 y agrega el
+  rack activo al test `no_alloc` (6.6), que hoy no lo prueba.
+- **task-204**: `RackSettings` con bancos y `active`/`cables` fuera de `MasterRackSettings`
+  (3.1), una salida da un cable (3.3), MASTER OUT sin cable da silencio (2.2), las claves del
+  Mixer en el registro (1.5), el *duck* de 6.3, la reserva de memoria de 6.5.
+- **task-205**: `ParamRef` sobre bancos (7.1 a 7.3); las claves del Mixer ya las agrega task-204.
+- **task-206**: el esquema y las reglas de 8 (`rack`, `[[audio]]`, `audio` ausente, `ui.toml`
+  con `rack_patch` y sin los ajustes de los demás módulos).
+- **task-204**, además: los saltos de cable por ciclo del auto-ruteo (4, regla 4) y la regla
+  "cada comando reemplaza a `next`" (6.3), cada uno con un test.
+- **task-207**: SUB CLEAN y STEREO en placas propias y el trim en MASTER IN (task-212,
+  opción A); el orden fijo de 2.1; la columna de módulos de 2.1.
+- **task-208**: un cable por jack en las dos puntas; las salidas de llave de MASTER IN son jacks
+  de audio comunes; la llave interna del ClassComp no se dibuja como cable (2.3).
+
+Fuera de m-9 (ideas, sin tarea): un jack KEY IN en ORB-ClassComp; deshacer en el rack; un test
+de carga con 24 módulos encendidos en el peor caso de CPU; quitar la copia congelada.

@@ -5,6 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-12-12T22:41:41Z'
+updated_date: '2026-12-12T23:07:37Z'
 labels:
   - engine
   - player
@@ -40,14 +41,25 @@ With the units as modules (task-203), the engine needs the patch itself: which m
 - The splitter and the 4-channel mixer modules.
 - Per-path latency compensation and the total latency for the export; the sidechain key routed from MASTER IN to every ORB-ClassComp instance.
 - Building the run plan off the audio thread and swapping it in without allocation or locks, as the design states.
+
+## From the design (task-202)
+
+- Settings: RackSettings { active, banks: [MasterRackSettings; 4], patch: RackPatch, cv } (docs/modular_rack.md 3.1); active and cables leave MasterRackSettings, which becomes one bank.
+- One cable per input and one per output; fan-out only through the splitter (3.3). MASTER OUT without a cable is silence (2.2). Auto-route rules: section 4 (no auto flag on cables).
+- The mixer: 4 stereo inputs with LEVEL (-60 off to +6 dB) and balance PAN, an exact sum at defaults; its registry keys mixer.chN.level_db and mixer.chN.pan are appended to the frozen list here (1.5).
+- Latency: section 5 (L_in, A, d, L_out; computed on the audio thread per slice from fixed arrays; compensation lines of 2048 samples for the mixer inputs and the ClassComp key).
+- Real time: Command::MasterRack(Box<RackUpdate>) carries settings and a RunPlan compiled off the audio thread; a topology change ducks the output 2 x 64 samples, a settings change does not; one extra garbage slot is kept while a swap is pending; state lives per (kind, instance) slot (section 6). The rack's memory (under 1 MB) is reserved at creation, built on the heap, not the stack (6.5).
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 A patch holds up to 4 instances per module kind and 24 in total; a request beyond the limits is refused with an error
-- [ ] #2 Insert, move and remove operations auto-route as the design states; hand cables can be added and removed; a cable that would close a cycle is refused
-- [ ] #3 Modules run in topological order; tests cover series, splitter to two paths to mixer, and an unconnected module
-- [ ] #4 Parallel paths of different latency are aligned where they join (a test sums a dry path and a delayed path at the mixer with no comb: the impulse response is a single impulse), the sidechain key is aligned at every ORB-ClassComp, and the export compensates the total latency
-- [ ] #5 A patch change reaches the audio thread without allocation or locks (no_alloc test extended to a patch swap), and a module kept across the swap keeps its state
-- [ ] #6 The default patch is still sample-equal to the task-203 test; corpus_golden passes in release
+- [ ] #2 Insert, move and remove operations auto-route as the design states; hand cables can be added and removed; an input and an output each take one cable; a cable that would close a cycle is refused
+- [ ] #3 An auto-route cable that would close a cycle through existing hand cables is skipped on insert and on move (the operation succeeds with that port free), as docs/modular_rack.md section 4 rule 4 states (test with its example)
+- [ ] #4 Modules run in topological order; tests cover series, splitter to two paths to mixer, and an unconnected module
+- [ ] #5 Parallel paths of different latency are aligned where they join (a test sums a dry path and a delayed path at the mixer with no comb: the impulse response is a single impulse), the sidechain key is aligned at every ORB-ClassComp, and the export compensates the total latency (the worked example of docs/modular_rack.md 5.5 as a test)
+- [ ] #6 A patch change reaches the audio thread without allocation or locks (no_alloc test extended to a patch swap), a module kept across the swap keeps its state, and a topology change ducks the output as docs/modular_rack.md 6.3 states (test)
+- [ ] #7 Every Command::MasterRack replaces the pending update: a settings-only command queued after a plan change in the same drain is applied with that plan and nothing is lost (test, docs/modular_rack.md 6.3)
+- [ ] #8 The mixer at -60 dB is an exact zero gain and at 0 dB centered an exact sum (test)
+- [ ] #9 The default patch is still sample-equal to the task-203 test; corpus_golden passes in release
 <!-- AC:END -->

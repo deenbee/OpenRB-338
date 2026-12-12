@@ -5,6 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-12-12T22:42:02Z'
+updated_date: '2026-12-12T22:59:56Z'
 labels:
   - ui
 milestone: m-9
@@ -39,6 +40,12 @@ Per task-201 item 2, audio is auto-routed when a module is inserted, and on the 
 - Audio cables drawn apart from CV cables (thicker, their own colors), dragged with the same interaction; a cable that would make a cycle is refused with a visible hint; an input takes one cable.
 - Auto-routed cables shown like hand-made ones.
 - Fronts of the splitter and the 4-channel mixer in the rack's skin and texture.
+
+## From the design (task-202)
+
+- One cable per jack at both ends for audio as for CV; fan-out only through the splitter (docs/modular_rack.md 3.3).
+- MASTER IN's key808 and key909 are ordinary audio output jacks; the internal key of ORB-ClassComp (KEY 808/909) is not a cable and is not drawn (2.3).
+- The mixer front: per channel LEVEL and PAN (1.5); the splitter has no controls.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

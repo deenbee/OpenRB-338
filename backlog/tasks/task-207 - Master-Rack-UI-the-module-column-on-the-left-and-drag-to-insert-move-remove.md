@@ -5,11 +5,13 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-12-12T22:41:57Z'
+updated_date: '2026-12-12T22:59:54Z'
 labels:
   - ui
 milestone: m-9
 dependencies:
   - TASK-205
+  - TASK-212
 references:
   - docs/modular_rack.md
   - crates/orb-ui/src/masterrack.rs
@@ -38,6 +40,12 @@ The user's layout for the modular rack (task-201 item 5): the rack keeps its siz
 - Drag from the column into the rack, dropping between two modules to insert there (auto-routed); drag a module inside the rack to move it; drag it back to the column or use a Remove action to take it out. Fixed modules (header, MASTER IN, meters, MASTER OUT) cannot be moved or removed.
 - The copy limits (4 per kind, 24 total) shown in the column (a kind at its limit cannot be dragged).
 - The front and the back stay aligned for any patch.
+
+## From the design (task-202)
+
+- The fixed order (docs/modular_rack.md 2.1): header, METERS, MASTER IN, the movable modules, MASTER OUT.
+- The input plate follows the user's choice in task-212 (option A: SUB CLEAN and STEREO plates, the input trim on MASTER IN).
+- Labels for copies (ORB-EQ1 #2) and the METERS plate showing COMP and LIMIT of the lowest-numbered instance (1.5).
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

@@ -5,6 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-12-12T22:41:46Z'
+updated_date: '2026-12-12T22:59:49Z'
 labels:
   - engine
 milestone: m-9
@@ -37,6 +38,12 @@ With several copies of a module (task-201, up to 4 per kind), every control of e
 - Instance-aware `ParamId` and key parsing and printing, with the frozen keys of instance 1 unchanged.
 - CV sources and targets per instance; CV cables keep working in the patch from task-204.
 - The coverage test extended to every instance.
+
+## From the design (task-202)
+
+- Banks (docs/modular_rack.md 7.1): instance n uses banks[n-1], a MasterRackSettings, so Param, apply_cv and the file's table readers stay as they are; ParamRef { id: ParamId, inst } selects the bank.
+- Keys (7.2): eq#1.x is read as eq.x and always written eq.x; input.trim_db has no instances (MASTER IN, task-212 option A). CV output keys: lfo1.out1 for instance 1, lfo#2.lfo1.out1 for the second (7.3); CvPatch grows to 68 slots, one per output of each LFO instance.
+- The mixer's keys are added by task-204.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
