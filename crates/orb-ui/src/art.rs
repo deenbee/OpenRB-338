@@ -185,6 +185,37 @@ pub fn wood_border() -> WoodBorder {
     *WOOD_BORDER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A test's hold on the process-wide desk texture and wood border (tests): while it lives no
+/// other test holding one runs, and when it drops, on any exit of the test (a failed assert
+/// too), the desk texture and the wood border are put back as they were.
+#[cfg(test)]
+pub(crate) struct LookGuard {
+    desk: DeskTexture,
+    wood: WoodBorder,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl LookGuard {
+    pub(crate) fn take() -> Self {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        Self {
+            desk: desk_texture(),
+            wood: wood_border(),
+            _lock: lock,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for LookGuard {
+    fn drop(&mut self) {
+        set_desk_texture(self.desk);
+        set_wood_border(self.wood);
+    }
+}
+
 /// The part table for the active variant.
 fn parts_table() -> &'static [PartRow] {
     match ui_variant() {

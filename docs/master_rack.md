@@ -481,6 +481,36 @@ sesión queda centrada sobre el panel principal pero 38 puntos a la izquierda
 (`window_start_center`), para que no quede tan centrada; después se queda donde el usuario la
 deje.
 
+**Zoom (`ZOOM`, barra superior; ajuste `rack_zoom`, 0.75x a 1.5x en pasos de 0.25):** a 1x el
+rack se dibuja en su lugar. Con otro zoom (`zoomed_rack_ui`) se arma a su tamaño de 1x en una
+subcapa que egui escala por el zoom (`set_transform_layer`, con el origen redondeado a un píxel
+físico): gráficos y puntero pasan por la misma transformación, así que las perillas, los
+tornillos, los puntos del gráfico del EQ y los cables de atrás (`patch.rs`,
+`layer_transform_from_global`) siguen bajo el puntero. Lo que se rasteriza se rasteriza al tamaño
+de pantalla, no al de 1x estirado (task-209):
+- Las piezas SVG (perillas y punteros, maderas, la veta de las placas delante y detrás) piden su
+  textura en píxeles físicos con el zoom incluido (`app::layer_pixels_per_point`: la densidad de
+  la ventana por la escala de la capa), y se pintan en su rectángulo redondeado a esos mismos
+  píxeles (`egui::paint_texture_at`): `Image::paint_at` de egui lo redondearía a los píxeles de
+  la ventana, que en la capa con zoom no son los de la pantalla, y estiraría la textura hasta un
+  píxel. Así cada pieza queda exactamente a un texel por píxel físico. El mosaico del escritorio (TEXTURE 2,
+  `backdrop::tile_shape`) es de un texel por punto a cualquier densidad, como en el panel
+  principal, por el zoom (`app::layer_scale`): sigue midiendo 256 puntos en pantalla y a cada
+  zoom tiene la nitidez de 1x. La caché de texturas es la de siempre (por URI y tamaño): al
+  cambiar el zoom se rasterizan los tamaños nuevos una vez (con vista previa si son muchos, como
+  al redimensionar) y los del zoom anterior se descartan tras `PART_TEXTURE_FRAMES` cuadros sin
+  usarse.
+- El texto: al terminar el rack, cada texto de la capa se vuelve a componer con todos sus tamaños
+  por el zoom (los glifos se rasterizan al tamaño de pantalla) y se escala por 1/zoom dentro de
+  la capa; la capa lo vuelve a escalar, y cada glifo queda a un texel del atlas por píxel físico,
+  como a 1x (`masterrack/zoom.rs`). Si al componerlo más grande se partiera en otras líneas,
+  queda el de 1x.
+  Solo se rehace el texto de la capa del zoom misma: un texto en una subcapa suya no se
+  volvería a componer (hoy no hay ninguna; los tooltips y menús emergentes son capas propias sin
+  zoom).
+- Las formas vectoriales (círculos, líneas, rectángulos) ya se teselaban después de la
+  transformación, a tamaño de pantalla.
+
 Unidades, de arriba abajo: cabecera (POWER, presets, `Load/Save .rbr`), medidores, entrada /
 sub clean / estéreo, ORB-EQ1 (gráfico de respuesta con un punto arrastrable por banda: horizontal =
 frecuencia, vertical = ganancia, doble clic = ganancia 0; panel de la banda elegida con GAIN /

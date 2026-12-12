@@ -25,6 +25,7 @@ mod lfo;
 mod live;
 mod patch;
 mod rotary;
+mod zoom;
 
 use crate::app::{paint_part, paint_part_rotated};
 use crate::settings::RackTexture;
@@ -1050,7 +1051,8 @@ fn grain_plate(ui: &Ui, r: Rect) -> Shape {
         art::GrainTransform::None
     };
     let units = vec2(part.w, part.h);
-    let pixels = (units * ui.pixels_per_point()).round();
+    // one texel per physical pixel, the zoom included (task-209)
+    let pixels = (units * crate::app::layer_pixels_per_point(ui)).round();
     let options = egui::TextureOptions::LINEAR;
     let Some(tex) =
         crate::app::part_texture(ui.ctx(), part.uri, part.svg, pixels, units, options, grain)
@@ -1699,7 +1701,9 @@ fn top_bar(ui: &mut Ui, rack: &mut MasterRack) {
 
 /// The rack at its zoom. At 1x it is drawn in place; else it is laid out at its 1x width in a
 /// layer above the window's that egui scales by the zoom (graphics and the pointer alike), and
-/// the scroll area holds its scaled size.
+/// the scroll area holds its scaled size. What is rasterized is rasterized at the size on the
+/// screen (task-209): the parts' textures through `app::layer_pixels_per_point`, the text by
+/// [`zoom::sharp_text`]; the layer starts on a physical pixel, so texels fall on pixels.
 fn zoomed_rack_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     let zoom = rack.zoom;
     if (zoom - 1.0).abs() < 1e-3 {
@@ -1714,7 +1718,8 @@ fn zoomed_rack_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     let layer = egui::LayerId::new(ui.layer_id().order, egui::Id::unique("master_rack_zoom"));
     let ctx = ui.ctx().clone();
     ctx.set_sublayer(ui.layer_id(), layer);
-    let to_window = egui::emath::TSTransform::new(rect.min.to_vec2(), zoom);
+    let origin = egui::emath::GuiRounding::round_to_pixels(rect.min, ui.pixels_per_point());
+    let to_window = egui::emath::TSTransform::new(origin.to_vec2(), zoom);
     ctx.set_transform_layer(layer, to_window);
     let mut inner = ui.new_child(
         egui::UiBuilder::new()
@@ -1724,6 +1729,7 @@ fn zoomed_rack_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     inner.set_clip_rect(to_window.inverse() * ui.clip_rect());
     let changed = rack_ui(&mut inner, rack);
     rack.content_size.y = inner.min_rect().height();
+    zoom::sharp_text(&ctx, layer, zoom);
     changed
 }
 
@@ -3199,7 +3205,7 @@ mod tests {
         use orb_engine::master_rack::CvOutput;
         use orb_engine::master_rack::params::ParamId;
         use patch::Jack;
-        for zoom in [1.0, 1.5, 0.75] {
+        for zoom in ZOOMS {
             let (ctx, mut rack) = back_rack(zoom);
             let out = |i| Jack::Out(CvOutput::from_index(i).unwrap());
             let inp = |k| Jack::In(ParamId::from_key(k).unwrap());
@@ -3499,5 +3505,362 @@ mod tests {
         // in bypass the meters are stale: nothing is shown
         rack.settings.active = false;
         assert!(live::list(&rack).is_empty());
+    }
+
+    // ---- the zoom's sharpness (task-209) ---------------------------------------------------
+
+    /// One frame of the rack at `ppp` physical pixels per point, on a GPU that takes big
+    /// textures; the parts missing in the frame are rasterized after it. Gives egui's output.
+    fn frame_at(ctx: &egui::Context, rack: &mut MasterRack, ppp: f32) -> egui::FullOutput {
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+            max_texture_side: Some(1 << 15),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
+        // the textures at their final size, not a preview refined on a thread
+        crate::app::no_previews(ctx);
+        let mut out = ctx.run_ui(input, |ui| {
+            in_window(ui, rack);
+        });
+        out.textures_delta.clear();
+        crate::app::flush_part_textures(ctx);
+        out
+    }
+
+    /// The textured quads of `shapes`: the texture, the rectangle on the screen (points) and
+    /// the uv rectangle.
+    fn textured(shapes: &[egui::epaint::ClippedShape]) -> Vec<(egui::TextureId, Rect, Rect)> {
+        fn walk(s: &Shape, out: &mut Vec<(egui::TextureId, Rect, Rect)>) {
+            match s {
+                Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                Shape::Rect(r) => {
+                    if let Some(b) = &r.brush {
+                        out.push((b.fill_texture_id, r.rect, b.uv));
+                    }
+                }
+                Shape::Mesh(m) => {
+                    let pos: Vec<Pos2> = m.vertices.iter().map(|v| v.pos).collect();
+                    let uv: Vec<Pos2> = m.vertices.iter().map(|v| v.uv).collect();
+                    out.push((
+                        m.texture_id,
+                        Rect::from_points(&pos),
+                        Rect::from_points(&uv),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let mut out = vec![];
+        for c in shapes {
+            walk(&c.shape, &mut out);
+        }
+        out
+    }
+
+    /// The text shapes of `shapes`.
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::epaint::TextShape> {
+        fn walk(s: &Shape, out: &mut Vec<egui::epaint::TextShape>) {
+            match s {
+                Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                Shape::Text(t) => out.push(t.clone()),
+                _ => {}
+            }
+        }
+        let mut out = vec![];
+        for c in shapes {
+            walk(&c.shape, &mut out);
+        }
+        out
+    }
+
+    /// The zooms the tests take: the top bar's ends and steps, and 1x.
+    const ZOOMS: [f32; 4] = [0.75, 1.0, 1.25, 1.5];
+
+    /// AC #1: a knob, a plate (the panel's grain, TEXTURE 1), the desk's tile (TEXTURE 2) and
+    /// the wood sides are rasterized at their size on the screen at every zoom: the texture
+    /// asked for is the texture made, and it is drawn exactly one texel per physical pixel.
+    /// The front and the back. The desk's tile is one texel
+    /// per point times the zoom at any density (`backdrop::tile_shape`), so it is checked
+    /// against points.
+    #[test]
+    fn the_parts_are_rasterized_at_their_size_on_the_screen_at_every_zoom() {
+        // the desk texture and the wood are process-wide: the guard keeps the other tests that
+        // change them out while this one runs, and puts them back on any exit
+        let _look = art::LookGuard::take();
+        art::set_desk_texture(crate::settings::DeskTexture::Fine);
+        // every wood and every tile are looked for all the same: code outside the tests (the
+        // menu) may change them too
+        let woods = ["", "_oak", "_walnut", "_cherry", "_ebony"]
+            .iter()
+            .flat_map(|w| [format!("wood_left{w}"), format!("wood_right{w}")])
+            .collect::<Vec<_>>();
+        let woods: Vec<&str> = woods.iter().map(String::as_str).collect();
+        let knobs = [
+            "knob_808_red_body",
+            "knob_909_body",
+            "knob_303_body",
+            "knob_22_body",
+        ];
+        let tiles = [
+            "desk_tile",
+            "desk_tile_coarse",
+            "desk_tile_brushed",
+            "desk_tile_carbon",
+            "desk_tile_dots",
+            "desk_tile_houndstooth",
+        ];
+        let mut runs = vec![];
+        for texture in [RackTexture::Grain, RackTexture::Desk] {
+            for zoom in ZOOMS {
+                runs.extend([(texture, zoom, 1.0, false), (texture, zoom, 1.0, true)]);
+            }
+        }
+        runs.extend([
+            (RackTexture::Grain, 1.5, 2.0, false),
+            (RackTexture::Grain, 0.75, 2.0, false),
+            (RackTexture::Desk, 1.25, 2.0, false),
+        ]);
+        for (texture, zoom, ppp, flipped) in runs {
+            let ctx = egui::Context::default();
+            let mut rack = MasterRack {
+                zoom,
+                texture,
+                ..Default::default()
+            };
+            if flipped {
+                rack.flip();
+            }
+            for _ in 0..3 {
+                frame_at(&ctx, &mut rack, ppp);
+            }
+            let out = frame_at(&ctx, &mut rack, ppp);
+            let quads = textured(&out.shapes);
+            let plate: (&str, &[&str]) = match texture {
+                RackTexture::Desk => ("desk tile", &tiles),
+                _ => ("rack_grain", &["rack_grain"]),
+            };
+            for (what, names) in [("knob", &knobs[..]), plate, ("wood", &woods[..])] {
+                let run = format!("{what} {texture:?} zoom {zoom} ppp {ppp} flipped {flipped}");
+                let mut asked = vec![];
+                for name in names {
+                    if let Some(part) = art::part(name) {
+                        asked.extend(crate::app::part_texture_ids(&ctx, part.uri));
+                    }
+                }
+                // the desk's tile: one texel per point times the zoom, whatever the density
+                let density = if what == "desk tile" { 1.0 } else { ppp };
+                let (mut checked, mut skipped) = (0, 0);
+                for (id, rect, uv) in &quads {
+                    let Some(&(_, size)) = asked.iter().find(|(i, _)| i == id) else {
+                        continue;
+                    };
+                    let made = ctx.tex_manager().read().meta(*id).expect("a texture").size;
+                    assert_eq!(made, size.map(|s| s as usize), "{run}");
+                    let texels = uv.size() * vec2(size[0] as f32, size[1] as f32);
+                    let pixels = rect.size() * density;
+                    for axis in 0..2 {
+                        // a plate bigger than the grain's art takes all of it, stretched
+                        if what == "rack_grain" && uv.size()[axis] > 0.999 {
+                            skipped += 1;
+                            continue;
+                        }
+                        assert!(
+                            (texels[axis] - pixels[axis]).abs() < 0.05,
+                            "{run}: {texels:?} texels drawn over {pixels:?} pixels at {rect:?} \
+                             ({id:?} of {asked:?})"
+                        );
+                        checked += 1;
+                    }
+                }
+                eprintln!("{run}: {checked} sides checked, {skipped} skipped");
+                // every part is drawn and every side checked, none skipped: the front's 64
+                // knobs and the back's 130 (its trims), the 12 plates and the 2 wood sides,
+                // two sides each
+                let want = match what {
+                    "knob" if flipped => 260,
+                    "knob" => 128,
+                    "wood" => 4,
+                    _ => 24,
+                };
+                assert_eq!((checked, skipped), (want, 0), "{run}");
+            }
+        }
+    }
+
+    /// AC #2: the rack's text is drawn sharp at every zoom: each glyph's quad covers on the
+    /// screen as many physical pixels as its bitmap in the font atlas has texels (at 1x as
+    /// at any zoom).
+    #[test]
+    fn the_text_is_drawn_one_texel_per_pixel_at_every_zoom() {
+        for (zoom, ppp) in ZOOMS.iter().map(|&z| (z, 1.0)).chain([(1.25, 2.0)]) {
+            let ctx = egui::Context::default();
+            let mut rack = MasterRack {
+                zoom,
+                ..Default::default()
+            };
+            for _ in 0..2 {
+                frame_at(&ctx, &mut rack, ppp);
+            }
+            let out = frame_at(&ctx, &mut rack, ppp);
+            let mut glyphs = 0;
+            for t in texts(&out.shapes) {
+                for row in &t.galley.rows {
+                    let v = &row.visuals;
+                    for quad in v.mesh.vertices[v.glyph_vertex_range.clone()].chunks(4) {
+                        let pos: Vec<Pos2> = quad.iter().map(|v| v.pos).collect();
+                        let uv: Vec<Pos2> = quad.iter().map(|v| v.uv).collect();
+                        let pixels = Rect::from_points(&pos).size() * ppp;
+                        let texels = Rect::from_points(&uv).size();
+                        assert!(
+                            (pixels - texels).abs().max_elem() < 0.02,
+                            "zoom {zoom} ppp {ppp}: a glyph of {texels:?} texels drawn over \
+                             {pixels:?} pixels"
+                        );
+                        glyphs += 1;
+                    }
+                }
+            }
+            assert!(glyphs > 500, "zoom {zoom}: {glyphs} glyphs");
+        }
+    }
+
+    /// Where the widget `id` is on the screen: its center in its layer, through the zoom.
+    fn widget_on_screen(ctx: &egui::Context, id: egui::Id) -> Pos2 {
+        let r = ctx.read_response(id).expect("the widget is drawn");
+        let c = r.rect.center();
+        ctx.layer_transform_to_global(r.layer_id)
+            .map_or(c, |t| t * c)
+    }
+
+    /// The front of the rack, drawn three times (the widgets' places are known).
+    fn front_rack(zoom: f32) -> (egui::Context, MasterRack) {
+        let ctx = egui::Context::default();
+        let mut rack = MasterRack {
+            zoom,
+            ..Default::default()
+        };
+        rack.settings.active = true;
+        for _ in 0..3 {
+            step(&ctx, &mut rack, vec![]);
+        }
+        (ctx, rack)
+    }
+
+    /// AC #3: at every zoom a knob turns under the pointer, a screw turns, and an EQ graph
+    /// point follows the pointer to where it is let go (the cables: see
+    /// `cables_are_patched_by_dragging`).
+    #[test]
+    fn knobs_screws_and_eq_points_follow_the_pointer_at_every_zoom() {
+        for zoom in ZOOMS {
+            // an EQ point: band 1's handle, dragged right and down, ends under the pointer
+            let (ctx, mut rack) = front_rack(zoom);
+            let handle = egui::Id::unique(("eq_handle", 1usize));
+            let from = widget_on_screen(&ctx, handle);
+            let to = from + vec2(30.0, 18.0);
+            let before = rack.settings.eq.bands[1];
+            assert!(drag(&ctx, &mut rack, from, to), "zoom {zoom}: the EQ point");
+            step(&ctx, &mut rack, vec![]);
+            let after = rack.settings.eq.bands[1];
+            assert!(after.freq > before.freq && after.gain_db < before.gain_db);
+            let at = widget_on_screen(&ctx, handle);
+            assert!(
+                (at - to).length() < 0.5,
+                "zoom {zoom}: the point is at {at:?}, let go at {to:?}"
+            );
+            // a screw: the header's top left one, dragged up, turns
+            let screw_id = egui::Id::unique(("master_rack_screw", "MASTERING RACK", 0usize));
+            let angle = |ctx: &egui::Context| {
+                ctx.data(|d| d.get_temp::<ScrewTurn>(screw_id))
+                    .expect("the screw is drawn")
+                    .angle
+            };
+            let a0 = angle(&ctx);
+            let c = widget_on_screen(&ctx, screw_id);
+            drag(&ctx, &mut rack, c, c + vec2(0.0, -30.0));
+            assert_ne!(angle(&ctx), a0, "zoom {zoom}: the screw turns");
+            // a knob: the knobs are the drag cells of the knob's size in the rack's layer
+            let layer = ctx.read_response(handle).unwrap().layer_id;
+            let cells: Vec<Rect> = ctx.viewport(|v| {
+                v.prev_pass
+                    .widgets
+                    .get_layer(layer)
+                    .filter(|w| w.rect.size() == CELL && w.sense.senses_drag())
+                    .map(|w| w.rect)
+                    .collect()
+            });
+            assert!(cells.len() > 20, "zoom {zoom}: {} knobs", cells.len());
+            let to_screen = ctx.layer_transform_to_global(layer).unwrap_or_default();
+            for cell in [cells[0], cells[cells.len() / 2], cells[cells.len() - 1]] {
+                let c = to_screen * cell.center();
+                let before = rack.settings;
+                let turned = drag(&ctx, &mut rack, c, c + vec2(0.0, -40.0))
+                    || drag(&ctx, &mut rack, c, c + vec2(0.0, 40.0));
+                assert!(turned && rack.settings != before, "zoom {zoom}: a knob");
+            }
+        }
+    }
+
+    /// What `sharp_text` costs (task-209, review): frames of the rack at 1.25x, and the time
+    /// of `sharp_text` within them. Run in release:
+    /// `cargo test --release -p orb-ui --lib -- --ignored --nocapture sharp_text_cost`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn sharp_text_cost() {
+        use std::time::{Duration, Instant};
+        let zoom = 1.25;
+        let ctx = egui::Context::default();
+        let mut rack = MasterRack {
+            zoom,
+            ..Default::default()
+        };
+        for _ in 0..5 {
+            frame_at(&ctx, &mut rack, 1.0);
+        }
+        const N: u32 = 200;
+        let (mut total, mut sharp) = (Duration::ZERO, Duration::ZERO);
+        for _ in 0..N {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+                ..Default::default()
+            };
+            let t0 = Instant::now();
+            let mut out = ctx.run_ui(input, |ui| {
+                // `zoomed_rack_ui`, with `sharp_text` timed
+                let width = (WINDOW_W - 16.0) * zoom;
+                let r = Rect::from_min_size(ui.cursor().min, vec2(width, SCREEN.y));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+                    let size = rack.content_size;
+                    let (rect, _) = ui.allocate_exact_size(size * zoom, Sense::hover());
+                    let id = egui::Id::unique("master_rack_zoom");
+                    let layer = egui::LayerId::new(ui.layer_id().order, id);
+                    let ctx = ui.ctx().clone();
+                    ctx.set_sublayer(ui.layer_id(), layer);
+                    let t = egui::emath::TSTransform::new(rect.min.to_vec2(), zoom);
+                    ctx.set_transform_layer(layer, t);
+                    let mut inner = ui.new_child(
+                        egui::UiBuilder::new()
+                            .layer_id(layer)
+                            .max_rect(Rect::from_min_size(Pos2::ZERO, vec2(size.x, 1e6))),
+                    );
+                    rack_ui(&mut inner, &mut rack);
+                    let t1 = Instant::now();
+                    zoom::sharp_text(&ctx, layer, zoom);
+                    sharp += t1.elapsed();
+                });
+            });
+            total += t0.elapsed();
+            out.textures_delta.clear();
+            crate::app::flush_part_textures(&ctx);
+        }
+        eprintln!(
+            "zoom {zoom}: {:.3} ms a frame, sharp_text {:.3} ms of it",
+            total.as_secs_f64() * 1e3 / f64::from(N),
+            sharp.as_secs_f64() * 1e3 / f64::from(N)
+        );
     }
 }

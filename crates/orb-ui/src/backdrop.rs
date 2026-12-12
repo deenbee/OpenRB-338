@@ -5,7 +5,8 @@
 //! Nothing of it is rasterized per window size, so a resize drag costs no SVG work: the
 //! desk's vertical gradient, the darkening toward the window's edges and the shadows are
 //! meshes with colored vertices, and the speckle and the brushing are one tile of 256 x 256
-//! points (`desk_tile`, rasterized once, at one pixel per point) repeated over the window. The
+//! points (`desk_tile`, rasterized once, at one pixel per point; times the zoom in the Master
+//! Rack's zoomed layer, task-209) repeated over the window. The
 //! numbers are the approved mockup's (`backdrop()` of mockup/179/mock.py, removed with
 //! task-179): the gradient `#1d2023` to `#131517`, the vignette's radial gradient (clear to
 //! 62 % of the radius, then to 50 % black), and the shadows: a band of 12 panel pixels
@@ -77,11 +78,14 @@ fn tile(ui: &Ui, rect: Rect) {
 /// The desk's tile repeated over `rect`, as a shape (none for a clean desk).
 fn tile_shape(ui: &Ui, rect: Rect) -> Option<Shape> {
     let part = art::desk_tile_part().and_then(art::part)?;
+    // one texel per point times the scale of the layer (the zoomed Master Rack's, task-209):
+    // the tile stays TILE points on the screen and as sharp at any zoom as at 1x
+    let side = (TILE * crate::app::layer_scale(ui)).round();
     let tex = part_texture(
         ui.ctx(),
         part.uri,
         part.svg,
-        Vec2::splat(TILE),
+        Vec2::splat(side),
         Vec2::splat(TILE),
         TextureOptions::LINEAR_REPEAT,
         crate::art::GrainTransform::None,
@@ -309,6 +313,8 @@ mod tests {
 
     #[test]
     fn every_desk_texture_resolves_to_a_256_tile_or_none_for_clean() {
+        // the desk texture is put back on any exit
+        let _look = crate::art::LookGuard::take();
         for texture in crate::settings::DeskTexture::ALL {
             crate::art::set_desk_texture(texture);
             match crate::art::desk_tile_part() {
@@ -323,6 +329,8 @@ mod tests {
 
     #[test]
     fn every_wood_border_resolves_to_a_16x510_pair() {
+        // the wood border is put back on any exit
+        let _look = crate::art::LookGuard::take();
         for border in crate::settings::WoodBorder::ALL {
             crate::art::set_wood_border(border);
             let (left, right) = crate::art::wood_part_names();

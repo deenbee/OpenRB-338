@@ -1104,6 +1104,98 @@ pub(crate) fn part_texture(
     Some(texture)
 }
 
+/// The physical pixels per point of what `ui` paints: the window's density times the scale of
+/// its layer's transform (the zoomed Master Rack's, task-209), so a part drawn in a scaled
+/// layer is rasterized at its size on the screen. The window's density in a layer without one.
+pub(crate) fn layer_pixels_per_point(ui: &Ui) -> f32 {
+    ui.pixels_per_point() * layer_scale(ui)
+}
+
+/// The scale of the transform of `ui`'s layer (the zoomed Master Rack's zoom); 1 without one.
+pub(crate) fn layer_scale(ui: &Ui) -> f32 {
+    ui.ctx()
+        .layer_transform_to_global(ui.layer_id())
+        .map_or(1.0, |t| t.scaling)
+}
+
+/// The textures of the part `uri` the context's map holds, with the size each was asked for
+/// (tests).
+#[cfg(test)]
+pub(crate) fn part_texture_ids(
+    ctx: &egui::Context,
+    uri: &'static str,
+) -> Vec<(egui::TextureId, [u32; 2])> {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<PartTextures>(PartTextures::id())
+            .map
+            .iter()
+            .filter(|(k, _)| k.0 == uri.as_ptr() as usize)
+            .map(|(k, t)| (t.handle.id(), [k.1, k.2]))
+            .collect()
+    })
+}
+
+/// Makes `ctx`'s parts rasterize at their full size at once, without previews (as
+/// `--screenshot` does), so a test reads the final textures (tests).
+#[cfg(test)]
+pub(crate) fn no_previews(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(no_preview_id(), true));
+}
+
+#[cfg(test)]
+mod part_texture_tests {
+    use super::*;
+
+    /// A part asked for at a new size (a zoom change of the Master Rack, a resize) is
+    /// rasterized once at it, and the texture of the size no longer drawn goes with the sweep
+    /// after `PART_TEXTURE_FRAMES` frames: a zoom change leaks nothing (task-209).
+    #[test]
+    fn a_size_no_longer_drawn_is_dropped_by_the_sweep() {
+        let part = art::part("knob_303_body").expect("the knob");
+        let ctx = egui::Context::default();
+        let frame = |side: f32| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let units = Vec2::new(part.w, part.h);
+                let linear = egui::TextureOptions::LINEAR;
+                let pixels = Vec2::splat(side);
+                let none = art::GrainTransform::None;
+                part_texture(ui.ctx(), part.uri, part.svg, pixels, units, linear, none);
+            });
+            out.textures_delta.clear();
+            flush_part_textures(&ctx);
+        };
+        let sizes = || {
+            let mut s: Vec<[u32; 2]> = part_texture_ids(&ctx, part.uri)
+                .into_iter()
+                .map(|(_, s)| s)
+                .collect();
+            s.sort_unstable();
+            s
+        };
+        // the frames the sweep (once per PART_TEXTURE_FRAMES) takes to drop a texture
+        let settle = |side: f32| {
+            for _ in 0..2 * PART_TEXTURE_FRAMES + 2 {
+                frame(side);
+            }
+        };
+        for _ in 0..3 {
+            frame(42.0);
+        }
+        assert_eq!(sizes(), [[42, 42]]);
+        // 1x to 1.5x: the new size is added, the old one goes
+        frame(63.0);
+        assert_eq!(sizes(), [[42, 42], [63, 63]]);
+        settle(63.0);
+        assert_eq!(sizes(), [[63, 63]]);
+        assert_eq!(PartTextures::count(&ctx), 1);
+        // and back
+        frame(42.0);
+        assert_eq!(sizes(), [[42, 42], [63, 63]]);
+        settle(42.0);
+        assert_eq!(sizes(), [[42, 42]]);
+    }
+}
+
 /// The id under which `App::show` keeps the egui time a resize counts as going on until.
 fn resize_id() -> egui::Id {
     egui::Id::unique("orb-ui resize until")
@@ -1162,16 +1254,17 @@ fn paint_part_with(ui: &Ui, name: &str, rect: Rect, rot: Option<(f32, Vec2)>, ti
     // then found here, not through the loaders (task-153: their lookup and `include_bytes`
     // were most of a part's cost per frame).
     let ctx = ui.ctx();
-    let ppp = ui.pixels_per_point();
+    let ppp = layer_pixels_per_point(ui);
     let pixels = (art.round_to_pixels(ppp).size() * ppp).round();
     let units = Vec2::new(part.w, part.h) + Vec2::splat(2.0 * part.bleed);
     let linear = egui::TextureOptions::LINEAR;
     let Some(texture) = part_texture(ctx, part.uri, part.svg, pixels, units, linear, grain) else {
         return;
     };
-    let mut image = Image::from_texture(texture)
-        .fit_to_exact_size(art.size())
-        .tint(tint);
+    let mut options = egui::ImageOptions {
+        tint,
+        ..Default::default()
+    };
     if let Some((angle, origin)) = rot {
         // the pivot is given in the control's rectangle; the image is the art's
         let b = part.bleed;
@@ -1179,9 +1272,12 @@ fn paint_part_with(ui: &Ui, name: &str, rect: Rect, rot: Option<(f32, Vec2)>, ti
             (origin.x * part.w + b) / (part.w + 2.0 * b),
             (origin.y * part.h + b) / (part.h + 2.0 * b),
         );
-        image = image.rotate(angle, pivot);
+        options.rotation = Some((egui::emath::Rot2::from_angle(angle), pivot));
     }
-    image.paint_at(ui, art);
+    // the art's rectangle on the pixels it was rasterized for: `Image::paint_at` would round it
+    // to the window's pixels, which in the zoomed Master Rack's layer are not the screen's and
+    // stretch the texture by up to a pixel (task-209); without a zoom it is the same rectangle
+    egui::paint_texture_at(ui.painter(), art.round_to_pixels(ppp), &options, &texture);
 }
 
 /// The audio failure message: the reason, and on Linux a hint to change the audio configuration.
