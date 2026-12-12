@@ -5,7 +5,7 @@ status: Draft
 assignee:
   - '@pingw33n'
 created_date: '2026-12-11T02:04:51Z'
-updated_date: '2026-12-11T02:06:24Z'
+updated_date: '2026-12-12T22:42:12Z'
 labels:
   - engine
   - ui
@@ -53,3 +53,9 @@ Turn the Master Rack into a modular rack, the way hardware-style software racks 
 - The user drags a module from that column into the rack, dropping it between two units to insert it there; dragging a unit inside the rack moves it, and dragging it back to the column (or a Remove action) takes it out.
 - The column can be shown or hidden, so the window is as narrow as today when the user does not need it.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Became milestone m-9 on 2026-12-12: decisions in task-201, work in task-202..task-208. The module column goes on the LEFT of the rack.
+<!-- SECTION:NOTES:END -->
