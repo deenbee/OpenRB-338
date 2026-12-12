@@ -7,16 +7,18 @@ status: To Do
 assignee:
   - '@pingw33n'
 created_date: '2026-12-12T21:21:07Z'
+updated_date: '2026-12-12T22:35:28Z'
 labels:
   - tests
   - testmachine
 milestone: m-5
-dependencies: []
+dependencies:
+  - TASK-199
 references:
   - tests/common/command.rs
   - crates/orb-ui/build.rs
 priority: low
-type: bug
+type: task
 ordinal: 214000
 ---
 
