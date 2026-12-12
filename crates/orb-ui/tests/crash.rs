@@ -3,10 +3,12 @@
 //! (`ORB_UI_LOG_DIR`, so the user's real log folder is never written). The process exits with
 //! 101, stderr has the panic text, and one `crash-*.log` appears with the fields.
 
-use std::process::Command;
+#[path = "../../../tests/common/command.rs"]
+mod command;
+use command::test_command;
 
 fn run(log_dir: &std::path::Path, home: &std::path::Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_OpenRB-F38"))
+    test_command(env!("CARGO_BIN_EXE_OpenRB-F38"))
         .arg("--debug-panic")
         .env("ORB_UI_LOG_DIR", log_dir)
         .env("ORB_UI_NO_CRASH_DIALOG", "1")

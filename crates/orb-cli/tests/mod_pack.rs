@@ -7,13 +7,17 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
+
+#[path = "../../../tests/common/command.rs"]
+mod command;
+use command::test_command;
 
 use common::standard_mod;
 use sha2::{Digest, Sha256};
 
 fn orb(args: &[&str], paths: &[&Path]) -> Output {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_orb"));
+    let mut c = test_command(env!("CARGO_BIN_EXE_orb"));
     c.args(args).args(paths);
     c.env_remove("ORB_RB20FUL");
     c.output().unwrap()

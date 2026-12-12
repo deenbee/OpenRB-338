@@ -43,9 +43,9 @@ mod common;
 #[path = "../../../tests/common/python.rs"]
 mod python;
 
+use python::test_command;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 
 use common::root;
@@ -456,7 +456,7 @@ fn check_song(
     } else if !data.starts_with(b"MThd") {
         return ("OTHER".into(), "neither RBS 4.2 nor a MIDI file".into());
     }
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_orb"));
+    let mut cmd = test_command(env!("CARGO_BIN_EXE_orb"));
     cmd.arg("render").arg(path).arg("-o").arg(out);
     if let Some(n) = entry.and_then(|m| m["idle_blocks"].as_u64()) {
         cmd.arg("--idle-blocks").arg(n.to_string());
@@ -469,7 +469,7 @@ fn check_song(
         .is_some_and(|m| m["mod"].is_null() && m["mod_name"].as_str() != Some("Standard ReBirth"));
     if let (true, true, Some(mods)) = (missing, rbs42, &e.mods) {
         // and with the folder orb does load the mod that differs in case only
-        let o = Command::new(env!("CARGO_BIN_EXE_orb"))
+        let o = test_command(env!("CARGO_BIN_EXE_orb"))
             .args(["info", "--json", "--mod-dir"])
             .arg(mods)
             .arg(path)

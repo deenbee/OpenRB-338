@@ -4,7 +4,9 @@
 //! is tested in `src/main.rs`.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+#[path = "../../../tests/common/command.rs"]
+mod command;
+use command::test_command;
 
 use orb_ui::session;
 use rbs::rb1x::{BLOCK_LEN, Block, Event, Kind, Song1x};
@@ -14,7 +16,7 @@ fn root() -> PathBuf {
 }
 
 fn run(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_OpenRB-F38"))
+    test_command(env!("CARGO_BIN_EXE_OpenRB-F38"))
         .args(args)
         .output()
         .unwrap()

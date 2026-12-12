@@ -10,12 +10,17 @@
 use std::process::Command;
 use std::sync::OnceLock;
 
+#[path = "command.rs"]
+mod command;
+/// Re-exported for a test that also starts other programs and includes this file already.
+pub use command::test_command;
+
 /// The interpreter's program and leading arguments (`py -3`).
 fn interpreter() -> &'static (String, Vec<String>) {
     static PY: OnceLock<(String, Vec<String>)> = OnceLock::new();
     PY.get_or_init(|| {
         let works = |prog: &str, pre: &[&str]| {
-            Command::new(prog)
+            test_command(prog)
                 .args(pre)
                 .args([
                     "-I",
@@ -62,7 +67,7 @@ fn interpreter() -> &'static (String, Vec<String>) {
 /// arguments.
 pub fn python() -> Command {
     let (prog, pre) = interpreter();
-    let mut c = Command::new(prog);
+    let mut c = test_command(prog);
     c.args(pre).arg("-I");
     c
 }

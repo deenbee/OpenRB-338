@@ -5,12 +5,16 @@ mod common;
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Output;
+
+#[path = "../../../tests/common/command.rs"]
+mod command;
+use command::test_command;
 
 use common::root;
 
 fn orb(args: &[&OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_orb"))
+    test_command(env!("CARGO_BIN_EXE_orb"))
         .arg("compare")
         .args(args)
         .output()
@@ -40,7 +44,7 @@ fn a_song_equals_its_flac_and_its_wav() {
     // the WAV orb render writes is the reference for itself, byte for byte
     let dir = tempfile::tempdir().unwrap();
     let wav = dir.path().join("s.wav");
-    let r = Command::new(env!("CARGO_BIN_EXE_orb"))
+    let r = test_command(env!("CARGO_BIN_EXE_orb"))
         .arg("render")
         .arg(&song)
         .arg("-o")
@@ -139,7 +143,7 @@ fn usage_errors_exit_2() {
 #[test]
 fn compare_is_hidden_from_the_help_but_has_its_own() {
     let help = |args: &[&str]| {
-        let o = Command::new(env!("CARGO_BIN_EXE_orb"))
+        let o = test_command(env!("CARGO_BIN_EXE_orb"))
             .args(args)
             .output()
             .unwrap();

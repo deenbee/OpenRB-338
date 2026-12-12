@@ -11,7 +11,11 @@ mod common;
 
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
+
+#[path = "../../../tests/common/command.rs"]
+mod command;
+use command::test_command;
 
 use common::standard_mod;
 use orb_cli::cd::{self, CdImage, Installer, Iso};
@@ -432,7 +436,7 @@ fn an_installer_without_a_cab_has_no_files() {
 // ---------------------------------------------------------------- the commands
 
 fn orb(args: &[&std::ffi::OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_orb"))
+    test_command(env!("CARGO_BIN_EXE_orb"))
         .args(args)
         .env_remove("ORB_RB20FUL")
         .output()

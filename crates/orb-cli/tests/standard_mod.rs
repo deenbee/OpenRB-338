@@ -9,7 +9,11 @@ mod common;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
+
+#[path = "../../../tests/common/command.rs"]
+mod command;
+use command::test_command;
 
 use common::{original, root, standard_mod};
 use sha2::{Digest, Sha256};
@@ -21,7 +25,7 @@ const CD_EXE_SHA256: &str = "e69fef4153856f4ad985797a3f312a0027633c00f835c334841
 /// removed.
 fn render(input: &Path, output: &Path, extra: &[&OsStr]) -> Output {
     let cwd = tempfile::tempdir().unwrap();
-    let mut c = Command::new(env!("CARGO_BIN_EXE_orb"));
+    let mut c = test_command(env!("CARGO_BIN_EXE_orb"));
     c.current_dir(cwd.path());
     c.arg("render").arg(input).arg("-o").arg(output).args(extra);
     c.env_remove("ORB_MOD_DIR");
@@ -29,7 +33,7 @@ fn render(input: &Path, output: &Path, extra: &[&OsStr]) -> Output {
 }
 
 fn standard(args: &[&OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_orb"))
+    test_command(env!("CARGO_BIN_EXE_orb"))
         .args(["mod", "pack-standard"])
         .args(args)
         .output()

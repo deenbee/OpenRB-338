@@ -16,6 +16,10 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "../../../tests/common/command.rs"]
+mod command;
+use command::test_command;
+
 use common::root;
 
 fn aiff(frames: usize) -> Vec<u8> {
@@ -76,7 +80,7 @@ struct Setup {
 }
 
 fn orb() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_orb"));
+    let mut c = test_command(env!("CARGO_BIN_EXE_orb"));
     c.env_remove("ORB_MOD_DIR").env_remove("ORB_RB20FUL");
     c
 }

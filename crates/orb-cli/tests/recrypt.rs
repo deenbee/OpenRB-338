@@ -18,6 +18,10 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "../../../tests/common/command.rs"]
+mod command;
+use command::test_command;
+
 use orb_cli::recrypt::{Options, Outcome, Report, run};
 use rbm::{DAT_BODY, DAT_HEADER, DAT_MAGIC, KeyTable, Rbm, embedded};
 
@@ -236,7 +240,7 @@ fn check_recrypted(bytes: &[u8], files: &Files) {
 }
 
 fn orb() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_orb"));
+    let mut c = test_command(env!("CARGO_BIN_EXE_orb"));
     c.env_remove("ORB_RB20FUL").env_remove("ORB_MOD_DIR");
     c
 }

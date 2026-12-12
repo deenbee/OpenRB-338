@@ -4,13 +4,17 @@
 mod common;
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
+
+#[path = "../../../tests/common/command.rs"]
+mod command;
+use command::test_command;
 
 use common::root;
 use sha2::{Digest, Sha256};
 
 fn orb(args: &[&std::ffi::OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_orb"))
+    test_command(env!("CARGO_BIN_EXE_orb"))
         .args(args)
         .output()
         .unwrap()

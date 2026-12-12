@@ -5,14 +5,18 @@
 mod common;
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
+
+#[path = "../../../tests/common/command.rs"]
+mod command;
+use command::test_command;
 
 use common::root;
 use rbs::rb1x::{BLOCK_LEN, Block, Event, Kind, Song1x};
 use serde_json::Value;
 
 fn info(args: &[&std::ffi::OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_orb"))
+    test_command(env!("CARGO_BIN_EXE_orb"))
         .arg("info")
         .args(args)
         // the tests say where the mods are, or that they are nowhere
@@ -140,7 +144,7 @@ fn missing_and_invalid_files_exit_1_with_renders_messages() {
         let i = info(&[song.as_ref()]);
         assert_eq!(i.status.code(), Some(1));
         assert!(i.stdout.is_empty());
-        let r = Command::new(env!("CARGO_BIN_EXE_orb"))
+        let r = test_command(env!("CARGO_BIN_EXE_orb"))
             .args(["render".as_ref(), song.as_os_str(), "-o".as_ref()])
             .arg(&out)
             .output()
@@ -288,7 +292,7 @@ fn mod_resolved_in_orb_mod_dir() {
         return;
     }
     // the environment alone, then --mod-dir
-    let o = Command::new(env!("CARGO_BIN_EXE_orb"))
+    let o = test_command(env!("CARGO_BIN_EXE_orb"))
         .args(["info".as_ref(), song.as_os_str(), "--json".as_ref()])
         .env("ORB_MOD_DIR", &dir)
         .output()
