@@ -34,12 +34,14 @@ pub struct SliceCtx<'a> {
     pub transport_playing: bool,
     /// `1 - exp(-1 / (SMOOTH_SECONDS * SAMPLE_RATE))`.
     pub smooth_k: f64,
-    /// The units that delay the audio and are in the path ([`MasterRackSettings::delay_paths`]).
-    pub paths: DelayPaths,
+    /// Whether the module of this step is in the signal path ([`ModuleKind::in_path`]): a
+    /// delaying module off by a cable still delays (docs/modular_rack.md 5.3).
+    pub in_path: bool,
     /// MASTER IN's key buses (channel 0 the TR-808's, 1 the TR-909's) for ORB-ClassComp's
     /// internal key (docs/modular_rack.md 2.3), silence where the caller gave none.
     pub key: &'a StereoBuf,
-    /// How long ORB-ClassComp's key waits: the delay of the audio before it.
+    /// How long ORB-ClassComp's key waits: the latency of the audio at its input, `A` of
+    /// docs/modular_rack.md 5.2.
     pub key_delay: usize,
 }
 
@@ -50,43 +52,44 @@ pub struct ModuleAcc {
     pub max: f32,
 }
 
-/// The kinds of movable module of today's rack (Splitter and Mixer come with the graph).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModuleKind {
-    Lfo,
-    SubClean,
-    Eq,
-    Stereo,
-    Vinyl,
-    Bitcrush,
-    Rotary,
-    Saturation,
-    Compressor,
-    ClassComp,
-    Limiter,
-}
-
 impl ModuleKind {
-    /// Whether it has audio ports (ORB-LFO2000 has CV outputs only).
-    pub fn has_audio(self) -> bool {
-        self != ModuleKind::Lfo
+    /// Its delay in samples while it is in the path (docs/modular_rack.md 1.5).
+    pub fn latency(self) -> usize {
+        match self {
+            ModuleKind::MasterIn | ModuleKind::MasterOut => 0,
+            ModuleKind::Lfo => LfoModule::LATENCY,
+            ModuleKind::SubClean => SubCleanModule::LATENCY,
+            ModuleKind::Eq => EqModule::LATENCY,
+            ModuleKind::Stereo => StereoModule::LATENCY,
+            ModuleKind::Vinyl => VinylModule::LATENCY,
+            ModuleKind::Bitcrush => BitcrushModule::LATENCY,
+            ModuleKind::Rotary => RotaryModule::LATENCY,
+            ModuleKind::Saturation => SaturationModule::LATENCY,
+            ModuleKind::Compressor => CompressorModule::LATENCY,
+            ModuleKind::ClassComp => ClassCompModule::LATENCY,
+            ModuleKind::Limiter => LimiterModule::LATENCY,
+        }
+    }
+
+    /// Whether an instance with the settings `bank` is in the signal path: on, or with a CV
+    /// cable on its ON switch (`on_cabled`). The fixed kinds always are.
+    pub fn in_path(self, bank: &MasterRackSettings, on_cabled: bool) -> bool {
+        match self {
+            ModuleKind::MasterIn | ModuleKind::MasterOut => true,
+            ModuleKind::Lfo => LfoModule::in_path(bank, on_cabled),
+            ModuleKind::SubClean => SubCleanModule::in_path(bank, on_cabled),
+            ModuleKind::Eq => EqModule::in_path(bank, on_cabled),
+            ModuleKind::Stereo => StereoModule::in_path(bank, on_cabled),
+            ModuleKind::Vinyl => VinylModule::in_path(bank, on_cabled),
+            ModuleKind::Bitcrush => BitcrushModule::in_path(bank, on_cabled),
+            ModuleKind::Rotary => RotaryModule::in_path(bank, on_cabled),
+            ModuleKind::Saturation => SaturationModule::in_path(bank, on_cabled),
+            ModuleKind::Compressor => CompressorModule::in_path(bank, on_cabled),
+            ModuleKind::ClassComp => ClassCompModule::in_path(bank, on_cabled),
+            ModuleKind::Limiter => LimiterModule::in_path(bank, on_cabled),
+        }
     }
 }
-
-/// The default patch: today's fixed chain, top to bottom, between MASTER IN and MASTER OUT.
-pub const DEFAULT_PATCH: [ModuleKind; 11] = [
-    ModuleKind::Lfo,
-    ModuleKind::SubClean,
-    ModuleKind::Eq,
-    ModuleKind::Stereo,
-    ModuleKind::Vinyl,
-    ModuleKind::Bitcrush,
-    ModuleKind::Rotary,
-    ModuleKind::Saturation,
-    ModuleKind::Compressor,
-    ModuleKind::ClassComp,
-    ModuleKind::Limiter,
-];
 
 /// The shape every movable module has (docs/modular_rack.md 1.3). The rack dispatches with a
 /// `match` on [`ModuleKind`]; the trait is not used as an object.
@@ -100,6 +103,12 @@ pub trait RackModule: Default {
     fn in_path(bank: &MasterRackSettings, on_cabled: bool) -> bool;
     /// Back to the state of a fresh module, keeping its filters' coefficients (as
     /// `MasterRack::reset` always did): the next slice primes it again.
+    ///
+    /// It runs on the audio thread (a module coming in with a plan change). The default builds
+    /// the module on the stack and moves it in: at most 8960 bytes (ORB-Vinyl; ORB-Rotary
+    /// 4440, ORB-LIMAX 2520, the others under 1.3 KiB), the size the fixed chain already
+    /// builds there when a vinyl or rotary unit switches on (`Vinyl::default()` in
+    /// `VinylModule::process`). ORB-ClassComp (about 32 KiB, its key line) resets in place.
     fn reset(&mut self) {
         *self = Self::default();
     }
@@ -672,7 +681,7 @@ impl RackModule for VinylModule {
         _acc: &mut ModuleAcc,
     ) {
         let (inp, out) = (ins[0], &mut outs[0]);
-        let enabled = ctx.paths.vinyl;
+        let enabled = ctx.in_path;
         // switched off by a cable: still in the path, all dry (the mix glides to 0)
         let mut vs = bank.vinyl;
         if !vs.enabled {
@@ -823,7 +832,7 @@ impl RackModule for RotaryModule {
         _acc: &mut ModuleAcc,
     ) {
         let (inp, out) = (ins[0], &mut outs[0]);
-        let enabled = ctx.paths.rotary;
+        let enabled = ctx.in_path;
         // switched off by a cable: still in the path, dry at unity (mix and volume glide)
         let mut rs = bank.rotary;
         if !rs.enabled {
@@ -1047,7 +1056,7 @@ pub struct ClassCompModule {
     sm_in: Smooth,
     sm_out: Smooth,
     primed: bool,
-    key_line: [[f64; 2]; KEY_LINE],
+    key_line: [[f64; 2]; COMP_LINE],
     key_pos: usize,
 }
 
@@ -1058,7 +1067,7 @@ impl Default for ClassCompModule {
             sm_in: Smooth::default(),
             sm_out: Smooth::default(),
             primed: false,
-            key_line: [[0.0; 2]; KEY_LINE],
+            key_line: [[0.0; 2]; COMP_LINE],
             key_pos: 0,
         }
     }
@@ -1071,6 +1080,17 @@ impl RackModule for ClassCompModule {
 
     fn in_path(bank: &MasterRackSettings, on_cabled: bool) -> bool {
         bank.classcomp.enabled || on_cabled
+    }
+
+    /// In place: the key line is 32 KiB, which the default would build on the audio thread's
+    /// stack (four times the largest other module, `RackModule::reset`).
+    fn reset(&mut self) {
+        self.classcomp = ClassComp::default();
+        self.sm_in = Smooth::default();
+        self.sm_out = Smooth::default();
+        self.primed = false;
+        self.key_line.fill([0.0; 2]);
+        self.key_pos = 0;
     }
 
     /// The gain reduction goes to `acc`. The key line takes every sample, also while off.
@@ -1098,8 +1118,8 @@ impl RackModule for ClassCompModule {
         for i in 0..ctx.n {
             // the sidechain key: in, and out delayed
             self.key_line[self.key_pos] = [ctx.key[0][i], ctx.key[1][i]];
-            let kout = self.key_line[(self.key_pos + KEY_LINE - ctx.key_delay) % KEY_LINE];
-            self.key_pos = (self.key_pos + 1) % KEY_LINE;
+            let kout = self.key_line[(self.key_pos + COMP_LINE - ctx.key_delay) % COMP_LINE];
+            self.key_pos = (self.key_pos + 1) % COMP_LINE;
             let ext_key = key_ch.map(|c| kout[c]);
 
             let cc_in = self.sm_in.step(cc.input_target(), ctx.smooth_k);
@@ -1190,7 +1210,7 @@ impl RackModule for LimiterModule {
         let s = &bank.limiter;
         let enabled = s.enabled;
         // switched off by a cable: the lookahead delay stays, without the gain
-        let in_path = ctx.paths.limiter;
+        let in_path = ctx.in_path;
         let true_peak = s.true_peak;
         let boost_t = 10.0f64.powf(s.boost_db as f64 / 20.0);
         let ceiling = 10.0f64.powf(s.ceiling_db as f64 / 20.0);

@@ -1822,8 +1822,9 @@ fn render_through_rack(
     let (samples, keys) = renderer.render_keyed(label, song, DEFAULT_IDLE_BLOCKS)?;
     // the song's tempo and loop start, for a synced LFO of ORB-LFO2000
     let transport = orb_engine::master_rack::SongTransport::export(&song.globals);
+    let rack = orb_engine::master_rack::RackSettings::from_panel(rack);
     let samples =
-        orb_engine::master_rack::process_interleaved_i16_keyed(rack, &samples, &keys, transport);
+        orb_engine::master_rack::process_interleaved_i16_keyed(&rack, &samples, &keys, transport);
     let bytes = orb_cli::encode::encode(format, &samples, DEFAULT_QUALITY)
         .map_err(|e| orb_cli::fail(1, format!("encoding failed: {e}")))?;
     std::fs::write(output, bytes)
@@ -1842,8 +1843,9 @@ fn render_hires(
 ) -> Result<(), orb_cli::Fail> {
     let (samples, keys) = renderer.render_keyed(label, song, DEFAULT_IDLE_BLOCKS)?;
     let transport = orb_engine::master_rack::SongTransport::export(&song.globals);
+    let rack = orb_engine::master_rack::RackSettings::from_panel(rack);
     let samples =
-        orb_engine::master_rack::process_interleaved_f32_keyed(rack, &samples, &keys, transport);
+        orb_engine::master_rack::process_interleaved_f32_keyed(&rack, &samples, &keys, transport);
     let bytes = crate::hires::encode(&samples, rate);
     std::fs::write(output, bytes)
         .map_err(|e| orb_cli::fail(1, format!("{}: cannot write: {e}", output.display())))

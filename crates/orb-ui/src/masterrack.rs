@@ -3398,7 +3398,7 @@ mod tests {
             s.lfo.lfo[0].rate_hz = 2.0;
             s.cables.set_trim(gain, trim);
             let mut eng = orb_engine::master_rack::MasterRack::new();
-            eng.settings = s;
+            eng.settings = orb_engine::master_rack::RackSettings::from_panel(&s);
             eng.recalculate_filters();
             let mut norms = vec![];
             let (mut l, mut r) = (vec![0.1f32; 44_100], vec![0.1f32; 44_100]);

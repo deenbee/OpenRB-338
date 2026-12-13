@@ -92,7 +92,9 @@ use std::sync::Arc;
 use orb_engine::frame::edit::PatternShape;
 use orb_engine::frame::export::REALTIME_FRAMES;
 use orb_engine::frame::{Devices, Engine, LoadRefused, MixerParams};
-use orb_engine::master_rack::{MasterRack, MasterRackMeters, MasterRackSettings};
+use orb_engine::master_rack::{
+    MasterRack, MasterRackMeters, MasterRackSettings, RackSettings, RackUpdate,
+};
 use orb_engine::process::ProcessState;
 use orb_engine::samples::{Retired, STARTUP_ID, Sample, SampleSet};
 use orb_engine::seq::Pool;
@@ -254,10 +256,11 @@ pub enum Command {
         track: usize,
         events: Box<[orb_engine::song::TrackEvent]>,
     },
-    /// Updates Master Rack settings. Boxed: inline they made every slot of the command queue
-    /// as large as the whole rack's settings (360 B, 369 KB for the queue). The box goes back
-    /// through the garbage queue.
-    MasterRack(Box<MasterRackSettings>),
+    /// Updates the Master Rack: its settings and the plan compiled from their patch, together
+    /// ([`MasterRack::update`], docs/modular_rack.md 6.2). Boxed: inline they made every slot
+    /// of the command queue as large as the whole rack's settings. The box goes back through
+    /// the garbage queue.
+    MasterRack(Box<RackUpdate>),
 }
 
 /// A sample for the preview player ([`Command::Preview`]).
@@ -314,7 +317,7 @@ pub enum Garbage {
     TrackEvents(Box<[orb_engine::song::TrackEvent]>),
     Mod(Box<ModSwap>),
     Preview(Box<Preview>),
-    MasterRack(Box<MasterRackSettings>),
+    MasterRack(Box<RackUpdate>),
 }
 
 /// One device's live parameter block ([`orb_engine::frame::SongDevice::live`]), inline.
@@ -604,9 +607,18 @@ impl Player {
         self.send(Command::Preview(Box::new(Preview::new(sample))))
     }
 
-    /// Updates the Master Rack parameters in the real-time audio callback.
+    /// Updates the Master Rack in the real-time audio callback with the single-bank panel's
+    /// settings: the default patch ([`RackSettings::from_panel`]).
     pub fn set_master_rack(&mut self, settings: MasterRackSettings) -> Result<(), Command> {
-        self.send(Command::MasterRack(Box::new(settings)))
+        self.set_rack(RackSettings::from_panel(&settings))
+    }
+
+    /// Updates the Master Rack in the real-time audio callback: the plan of `settings.patch` is
+    /// compiled here, off the audio thread (docs/modular_rack.md 6.2). A plan change ducks the
+    /// rack's output for a moment; a settings change does not.
+    pub fn set_rack(&mut self, settings: RackSettings) -> Result<(), Command> {
+        let update = RackUpdate::new(settings).expect("a RackPatch is valid by construction");
+        self.send(Command::MasterRack(Box::new(update)))
     }
 
     /// Queues a command (after dropping what the callback handed back). A full queue returns
@@ -888,10 +900,11 @@ impl Audio {
                 self.target().add_events(track, &events);
                 self.throw(Garbage::TrackEvents(events));
             }
-            Command::MasterRack(settings) => {
-                self.master_rack.settings = *settings;
-                self.master_rack.recalculate_filters();
-                self.throw(Garbage::MasterRack(settings));
+            Command::MasterRack(update) => {
+                // copied in: the last update wins, a plan change waits in the rack for its duck
+                // (docs/modular_rack.md 6.3), and the box goes back at once
+                self.master_rack.update(&update);
+                self.throw(Garbage::MasterRack(update));
             }
         }
     }
@@ -927,8 +940,9 @@ impl Audio {
     fn make_current(&mut self, new: Box<Engine>) {
         let old = std::mem::replace(&mut self.current, new);
         self.throw(Garbage::Engine(old));
-        self.master_rack.settings.active = false;
+        // a plan change waiting for its duck is taken by the reset
         self.master_rack.reset();
+        self.master_rack.settings.active = false;
         self.generation += 1;
     }
 

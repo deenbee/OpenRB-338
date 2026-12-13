@@ -258,6 +258,18 @@ pub enum PatchError {
     InputTaken,
     /// The trim is not a number from -1 to 1.
     BadTrim,
+    /// The rack already holds the most copies of that kind of module (4).
+    KindFull,
+    /// The rack already holds the most movable modules (24).
+    RackFull,
+    /// MASTER IN and MASTER OUT do not move and cannot be inserted or removed.
+    Fixed,
+    /// The module is not in the rack.
+    NoSuchModule,
+    /// The port does not exist, or its module is not in the rack.
+    NoSuchPort,
+    /// The audio cable would close a cycle.
+    Cycle,
 }
 
 impl std::fmt::Display for PatchError {
@@ -266,6 +278,12 @@ impl std::fmt::Display for PatchError {
             PatchError::OutputTaken => "the output jack already has a cable",
             PatchError::InputTaken => "the input jack already has a cable",
             PatchError::BadTrim => "the trim is not between -100 % and +100 %",
+            PatchError::KindFull => "the rack already holds 4 of that module",
+            PatchError::RackFull => "the rack already holds 24 modules",
+            PatchError::Fixed => "MASTER IN and MASTER OUT do not move",
+            PatchError::NoSuchModule => "the module is not in the rack",
+            PatchError::NoSuchPort => "no such audio port",
+            PatchError::Cycle => "the cable would close a loop",
         })
     }
 }

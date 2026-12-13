@@ -6,14 +6,19 @@ const BLOCK: usize = 512;
 fn neutral_rack() -> MasterRack {
     let mut rack = MasterRack::new();
     rack.settings.active = true;
-    rack.settings.sub_clean.enabled = false;
-    rack.settings.eq.enabled = false;
-    rack.settings.stereo.enabled = false;
-    rack.settings.saturation.enabled = false;
-    rack.settings.compressor.enabled = false;
-    rack.settings.limiter.enabled = false;
+    rack.settings.banks[0].sub_clean.enabled = false;
+    rack.settings.banks[0].eq.enabled = false;
+    rack.settings.banks[0].stereo.enabled = false;
+    rack.settings.banks[0].saturation.enabled = false;
+    rack.settings.banks[0].compressor.enabled = false;
+    rack.settings.banks[0].limiter.enabled = false;
     rack.recalculate_filters();
     rack
+}
+
+/// A rack with the single-bank panel's settings `s` (the default patch).
+fn rack_with(s: &MasterRackSettings) -> MasterRack {
+    MasterRack::with_settings(RackSettings::from_panel(s)).unwrap()
 }
 
 /// Runs `l` and `r` through the rack in blocks, like the audio callback does.
@@ -90,7 +95,7 @@ fn neutral_active_rack_is_transparent() {
 #[test]
 fn eq_at_zero_gain_is_identity_and_response_is_flat() {
     let mut rack = neutral_rack();
-    rack.settings.eq.enabled = true;
+    rack.settings.banks[0].eq.enabled = true;
     rack.recalculate_filters();
     let orig = sine(0.5, 1000.0, 0.3, 4096);
     let (mut l, mut r) = (orig.clone(), orig.clone());
@@ -99,22 +104,22 @@ fn eq_at_zero_gain_is_identity_and_response_is_flat() {
         assert!((a - b).abs() < 1e-6);
     }
     for f in [30.0, 100.0, 1000.0, 10000.0] {
-        assert!(response_db(&rack.settings, f).abs() < 1e-6);
+        assert!(response_db(&rack.settings.banks[0], f).abs() < 1e-6);
     }
 }
 
 #[test]
 fn eq_bell_boosts_at_its_center_in_the_curve_and_in_the_audio() {
     let mut rack = neutral_rack();
-    rack.settings.eq.enabled = true;
-    rack.settings.eq.bands[3].freq = 3000.0;
-    rack.settings.eq.bands[3].gain_db = 6.0;
+    rack.settings.banks[0].eq.enabled = true;
+    rack.settings.banks[0].eq.bands[3].freq = 3000.0;
+    rack.settings.banks[0].eq.bands[3].gain_db = 6.0;
     rack.recalculate_filters();
 
-    let curve = response_db(&rack.settings, 3000.0);
+    let curve = response_db(&rack.settings.banks[0], 3000.0);
     assert!((curve - 6.0).abs() < 0.01, "curve {curve}");
     // far from the bell the curve is flat
-    assert!(response_db(&rack.settings, 100.0).abs() < 0.3);
+    assert!(response_db(&rack.settings.banks[0], 100.0).abs() < 0.3);
 
     let orig = sine(0.1, 3000.0, 0.0, 22050);
     let (mut l, mut r) = (orig.clone(), orig.clone());
@@ -126,23 +131,23 @@ fn eq_bell_boosts_at_its_center_in_the_curve_and_in_the_audio() {
 #[test]
 fn eq_shelves_reach_their_gain() {
     let mut rack = neutral_rack();
-    rack.settings.eq.enabled = true;
-    rack.settings.eq.bands[0].gain_db = 6.0;
-    rack.settings.eq.bands[5].gain_db = -6.0;
+    rack.settings.banks[0].eq.enabled = true;
+    rack.settings.banks[0].eq.bands[0].gain_db = 6.0;
+    rack.settings.banks[0].eq.bands[5].gain_db = -6.0;
     rack.recalculate_filters();
-    assert!((response_db(&rack.settings, 20.0) - 6.0).abs() < 0.3);
-    assert!((response_db(&rack.settings, 20000.0) + 6.0).abs() < 0.6);
+    assert!((response_db(&rack.settings.banks[0], 20.0) - 6.0).abs() < 0.3);
+    assert!((response_db(&rack.settings.banks[0], 20000.0) + 6.0).abs() < 0.6);
 }
 
 #[test]
 fn sub_clean_removes_infrasonic_and_keeps_the_bass() {
     let mut rack = neutral_rack();
-    rack.settings.sub_clean.enabled = true;
-    rack.settings.sub_clean.cutoff_hz = 30.0;
+    rack.settings.banks[0].sub_clean.enabled = true;
+    rack.settings.banks[0].sub_clean.cutoff_hz = 30.0;
     rack.recalculate_filters();
     // 24 dB/oct: an octave below the cutoff is about -24 dB, an octave above is nearly flat
-    let below = response_db(&rack.settings, 15.0);
-    let above = response_db(&rack.settings, 120.0);
+    let below = response_db(&rack.settings.banks[0], 15.0);
+    let above = response_db(&rack.settings.banks[0], 120.0);
     assert!(below < -20.0, "{below}");
     assert!(above.abs() < 0.3, "{above}");
 }
@@ -150,9 +155,9 @@ fn sub_clean_removes_infrasonic_and_keeps_the_bass() {
 #[test]
 fn width_zero_makes_mono_and_bass_mono_collapses_the_lows() {
     let mut rack = neutral_rack();
-    rack.settings.stereo.enabled = true;
-    rack.settings.stereo.bass_mono_enabled = false;
-    rack.settings.stereo.width = 0.0;
+    rack.settings.banks[0].stereo.enabled = true;
+    rack.settings.banks[0].stereo.bass_mono_enabled = false;
+    rack.settings.banks[0].stereo.width = 0.0;
     rack.recalculate_filters();
     let mut l = sine(0.4, 1000.0, 0.0, 4096);
     let mut r = sine(0.4, 1500.0, 0.5, 4096);
@@ -163,10 +168,10 @@ fn width_zero_makes_mono_and_bass_mono_collapses_the_lows() {
 
     // bass mono: an out-of-phase 40 Hz tone disappears, a 4 kHz one stays
     let mut rack = neutral_rack();
-    rack.settings.stereo.enabled = true;
-    rack.settings.stereo.bass_mono_enabled = true;
-    rack.settings.stereo.bass_mono_freq = 120.0;
-    rack.settings.stereo.width = 1.0;
+    rack.settings.banks[0].stereo.enabled = true;
+    rack.settings.banks[0].stereo.bass_mono_enabled = true;
+    rack.settings.banks[0].stereo.bass_mono_freq = 120.0;
+    rack.settings.banks[0].stereo.width = 1.0;
     rack.recalculate_filters();
     let n = 44100;
     let mut l = sine(0.4, 40.0, 0.0, n);
@@ -185,7 +190,7 @@ fn width_zero_makes_mono_and_bass_mono_collapses_the_lows() {
 #[test]
 fn bass_mono_is_transparent_for_a_mono_signal() {
     let mut rack = neutral_rack();
-    rack.settings.stereo.enabled = true;
+    rack.settings.banks[0].stereo.enabled = true;
     rack.recalculate_filters();
     let orig = sine(0.5, 60.0, 0.0, 8192);
     let (mut l, mut r) = (orig.clone(), orig.clone());
@@ -200,10 +205,10 @@ fn saturation_keeps_the_level_at_the_reference_and_has_no_dc() {
     let n = 44100;
     for drive in [1.0f32, 3.0, 6.0, 10.0] {
         let mut rack = neutral_rack();
-        rack.settings.saturation.enabled = true;
-        rack.settings.saturation.drive = drive;
-        rack.settings.saturation.warmth = 1.0;
-        rack.settings.saturation.mix = 1.0;
+        rack.settings.banks[0].saturation.enabled = true;
+        rack.settings.banks[0].saturation.drive = drive;
+        rack.settings.banks[0].saturation.warmth = 1.0;
+        rack.settings.banks[0].saturation.mix = 1.0;
         rack.recalculate_filters();
         // a sine whose peak is the reference level
         let orig = sine(SAT_REFERENCE, 997.0, 0.0, n);
@@ -222,10 +227,10 @@ fn saturation_adds_harmonics_and_more_drive_adds_more() {
     let n = 44100;
     let thd = |drive: f32| {
         let mut rack = neutral_rack();
-        rack.settings.saturation.enabled = true;
-        rack.settings.saturation.drive = drive;
-        rack.settings.saturation.warmth = 0.0;
-        rack.settings.saturation.mix = 1.0;
+        rack.settings.banks[0].saturation.enabled = true;
+        rack.settings.banks[0].saturation.drive = drive;
+        rack.settings.banks[0].saturation.warmth = 0.0;
+        rack.settings.banks[0].saturation.mix = 1.0;
         rack.recalculate_filters();
         let orig = sine(0.3, 1000.0, 0.0, n);
         let (mut l, mut r) = (orig.clone(), orig);
@@ -253,14 +258,14 @@ fn saturation_adds_harmonics_and_more_drive_adds_more() {
 fn compressor_reaches_the_expected_gain_reduction() {
     let n = 44100 * 2;
     let mut rack = neutral_rack();
-    rack.settings.compressor.enabled = true;
-    rack.settings.compressor.threshold_db = -18.0;
-    rack.settings.compressor.ratio = 4.0;
-    rack.settings.compressor.knee_db = 0.0;
-    rack.settings.compressor.attack_ms = 1.0;
-    rack.settings.compressor.release_ms = 200.0;
-    rack.settings.compressor.sidechain_hpf = false;
-    rack.settings.compressor.makeup_db = 0.0;
+    rack.settings.banks[0].compressor.enabled = true;
+    rack.settings.banks[0].compressor.threshold_db = -18.0;
+    rack.settings.banks[0].compressor.ratio = 4.0;
+    rack.settings.banks[0].compressor.knee_db = 0.0;
+    rack.settings.banks[0].compressor.attack_ms = 1.0;
+    rack.settings.banks[0].compressor.release_ms = 200.0;
+    rack.settings.banks[0].compressor.sidechain_hpf = false;
+    rack.settings.banks[0].compressor.makeup_db = 0.0;
     rack.recalculate_filters();
     // peak -6 dBFS: 12 dB over, at 4:1 the reduction at the peak is 12 * 3/4 = 9 dB
     let orig = sine(10f64.powf(-6.0 / 20.0), 997.0, 0.0, n);
@@ -298,14 +303,14 @@ fn compressor_auto_release_is_slower_after_sustained_compression() {
     // After a long loud passage the auto release lets go slowly; after a short burst, quickly.
     let recover = |loud_seconds: f64| {
         let mut rack = neutral_rack();
-        rack.settings.compressor.enabled = true;
-        rack.settings.compressor.threshold_db = -20.0;
-        rack.settings.compressor.ratio = 4.0;
-        rack.settings.compressor.knee_db = 0.0;
-        rack.settings.compressor.attack_ms = 1.0;
-        rack.settings.compressor.release_ms = -1.0; // auto
-        rack.settings.compressor.sidechain_hpf = false;
-        rack.settings.compressor.makeup_db = 0.0;
+        rack.settings.banks[0].compressor.enabled = true;
+        rack.settings.banks[0].compressor.threshold_db = -20.0;
+        rack.settings.banks[0].compressor.ratio = 4.0;
+        rack.settings.banks[0].compressor.knee_db = 0.0;
+        rack.settings.banks[0].compressor.attack_ms = 1.0;
+        rack.settings.banks[0].compressor.release_ms = -1.0; // auto
+        rack.settings.banks[0].compressor.sidechain_hpf = false;
+        rack.settings.banks[0].compressor.makeup_db = 0.0;
         rack.recalculate_filters();
         let loud = (loud_seconds * SAMPLE_RATE) as usize;
         let mut l = sine(0.8, 997.0, 0.0, loud);
@@ -331,10 +336,10 @@ fn limiter_never_exceeds_the_ceiling_and_the_true_peak_stays_close() {
     // a sine at fs/4 with a 45 degree phase: every sample is +-0.707 A, the true peak is A
     let n = 8192;
     let mut rack = neutral_rack();
-    rack.settings.limiter.enabled = true;
-    rack.settings.limiter.boost_db = 0.0;
-    rack.settings.limiter.ceiling_db = -1.0;
-    rack.settings.limiter.true_peak = true;
+    rack.settings.banks[0].limiter.enabled = true;
+    rack.settings.banks[0].limiter.boost_db = 0.0;
+    rack.settings.banks[0].limiter.ceiling_db = -1.0;
+    rack.settings.banks[0].limiter.true_peak = true;
     rack.recalculate_filters();
     let orig = sine(1.4, SAMPLE_RATE / 4.0, PI / 4.0, n);
     let (mut l, mut r) = (orig.clone(), orig);
@@ -357,9 +362,9 @@ fn limiter_without_true_peak_can_let_intersample_peaks_through() {
     let n = 8192;
     let run_tp = |true_peak_on: bool| {
         let mut rack = neutral_rack();
-        rack.settings.limiter.enabled = true;
-        rack.settings.limiter.ceiling_db = -1.0;
-        rack.settings.limiter.true_peak = true_peak_on;
+        rack.settings.banks[0].limiter.enabled = true;
+        rack.settings.banks[0].limiter.ceiling_db = -1.0;
+        rack.settings.banks[0].limiter.true_peak = true_peak_on;
         rack.recalculate_filters();
         let orig = sine(1.4, SAMPLE_RATE / 4.0, PI / 4.0, n);
         let (mut l, mut r) = (orig.clone(), orig);
@@ -373,7 +378,7 @@ fn limiter_without_true_peak_can_let_intersample_peaks_through() {
 fn limiter_is_a_pure_delay_below_the_ceiling() {
     let n = 4096;
     let mut rack = neutral_rack();
-    rack.settings.limiter.enabled = true;
+    rack.settings.banks[0].limiter.enabled = true;
     rack.recalculate_filters();
     assert_eq!(rack.latency_samples(), LOOKAHEAD_SAMPLES);
     let orig = sine(0.3, 440.0, 0.0, n);
@@ -394,8 +399,8 @@ fn limiter_is_a_pure_delay_below_the_ceiling() {
 fn limiter_gain_ramps_instead_of_stepping() {
     // quiet, then a loud burst: the gain must fall smoothly over the lookahead
     let mut rack = neutral_rack();
-    rack.settings.limiter.enabled = true;
-    rack.settings.limiter.ceiling_db = -1.0;
+    rack.settings.banks[0].limiter.enabled = true;
+    rack.settings.banks[0].limiter.ceiling_db = -1.0;
     rack.recalculate_filters();
     // long enough for the 50 ms release to finish after the true-peak overshoot of the edge
     let n = 24000;
@@ -451,9 +456,9 @@ fn true_peak_estimator_is_accurate_across_the_band() {
 fn limiter_boost_raises_the_level_until_the_ceiling() {
     let n = 44100;
     let mut rack = neutral_rack();
-    rack.settings.limiter.enabled = true;
-    rack.settings.limiter.boost_db = 6.0;
-    rack.settings.limiter.ceiling_db = -0.1;
+    rack.settings.banks[0].limiter.enabled = true;
+    rack.settings.banks[0].limiter.boost_db = 6.0;
+    rack.settings.banks[0].limiter.ceiling_db = -0.1;
     rack.recalculate_filters();
     let orig = sine(0.25, 997.0, 0.0, n);
     let (mut l, mut r) = (orig.clone(), orig.clone());
@@ -467,21 +472,21 @@ fn full_chain_with_extreme_settings_stays_finite_and_under_the_ceiling() {
     let n = 44100;
     let mut rack = MasterRack::new();
     rack.settings.active = true;
-    rack.settings.input_trim_db = 12.0;
-    for b in &mut rack.settings.eq.bands {
+    rack.settings.banks[0].input_trim_db = 12.0;
+    for b in &mut rack.settings.banks[0].eq.bands {
         b.gain_db = 9.0;
     }
-    rack.settings.eq.bands[2].target = EqTarget::Side;
-    rack.settings.eq.low_cut.enabled = true;
-    rack.settings.eq.high_cut.enabled = true;
-    rack.settings.eq.high_cut.freq = 8000.0;
-    rack.settings.saturation.drive = 10.0;
-    rack.settings.saturation.mix = 1.0;
-    rack.settings.compressor.threshold_db = -30.0;
-    rack.settings.compressor.ratio = 10.0;
-    rack.settings.compressor.makeup_db = 15.0;
-    rack.settings.limiter.boost_db = 12.0;
-    rack.settings.limiter.ceiling_db = -0.1;
+    rack.settings.banks[0].eq.bands[2].target = EqTarget::Side;
+    rack.settings.banks[0].eq.low_cut.enabled = true;
+    rack.settings.banks[0].eq.high_cut.enabled = true;
+    rack.settings.banks[0].eq.high_cut.freq = 8000.0;
+    rack.settings.banks[0].saturation.drive = 10.0;
+    rack.settings.banks[0].saturation.mix = 1.0;
+    rack.settings.banks[0].compressor.threshold_db = -30.0;
+    rack.settings.banks[0].compressor.ratio = 10.0;
+    rack.settings.banks[0].compressor.makeup_db = 15.0;
+    rack.settings.banks[0].limiter.boost_db = 12.0;
+    rack.settings.banks[0].limiter.ceiling_db = -0.1;
     rack.recalculate_filters();
 
     // a loud, bright, noisy mix: deterministic pseudo noise plus a few tones
@@ -562,7 +567,7 @@ fn correlation_meter_reads_mono_and_out_of_phase() {
 #[test]
 fn peak_meters_follow_the_input_trim() {
     let mut rack = neutral_rack();
-    rack.settings.input_trim_db = 6.0;
+    rack.settings.banks[0].input_trim_db = 6.0;
     let mut l = vec![0.25f32; 2048];
     let mut r = vec![-0.1f32; 2048];
     run(&mut rack, &mut l, &mut r);
@@ -579,7 +584,7 @@ fn moving_a_knob_does_not_click() {
     let orig = sine(0.3, 200.0, 0.0, 8192);
     let (mut l, mut r) = (orig.clone(), orig.clone());
     run(&mut rack, &mut l[..4096], &mut r[..4096]);
-    rack.settings.input_trim_db = 12.0;
+    rack.settings.banks[0].input_trim_db = 12.0;
     run(&mut rack, &mut l[4096..], &mut r[4096..]);
     let max_step = l
         .windows(2)
@@ -620,19 +625,19 @@ fn k_weighting_matches_the_standard_at_1_khz() {
 #[test]
 fn eq_cuts_have_the_requested_slope() {
     let mut rack = neutral_rack();
-    rack.settings.eq.enabled = true;
-    rack.settings.eq.low_cut = CutSettings {
+    rack.settings.banks[0].eq.enabled = true;
+    rack.settings.banks[0].eq.low_cut = CutSettings {
         enabled: true,
         freq: 100.0,
         steep: false,
     };
-    rack.settings.eq.high_cut = CutSettings {
+    rack.settings.banks[0].eq.high_cut = CutSettings {
         enabled: true,
         freq: 5000.0,
         steep: true,
     };
     rack.recalculate_filters();
-    let r = |f| response_db(&rack.settings, f);
+    let r = |f| response_db(&rack.settings.banks[0], f);
     // 12 dB/oct low cut: about -12 dB an octave below (Butterworth), flat well above
     assert!((r(50.0) + 12.3).abs() < 1.5, "{}", r(50.0));
     assert!(r(1000.0).abs() < 0.3);
@@ -644,10 +649,10 @@ fn eq_cuts_have_the_requested_slope() {
 #[test]
 fn eq_band_on_the_side_leaves_a_mono_signal_alone_and_boosts_the_side() {
     let mut rack = neutral_rack();
-    rack.settings.eq.enabled = true;
-    rack.settings.eq.bands[3].freq = 3000.0;
-    rack.settings.eq.bands[3].gain_db = 6.0;
-    rack.settings.eq.bands[3].target = EqTarget::Side;
+    rack.settings.banks[0].eq.enabled = true;
+    rack.settings.banks[0].eq.bands[3].freq = 3000.0;
+    rack.settings.banks[0].eq.bands[3].gain_db = 6.0;
+    rack.settings.banks[0].eq.bands[3].target = EqTarget::Side;
     rack.recalculate_filters();
 
     // mono: no side signal, nothing changes
@@ -668,10 +673,10 @@ fn eq_band_on_the_side_leaves_a_mono_signal_alone_and_boosts_the_side() {
 #[test]
 fn eq_band_on_the_mid_leaves_an_antiphase_signal_alone() {
     let mut rack = neutral_rack();
-    rack.settings.eq.enabled = true;
-    rack.settings.eq.bands[2].freq = 900.0;
-    rack.settings.eq.bands[2].gain_db = -6.0;
-    rack.settings.eq.bands[2].target = EqTarget::Mid;
+    rack.settings.banks[0].eq.enabled = true;
+    rack.settings.banks[0].eq.bands[2].freq = 900.0;
+    rack.settings.banks[0].eq.bands[2].gain_db = -6.0;
+    rack.settings.banks[0].eq.bands[2].target = EqTarget::Mid;
     rack.recalculate_filters();
     let orig = sine(0.2, 900.0, 0.0, 22050);
     let (mut l, mut r) = (orig.clone(), orig.iter().map(|x| -x).collect::<Vec<_>>());
@@ -684,12 +689,12 @@ fn eq_band_on_the_mid_leaves_an_antiphase_signal_alone() {
 #[test]
 fn eq_output_gain_and_disabled_band() {
     let mut rack = neutral_rack();
-    rack.settings.eq.enabled = true;
-    rack.settings.eq.output_db = -3.0;
-    rack.settings.eq.bands[1].gain_db = 9.0;
-    rack.settings.eq.bands[1].enabled = false;
+    rack.settings.banks[0].eq.enabled = true;
+    rack.settings.banks[0].eq.output_db = -3.0;
+    rack.settings.banks[0].eq.bands[1].gain_db = 9.0;
+    rack.settings.banks[0].eq.bands[1].enabled = false;
     rack.recalculate_filters();
-    assert!((response_db(&rack.settings, 250.0) + 3.0).abs() < 1e-6);
+    assert!((response_db(&rack.settings.banks[0], 250.0) + 3.0).abs() < 1e-6);
     let orig = sine(0.5, 250.0, 0.0, 22050);
     let (mut l, mut r) = (orig.clone(), orig.clone());
     run(&mut rack, &mut l, &mut r);
@@ -713,12 +718,12 @@ fn eq_shelf_q_changes_the_shape_and_bell_q_the_width() {
 fn compressor_sidechain_frequency_moves_the_filter() {
     let run_at = |hz: f32| {
         let mut rack = neutral_rack();
-        rack.settings.compressor.enabled = true;
-        rack.settings.compressor.threshold_db = -30.0;
-        rack.settings.compressor.ratio = 4.0;
-        rack.settings.compressor.makeup_db = 0.0;
-        rack.settings.compressor.sidechain_hpf = true;
-        rack.settings.compressor.sidechain_hz = hz;
+        rack.settings.banks[0].compressor.enabled = true;
+        rack.settings.banks[0].compressor.threshold_db = -30.0;
+        rack.settings.banks[0].compressor.ratio = 4.0;
+        rack.settings.banks[0].compressor.makeup_db = 0.0;
+        rack.settings.banks[0].compressor.sidechain_hpf = true;
+        rack.settings.banks[0].compressor.sidechain_hz = hz;
         rack.recalculate_filters();
         let orig = sine(0.3, 120.0, 0.0, 44100);
         let (mut l, mut r) = (orig.clone(), orig.clone());
@@ -740,7 +745,7 @@ fn offline_processing_keeps_the_length_and_the_time_and_respects_bypass() {
         pcm.push(s);
     }
     // bypass: untouched
-    let off = MasterRackSettings::default();
+    let off = RackSettings::default();
     assert_eq!(process_interleaved_i16(&off, &pcm), pcm);
     // an active rack with every stage off but the limiter, far below its ceiling: the same audio
     // at the same time (the lookahead delay is compensated), the same length
@@ -753,7 +758,7 @@ fn offline_processing_keeps_the_length_and_the_time_and_respects_bypass() {
     s.stereo.enabled = false;
     s.saturation.enabled = false;
     s.compressor.enabled = false;
-    let out = process_interleaved_i16(&s, &pcm);
+    let out = process_interleaved_i16(&RackSettings::from_panel(&s), &pcm);
     assert_eq!(out.len(), pcm.len());
     let worst = out
         .iter()
@@ -780,7 +785,7 @@ fn offline_processing_keeps_the_tail_and_the_ceiling() {
     };
     s.limiter.boost_db = 6.0;
     s.limiter.ceiling_db = -1.0;
-    let out = process_interleaved_i16(&s, &pcm);
+    let out = process_interleaved_i16(&RackSettings::from_panel(&s), &pcm);
     assert_eq!(out.len(), pcm.len());
     let tail_peak = out[(n - 200) * 2..]
         .iter()
@@ -800,7 +805,7 @@ fn offline_processing_keeps_the_tail_and_the_ceiling() {
 /// A neutral rack with the vinyl unit on, every noise and modulation at `level`.
 fn vinyl_rack(cartridge: Cartridge, level: f32) -> MasterRack {
     let mut rack = neutral_rack();
-    let v = &mut rack.settings.vinyl;
+    let v = &mut rack.settings.banks[0].vinyl;
     v.enabled = true;
     v.cartridge = cartridge;
     v.crackle = level;
@@ -829,7 +834,7 @@ fn the_vinyl_unit_is_off_by_default() {
 fn two_vinyl_renders_are_equal() {
     let render = || {
         let mut rack = vinyl_rack(Cartridge::Ceramic, 0.8);
-        rack.settings.vinyl.wear = 0.5;
+        rack.settings.banks[0].vinyl.wear = 0.5;
         let mut l = sine(0.3, 440.0, 0.0, 44_100);
         let mut r = sine(0.3, 660.0, 0.0, 44_100);
         run(&mut rack, &mut l, &mut r);
@@ -849,7 +854,7 @@ fn two_vinyl_renders_are_equal() {
     );
     // and a reset rack renders the same again
     let mut rack = vinyl_rack(Cartridge::Ceramic, 0.8);
-    rack.settings.vinyl.wear = 0.5;
+    rack.settings.banks[0].vinyl.wear = 0.5;
     let mut l = sine(0.3, 440.0, 0.0, 44_100);
     let mut r = sine(0.3, 660.0, 0.0, 44_100);
     run(&mut rack, &mut l, &mut r);
@@ -870,7 +875,7 @@ fn a_rack_with_the_vinyl_unit_off_is_unchanged() {
     plain.recalculate_filters();
     let mut with_off_unit = plain.clone();
     // settings of a unit that is off do nothing
-    with_off_unit.settings.vinyl = VinylSettings {
+    with_off_unit.settings.banks[0].vinyl = VinylSettings {
         enabled: false,
         crackle: 1.0,
         hiss: 1.0,
@@ -896,7 +901,7 @@ fn a_rack_with_the_vinyl_unit_off_is_unchanged() {
 #[test]
 fn the_vinyl_unit_delays_the_signal_by_its_latency() {
     let mut rack = vinyl_rack(Cartridge::MovingCoil, 0.0);
-    rack.settings.vinyl.mix = 0.0;
+    rack.settings.banks[0].vinyl.mix = 0.0;
     assert_eq!(rack.latency_samples(), VINYL_DELAY);
     let mut l = vec![0.0f32; 512];
     l[10] = 0.5;
@@ -990,7 +995,7 @@ fn each_cartridge_has_its_own_response() {
 fn wow_bends_the_pitch() {
     // a 1 kHz tone through full wow: its zero crossings drift against the dry tone's
     let mut rack = vinyl_rack(Cartridge::MovingCoil, 0.0);
-    rack.settings.vinyl.wow = 1.0;
+    rack.settings.banks[0].vinyl.wow = 1.0;
     let n = 88_200;
     let mut l = sine(0.3, 1000.0, 0.0, n);
     let mut r = l.clone();
@@ -1009,8 +1014,8 @@ fn wow_bends_the_pitch() {
 /// spacing of its rising zero crossings (linearly interpolated) over `seconds`.
 fn pitch_deviation(wow: f32, flutter: f32, seconds: f64) -> f64 {
     let mut rack = vinyl_rack(Cartridge::MovingCoil, 0.0);
-    rack.settings.vinyl.wow = wow;
-    rack.settings.vinyl.flutter = flutter;
+    rack.settings.banks[0].vinyl.wow = wow;
+    rack.settings.banks[0].vinyl.flutter = flutter;
     let n = (seconds * SAMPLE_RATE) as usize;
     let mut l = sine(0.3, 1000.0, 0.0, n);
     let mut r = l.clone();
@@ -1069,10 +1074,10 @@ fn soft_clip_bends_above_the_knee_and_never_reaches_the_ceiling() {
 fn soft_clip_lowers_the_limiters_gain_reduction() {
     let gr = |clip: bool| {
         let mut rack = neutral_rack();
-        rack.settings.limiter.enabled = true;
-        rack.settings.limiter.boost_db = 6.0;
-        rack.settings.limiter.soft_clip = clip;
-        rack.settings.limiter.soft_clip_amount = 1.0;
+        rack.settings.banks[0].limiter.enabled = true;
+        rack.settings.banks[0].limiter.boost_db = 6.0;
+        rack.settings.banks[0].limiter.soft_clip = clip;
+        rack.settings.banks[0].limiter.soft_clip_amount = 1.0;
         let mut l = sine(0.8, 200.0, 0.0, 8_192);
         let mut r = l.clone();
         run(&mut rack, &mut l, &mut r);
@@ -1085,7 +1090,7 @@ fn soft_clip_lowers_the_limiters_gain_reduction() {
 /// A rack with only the bitcrusher on, fully wet.
 fn crush_rack(mode: CrushMode, rate: f32, bits: f32) -> MasterRack {
     let mut rack = neutral_rack();
-    rack.settings.bitcrush = BitcrushSettings {
+    rack.settings.banks[0].bitcrush = BitcrushSettings {
         enabled: true,
         mode,
         rate,
@@ -1100,7 +1105,7 @@ fn crush_rack(mode: CrushMode, rate: f32, bits: f32) -> MasterRack {
 fn the_bitcrusher_is_off_by_default_and_transparent_when_dry() {
     assert!(!BitcrushSettings::default().enabled);
     let mut rack = crush_rack(CrushMode::Bitcrush, 1.0, 1.0);
-    rack.settings.bitcrush.mix = 0.0;
+    rack.settings.banks[0].bitcrush.mix = 0.0;
     let input = sine(0.5, 440.0, 0.0, 4096);
     let (mut l, mut r) = (input.clone(), input.clone());
     run(&mut rack, &mut l, &mut r);
@@ -1123,7 +1128,7 @@ fn the_bitcrusher_quantizes_to_its_bits_and_holds_at_its_rate() {
     }
     // the lowest rate holds each sample for about 44 samples
     let mut rack = crush_rack(CrushMode::Bitcrush, 1.0, 16.0);
-    assert!((rack.settings.bitcrush.rate_hz() - CRUSH_MIN_HZ).abs() < 1e-6);
+    assert!((rack.settings.banks[0].bitcrush.rate_hz() - CRUSH_MIN_HZ).abs() < 1e-6);
     let input = sine(0.9, 110.0, 0.3, 8192);
     let (mut l, mut r) = (input.clone(), input);
     run(&mut rack, &mut l, &mut r);
@@ -1165,7 +1170,7 @@ fn high_crush_keeps_the_bass_and_sine_crush_is_smoother() {
 
 fn classcomp_rack(f: impl FnOnce(&mut ClassCompSettings)) -> MasterRack {
     let mut rack = neutral_rack();
-    let c = &mut rack.settings.classcomp;
+    let c = &mut rack.settings.banks[0].classcomp;
     c.enabled = true;
     c.soft_knee = false;
     c.attack_ms = 1.0;
@@ -1264,8 +1269,8 @@ fn classcomp_gains_and_the_sidechain() {
 
 fn rotary_rack(f: impl FnOnce(&mut RotarySettings)) -> MasterRack {
     let mut rack = neutral_rack();
-    rack.settings.rotary.enabled = true;
-    f(&mut rack.settings.rotary);
+    rack.settings.banks[0].rotary.enabled = true;
+    f(&mut rack.settings.banks[0].rotary);
     rack.recalculate_filters();
     rack
 }
@@ -1444,9 +1449,9 @@ fn the_key_waits_for_the_vinyl_and_rotary_delays() {
         c.attack_ms = 0.1;
         c.key = KeySource::Tr808;
     });
-    rack.settings.vinyl.enabled = true;
-    rack.settings.rotary.enabled = true;
-    rack.settings.rotary.mix = 0.0;
+    rack.settings.banks[0].vinyl.enabled = true;
+    rack.settings.banks[0].rotary.enabled = true;
+    rack.settings.banks[0].rotary.mix = 0.0;
     let mut k808 = vec![0.0f32; n];
     k808[100] = 1.0;
     let k909 = vec![0.0f32; n];
@@ -1537,9 +1542,7 @@ fn fnv(h: &mut u64, bits: u32) {
 fn golden_hashes(settings: &MasterRackSettings) -> (u64, u64) {
     let n = 3 * 44_100;
     let (mut l, mut r, k8, k9) = golden_input(n);
-    let mut rack = MasterRack::new();
-    rack.settings = *settings;
-    rack.recalculate_filters();
+    let mut rack = rack_with(settings);
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let (mut i, mut odd) = (0, false);
     while i < n {
@@ -1574,7 +1577,12 @@ fn golden_hashes(settings: &MasterRackSettings) -> (u64, u64) {
         .flat_map(|(a, b)| [(a * 20_000.0) as i16, (b * 20_000.0) as i16])
         .collect();
     let keys: Vec<[f32; 2]> = k8.iter().zip(&k9).map(|(a, b)| [*a, *b]).collect();
-    let out = process_interleaved_i16_keyed(settings, &samples, &keys, SongTransport::default());
+    let out = process_interleaved_i16_keyed(
+        &RackSettings::from_panel(settings),
+        &samples,
+        &keys,
+        SongTransport::default(),
+    );
     let mut g = 0xcbf2_9ce4_8422_2325u64;
     for v in out {
         fnv(&mut g, v as u16 as u32);
@@ -1633,9 +1641,7 @@ fn bypass_with_cables_leaves_samples_untouched() {
         .plug(cable(CvOutput::SUM, "limiter.boost_db", -0.5))
         .unwrap();
     s.active = false;
-    let mut rack = MasterRack::new();
-    rack.settings = s;
-    rack.recalculate_filters();
+    let mut rack = rack_with(&s);
     let (l0, r0, k8, k9) = golden_input(20_000);
     let (mut l, mut r) = (l0.clone(), r0.clone());
     for ((cl, cr), (a, b)) in l
@@ -1647,7 +1653,10 @@ fn bypass_with_cables_leaves_samples_untouched() {
     }
     assert_eq!((l, r), (l0.clone(), r0.clone()));
     let samples: Vec<i16> = l0.iter().map(|v| (v * 20_000.0) as i16).collect();
-    assert_eq!(process_interleaved_i16(&s, &samples), samples);
+    assert_eq!(
+        process_interleaved_i16(&RackSettings::from_panel(&s), &samples),
+        samples
+    );
 }
 
 /// The busy rack with LFO 1 (random step, synced) into band 2's gain, LFO 2 (random smooth)
@@ -1681,11 +1690,12 @@ fn two_modulated_renders_are_equal_and_differ_from_the_unmodulated() {
         tempo: 133_000,
         start_ticks: 768.0,
     };
-    let a = process_interleaved_i16_keyed(&s, &samples, &keys, t);
-    let b = process_interleaved_i16_keyed(&s, &samples, &keys, t);
+    let rs = RackSettings::from_panel(&s);
+    let a = process_interleaved_i16_keyed(&rs, &samples, &keys, t);
+    let b = process_interleaved_i16_keyed(&rs, &samples, &keys, t);
     assert_eq!(a, b);
-    let mut plain = s;
-    plain.cables = CvPatch::default();
+    let mut plain = rs;
+    plain.cv = CvPatch::default();
     let c = process_interleaved_i16_keyed(&plain, &samples, &keys, t);
     assert_ne!(a, c);
     assert_eq!(a.len(), c.len());
@@ -1699,9 +1709,7 @@ fn the_control_blocks_do_not_depend_on_the_calls() {
     s.lfo.lfo[0].sync = false;
     let render = |call: usize| {
         let (mut l, mut r, k8, k9) = golden_input(44_100);
-        let mut rack = MasterRack::new();
-        rack.settings = s;
-        rack.recalculate_filters();
+        let mut rack = rack_with(&s);
         for (((cl, cr), a), b) in l
             .chunks_mut(call)
             .zip(r.chunks_mut(call))
@@ -1719,7 +1727,7 @@ fn the_control_blocks_do_not_depend_on_the_calls() {
 /// `tempo` from `start` as the player would set it each 32-frame call.
 fn lfo_trace(s: &MasterRackSettings, tempo: u32, start: f64, seconds: f64) -> Vec<f32> {
     let mut rack = neutral_rack();
-    rack.settings.lfo = s.lfo;
+    rack.settings.banks[0].lfo = s.lfo;
     let per_frame = tempo as f64 * crate::seq::TEMPO_STEP / 64.0;
     rack.song_tempo = tempo;
     let calls = (seconds * SAMPLE_RATE / LFO_BLOCK as f64) as usize;
@@ -1782,7 +1790,7 @@ fn play_from_the_start_resets_the_lfos() {
     s.lfo.lfo[0].waveform = Waveform::RandomStep;
     s.lfo.lfo[0].rate_hz = 20.0;
     let mut rack = neutral_rack();
-    rack.settings.lfo = s.lfo;
+    rack.settings.banks[0].lfo = s.lfo;
     let block = |rack: &mut MasterRack| {
         let (mut l, mut r) = ([0.0f32; LFO_BLOCK], [0.0f32; LFO_BLOCK]);
         rack.process_stereo(&mut l, &mut r);
@@ -1801,13 +1809,14 @@ fn play_from_the_start_resets_the_lfos() {
 /// cable from LFO 1 into `key`.
 fn eq_cv_rack(wave: Waveform, key: &str, trim: f32) -> MasterRack {
     let mut rack = neutral_rack();
-    let s = &mut rack.settings;
+    let s = &mut rack.settings.banks[0];
     s.eq.enabled = true;
     s.eq.bands[2].freq = 900.0;
     s.eq.bands[2].q = 1.0;
     s.lfo.lfo[0].waveform = wave;
     s.lfo.lfo[0].rate_hz = 2.0;
-    s.cables
+    rack.settings
+        .cv
         .plug(cable(CvOutput::normal(0, 0), key, trim))
         .unwrap();
     rack.recalculate_filters();
@@ -1844,10 +1853,10 @@ fn a_cable_moves_the_eq_band_gain_within_the_trim_span() {
     assert!(top > 5.5 && top < 6.2, "{top}");
     assert!(bottom < -5.5 && bottom > -6.2, "{bottom}");
     // the panel's knob is untouched
-    assert_eq!(rack.settings.eq.bands[2].gain_db, 0.0);
+    assert_eq!(rack.settings.banks[0].eq.bands[2].gain_db, 0.0);
     assert_eq!(rack.settings, {
         let mut s = rack.settings;
-        s.eq.bands[2].gain_db = 0.0;
+        s.banks[0].eq.bands[2].gain_db = 0.0;
         s
     });
 }
@@ -1857,7 +1866,7 @@ fn a_cable_toggles_a_switch_at_the_threshold() {
     // a saw up into band 3's ON (on at the panel) with trim 100 %: off while the saw is above
     // CV_SWITCH_ON, until it falls below CV_SWITCH_OFF (the wrap)
     let mut rack = eq_cv_rack(Waveform::SawUp, "eq.band3.enabled", 1.0);
-    rack.settings.eq.bands[2].gain_db = 6.0;
+    rack.settings.banks[0].eq.bands[2].gain_db = 6.0;
     rack.recalculate_filters();
     let mut toggled = false;
     let mut flips = 0;
@@ -1878,7 +1887,7 @@ fn a_cable_toggles_a_switch_at_the_threshold() {
     }
     // two saw cycles a second for 2.1 seconds: off and on again in each of the first four
     assert_eq!(flips, 8);
-    assert!(rack.settings.eq.bands[2].enabled);
+    assert!(rack.settings.banks[0].eq.bands[2].enabled);
 }
 
 #[test]
@@ -1886,7 +1895,8 @@ fn a_cable_switching_a_delaying_unit_keeps_the_timeline() {
     // the vinyl unit, ORB-Rotary and the limiter off at the panel, each switched by a 3 Hz
     // square; their wet parts out (mix 0, the limiter below its ceiling), so the rack is a
     // pure delay, which must stay the same length while they toggle
-    let mut s = neutral_rack().settings;
+    let mut s = neutral_rack().settings.banks[0];
+    s.active = true;
     s.vinyl.mix = 0.0;
     s.rotary.mix = 0.0;
     s.lfo.lfo[0].waveform = Waveform::Square;
@@ -1900,12 +1910,7 @@ fn a_cable_switching_a_delaying_unit_keeps_the_timeline() {
         s.cables.plug(cable(from, key, 1.0)).unwrap();
     }
     let lat = LOOKAHEAD_SAMPLES + VINYL_DELAY + ROTARY_DELAY;
-    let rack_of = |s: &MasterRackSettings| {
-        let mut rack = MasterRack::new();
-        rack.settings = *s;
-        rack.recalculate_filters();
-        rack
-    };
+    let rack_of = rack_with;
     assert_eq!(rack_of(&s).latency_samples(), lat);
     // no such cable: the panel's latency (here none), also with a cable elsewhere
     assert_eq!(rack_of(&panel).latency_samples(), 0);
@@ -1915,7 +1920,6 @@ fn a_cable_switching_a_delaying_unit_keeps_the_timeline() {
         .plug(cable(CvOutput::SUM, "eq.band3.gain_db", 0.5))
         .unwrap();
     assert_eq!(rack_of(&other).latency_samples(), 0);
-    assert_eq!(other.delay_paths(), panel.delay_paths());
 
     let n = 2 * 44_100;
     let input = sine(0.3, 440.0, 0.0, n);
@@ -1938,7 +1942,7 @@ fn a_cable_switching_a_delaying_unit_keeps_the_timeline() {
             [x, x]
         })
         .collect();
-    let out = process_interleaved_f32(&s, &samples);
+    let out = process_interleaved_f32(&RackSettings::from_panel(&s), &samples);
     assert_eq!(out.len(), samples.len());
     for (i, (o, x)) in out.iter().zip(&samples).enumerate() {
         assert!((o - *x as f32 / 32_768.0).abs() < 1e-6, "export sample {i}");
@@ -1949,21 +1953,21 @@ fn a_cable_switching_a_delaying_unit_keeps_the_timeline() {
 fn unplugging_every_cable_forgets_the_inputs_state() {
     // LFO 1 a square at the lowest rate: +1 for 50 s
     let mut rack = neutral_rack();
-    rack.settings.lfo.lfo[0].waveform = Waveform::Square;
-    rack.settings.lfo.lfo[0].rate_hz = LFO_RATE_MIN_HZ;
+    rack.settings.banks[0].lfo.lfo[0].waveform = Waveform::Square;
+    rack.settings.banks[0].lfo.lfo[0].rate_hz = LFO_RATE_MIN_HZ;
     let into_on = |trim| cable(CvOutput::normal(0, 0), "eq.band3.enabled", trim);
     let block = |rack: &mut MasterRack| {
         let (mut l, mut r) = ([0.0f32; LFO_BLOCK], [0.0f32; LFO_BLOCK]);
         rack.process_stereo(&mut l, &mut r);
         rack.meters.cv[0].map(|m| m.norm)
     };
-    rack.settings.cables.plug(into_on(1.0)).unwrap();
+    rack.settings.cv.plug(into_on(1.0)).unwrap();
     assert_eq!(block(&mut rack), Some(0.0), "toggled off");
-    rack.settings.cables = CvPatch::default();
+    rack.settings.cv = CvPatch::default();
     assert_eq!(block(&mut rack), None);
     // the same cable at trim 20 %: a fresh input stays below CV_SWITCH_ON (no toggle), while
     // the old state would hold the toggle (above CV_SWITCH_OFF)
-    rack.settings.cables.plug(into_on(0.2)).unwrap();
+    rack.settings.cv.plug(into_on(0.2)).unwrap();
     assert_eq!(block(&mut rack), Some(1.0));
 }
 
@@ -1971,15 +1975,13 @@ fn unplugging_every_cable_forgets_the_inputs_state() {
 fn the_meters_carry_the_lfos_and_the_modulated_controls() {
     let mut rack = neutral_rack();
     let s = &mut rack.settings;
-    s.lfo.lfo[1].waveform = Waveform::Square;
-    s.lfo.lfo[0].phase_deg = 90.0;
-    s.cables
-        .plug(cable(CvOutput::inverted(1, 2), "input.trim_db", 0.5))
+    s.banks[0].lfo.lfo[1].waveform = Waveform::Square;
+    s.banks[0].lfo.lfo[0].phase_deg = 90.0;
+    s.cv.plug(cable(CvOutput::inverted(1, 2), "input.trim_db", 0.5))
         .unwrap();
-    s.cables
-        .plug(cable(CvOutput::SUM, "compressor.release_auto", 1.0))
+    s.cv.plug(cable(CvOutput::SUM, "compressor.release_auto", 1.0))
         .unwrap();
-    s.compressor.release_ms = 640.0;
+    s.banks[0].compressor.release_ms = 640.0;
     let user = *s;
     let (mut l, mut r) = ([0.0f32; LFO_BLOCK], [0.0f32; LFO_BLOCK]);
     rack.process_stereo(&mut l, &mut r);
@@ -2005,7 +2007,7 @@ fn the_meters_carry_the_lfos_and_the_modulated_controls() {
     // the user's settings (the release of 640 ms) are never written
     assert_eq!(rack.settings, user);
     // without cables, no modulated control
-    rack.settings.cables = CvPatch::default();
+    rack.settings.cv = CvPatch::default();
     rack.process_stereo(&mut l, &mut r);
     assert!(rack.meters.cv.iter().all(Option::is_none));
     assert_eq!(rack.meters.lfo[1], 1.0);

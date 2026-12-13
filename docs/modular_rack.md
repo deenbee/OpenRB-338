@@ -881,3 +881,89 @@ lista está en las notas de task-202):
 
 Fuera de m-9 (ideas, sin tarea): un jack KEY IN en ORB-ClassComp; deshacer en el rack; un test
 de carga con 24 módulos encendidos en el peor caso de CPU; quitar la copia congelada.
+
+## 11. Lo que implementa la parte 1 (task-204)
+
+task-204 implementa el modelo del *patch* sin el Splitter ni el Mixer (task-213): las
+secciones 3, 4, 5.1 a 5.3 y 6 para *patches* sin caminos paralelos, y los medidores por
+instancia. El código está en `crates/orb-engine/src/master_rack/patch.rs` (modelo, plan) y
+`crates/orb-engine/src/master_rack.rs` (`MasterRack`, `Timeline`, el *duck*); los tests en
+`master_rack/patch/tests.rs`, la equivalencia de la sección 9 sin cambios y `no_alloc` con
+cambios de *patch* (6.6).
+
+**Implementado como dice el diseño.** `RackSettings { active, banks, patch, cv }` y
+`RackUpdate { settings, plan }` (3.1, 6.2); los límites y errores de 3.2; un cable por entrada
+y por salida, la prueba de ciclo por DFS sobre arreglos fijos (3.3); Kahn con desempate por
+posición en el rack (3.4; un módulo sin cables corre en su lugar); las reglas de insertar,
+quitar (curación `X → Y`, y los cables de CV del módulo) y mover de 4, con la regla 4 (el
+cable que cerraría un ciclo se salta y la operación sigue; `Routed::skipped_in/out` lo dice
+para la barra de estado); la latencia `L_out = A + lat` y la llave de cada ORB-ClassComp
+retrasada `A` (5.1, 5.2), con la línea de tiempo de 5.3; el *duck* de 2 × 64 muestras (6.3);
+los huecos `[M; 4]` por tipo reservados en el heap al crear el rack, el reset de los que
+entran y el estado de los que siguen (6.4, 6.5); `Command::MasterRack(Box<RackUpdate>)`.
+MASTER OUT sin cable da silencio (2.2).
+
+**Diferencias con el diseño** (de la parte 1; las que siguen abiertas las cierran las tareas
+nombradas):
+
+- **`active` y `cables` siguen en `MasterRackSettings`**, pero solo como el panel de un banco:
+  `RackSettings::from_panel` los pasa a `RackSettings::active` y `RackSettings::cv` (y deja
+  los del banco 0 en `false` y vacío), y el motor no los lee de los bancos. Así orb-ui y el
+  `.rbr` v2 no cambian aquí; salen con task-206/207 (3.1).
+- **CV solo para la instancia #1**: `cv` es el `CvPatch` de hoy, las salidas de ORB-LFO2000 #1
+  hacia controles del banco 1, y los cables solo actúan si ORB-LFO2000 #1 está en el rack.
+  El direccionamiento por instancia es de task-205 (7.3). Quitar un módulo #1 quita los cables
+  de CV que llegan a su unidad (y todos si es ORB-LFO2000 #1); quitar otra instancia no toca
+  cables (no los tiene todavía).
+- **`ModuleKind` incluye `MasterIn` y `MasterOut`** (13 tipos, `ModuleKind::COUNT`), con
+  instancia 0 y `is_fixed`; METERS no es un paso: lo mide MASTER OUT. `MAX_STEPS` = 26 (24 +
+  MASTER IN + MASTER OUT) y `MAX_INPUTS` = 1 hasta que el Mixer traiga sus cuatro entradas.
+- **`PatchError::NoSuchModule`** se agrega para mover o quitar un módulo que no está.
+  `insert` y `move_to` recortan la posición al largo del rack.
+- **`next` dentro del rack, sin caja guardada.** `Audio::apply` llama
+  `MasterRack::update(&RackUpdate)` y tira la caja en el acto (la reserva de basura de su
+  propio comando; no hace falta el hueco extra de 6.3). El rack copia la actualización en
+  `next: Option<RackUpdate>` (un valor fijo, sin reservar) y la regla "el último gana" es la
+  misma: el nuevo reemplaza a `next`; si su plan es el que corre, se aplica en el acto como
+  hoy y un *duck* empezado se da vuelta por simetría (el tramo de bajada pasa a la subida
+  con la misma ganancia), así que un cambio y su vuelta atrás en la misma tanda no atenúan.
+  La vuelta es `Out(k) → In(63 − k)` e `In(k) → Out(63 − k)` (`duck_turn`): como
+  `1 − g(63 − k) = g(k − 1)`, la primera muestra después de la vuelta repite la última
+  ganancia aplicada, sin escalón (con `64 − k`, que tuvo la primera versión, había un escalón
+  de una muestra: 0,5 → 0,5245 en `k` = 32). Una bajada ya terminada y sin cambiar
+  (`Out(64)`) pasa a `In(0)`. Test `a_duck_turned_around_has_no_step`.
+- **El *duck* no depende del tamaño de la llamada**: se lleva en `Duck::Out(k)` / `Duck::In(k)`
+  y se reparte en trozos de cualquier largo (la exportación y los tests llaman con 333 o 1
+  cuadros), en vez de suponer llamadas de 1024. Ganancia `g = 0,5·(1 + cos(π(j+1)/64))` de
+  bajada y `1 − g` de subida, aplicada como `(x as f64 * g) as f32`.
+- **Sin *duck* con el rack apagado**: si el rack está en bypass antes o después del cambio,
+  el plan se cambia en el acto (no suena).
+- **La línea de tiempo de 5.3 usa los cables del bloque de control**: el rack guarda con la
+  copia efectiva de los bancos (`eff`) los cables con que se hizo (`eff_cv`), y el bloque
+  calcula qué está en el camino con esos; la pasada sin cables no usa ninguno. Es lo que hace
+  la cadena fija (`DelayPaths` salía de la copia efectiva): un cable enchufado a mitad de
+  bloque sobre `vinyl.enabled` cuenta desde el bloque siguiente. Con los cables del momento la
+  equivalencia (semilla 13, llamada 133, llamadas de 333 cuadros) difería en la muestra 64.
+- **Ajustes nuevos a mitad de un bloque con cables**: el banco #1 sigue con la copia efectiva
+  del bloque hasta el bloque siguiente (a lo sumo `LFO_BLOCK` = 32 muestras), como hizo
+  siempre la cadena fija con un cambio de ajustes; también con un cambio de plan, cuyo
+  módulo nuevo #1 corre esas muestras dentro de la subida del *duck*. Los cables solo
+  modulan el banco #1, así que las copias efectivas de los bancos #2 a #4 pasan a ser los
+  bancos nuevos en el acto (`MasterRack::take_settings`).
+- **El reset de un módulo que entra** corre en el hilo de audio. El de por defecto arma el
+  módulo en la pila y lo mueve: a lo sumo 8960 bytes (ORB-Vinyl; ORB-Rotary 4440, ORB-LIMAX
+  2520, los demás menos de 1,3 KiB), lo que la cadena fija ya arma ahí cuando se enciende un
+  vinilo o un rotativo. ORB-ClassComp (unos 32 KiB, su línea de llave) se resetea en el
+  lugar.
+- **Sin líneas de compensación de caminos paralelos**: en un *patch* en serie cada entrada
+  tiene un solo camino, así que no hacen falta. Se reservan solo las líneas de llave de cada
+  ORB-ClassComp, de `COMP_LINE` = 2048 (`KEY_LINE` de task-203 era más corta; 4 × (vinilo +
+  rotativo + limitador) < 2048). Las líneas de 5.6 y la latencia de caminos paralelos son de
+  task-213.
+- **Los bancos de las instancias #2 a #4** se usan tal como vienen; quitar una instancia no
+  resetea su banco (lo decide la UI, task-207).
+- **Medidores**: `MasterRackMeters::modules` (`ModuleMeters`) lleva por instancia la reducción
+  de ganancia de los compresores y del limitador, el pico del F38-BCSH, el giro del vinilo,
+  el rotativo y las salidas de cada ORB-LFO2000 (los medidores de CV, en la #1). Los campos de
+  siempre salen de la instancia de número más bajo que está en el rack, y de su valor por
+  defecto si no hay ninguna.

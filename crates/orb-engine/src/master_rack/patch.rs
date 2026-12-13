@@ -1,0 +1,747 @@
+//! The patch of the modular Master Rack (task-204, docs/modular_rack.md sections 3, 4 and 6.2):
+//! which modules are in the rack and in which order ([`RackPatch`]), the audio cables between
+//! their ports, the auto-route rules of insert, move and remove, and the run plan compiled from
+//! a patch off the audio thread ([`RunPlan`]).
+//!
+//! Everything is a fixed array: a patch, a plan and the settings that carry them
+//! ([`RackSettings`], [`RackUpdate`]) are `Copy` and travel to the audio thread without an
+//! allocation.
+
+use super::MasterRackSettings;
+use super::lfo::{CvOutput, CvPatch, PatchError};
+use super::params::Unit;
+
+/// Copies of one movable kind (task-201).
+pub const MAX_COPIES: usize = 4;
+/// Movable modules in the rack, in total (task-201). The fixed ones do not count.
+pub const MAX_MODULES: usize = 24;
+/// Audio inputs of one module (part 1: one; the mixer of task-213 has four).
+pub const MAX_INPUTS: usize = 1;
+/// Audio outputs of one module: MASTER IN's `mix`, `key808` and `key909`.
+pub const MAX_OUTPUTS: usize = 3;
+/// The graph's nodes: a slot per kind and instance (a fixed kind uses instance 0 only).
+pub const NODES: usize = ModuleKind::COUNT * MAX_COPIES;
+/// The steps of a plan: the movables with audio, MASTER IN and MASTER OUT (METERS reads MASTER
+/// OUT's input).
+pub const MAX_STEPS: usize = MAX_MODULES + 2;
+/// The buffers of a plan: one per output of each step.
+pub const MAX_BUFS: usize = MAX_OUTPUTS + MAX_MODULES;
+
+const _: () = assert!(NODES <= 64, "RunPlan::occupied is a u64");
+
+/// The kinds of module (docs/modular_rack.md 1.1): the fixed MASTER IN and MASTER OUT, which
+/// are always in the rack, and the movable kinds (task-213 adds the splitter and the mixer).
+/// The header and METERS have no audio ports and are not nodes of the graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ModuleKind {
+    /// The ReBirth mix through the input trim (`mix`) and the TR-808's and TR-909's buses
+    /// (`key808`, `key909`): three outputs, no input.
+    MasterIn,
+    /// ORB-LFO2000: CV outputs only, no audio.
+    Lfo,
+    SubClean,
+    Eq,
+    Stereo,
+    Vinyl,
+    Bitcrush,
+    Rotary,
+    Saturation,
+    Compressor,
+    ClassComp,
+    Limiter,
+    /// What is heard and exported: one input, no output.
+    MasterOut,
+}
+
+impl ModuleKind {
+    pub const COUNT: usize = 13;
+    /// Every kind, in [`ModuleKind::index`] order.
+    pub const ALL: [ModuleKind; ModuleKind::COUNT] = [
+        ModuleKind::MasterIn,
+        ModuleKind::Lfo,
+        ModuleKind::SubClean,
+        ModuleKind::Eq,
+        ModuleKind::Stereo,
+        ModuleKind::Vinyl,
+        ModuleKind::Bitcrush,
+        ModuleKind::Rotary,
+        ModuleKind::Saturation,
+        ModuleKind::Compressor,
+        ModuleKind::ClassComp,
+        ModuleKind::Limiter,
+        ModuleKind::MasterOut,
+    ];
+    /// The kinds a patch may hold copies of.
+    pub const MOVABLE: [ModuleKind; 11] = [
+        ModuleKind::Lfo,
+        ModuleKind::SubClean,
+        ModuleKind::Eq,
+        ModuleKind::Stereo,
+        ModuleKind::Vinyl,
+        ModuleKind::Bitcrush,
+        ModuleKind::Rotary,
+        ModuleKind::Saturation,
+        ModuleKind::Compressor,
+        ModuleKind::ClassComp,
+        ModuleKind::Limiter,
+    ];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// MASTER IN and MASTER OUT: one of each, never moved, copied or removed.
+    pub fn is_fixed(self) -> bool {
+        matches!(self, ModuleKind::MasterIn | ModuleKind::MasterOut)
+    }
+
+    /// Its audio inputs.
+    pub fn inputs(self) -> usize {
+        match self {
+            ModuleKind::MasterIn | ModuleKind::Lfo => 0,
+            _ => 1,
+        }
+    }
+
+    /// Its audio outputs.
+    pub fn outputs(self) -> usize {
+        match self {
+            ModuleKind::MasterIn => 3,
+            ModuleKind::Lfo | ModuleKind::MasterOut => 0,
+            _ => 1,
+        }
+    }
+
+    /// Whether it has audio ports (ORB-LFO2000 has CV outputs only).
+    pub fn has_audio(self) -> bool {
+        self.inputs() + self.outputs() > 0
+    }
+
+    /// The registry unit of its controls (MASTER IN's trim is `Unit::Input`).
+    pub fn unit(self) -> Option<Unit> {
+        Some(match self {
+            ModuleKind::MasterIn => Unit::Input,
+            ModuleKind::Lfo => Unit::Lfo,
+            ModuleKind::SubClean => Unit::SubClean,
+            ModuleKind::Eq => Unit::Eq,
+            ModuleKind::Stereo => Unit::Stereo,
+            ModuleKind::Vinyl => Unit::Vinyl,
+            ModuleKind::Bitcrush => Unit::Bitcrush,
+            ModuleKind::Rotary => Unit::Rotary,
+            ModuleKind::Saturation => Unit::Saturation,
+            ModuleKind::Compressor => Unit::Compressor,
+            ModuleKind::ClassComp => Unit::ClassComp,
+            ModuleKind::Limiter => Unit::Limiter,
+            ModuleKind::MasterOut => return None,
+        })
+    }
+}
+
+/// The default patch: today's fixed chain, top to bottom, between MASTER IN and MASTER OUT
+/// (docs/modular_rack.md 2.1).
+pub const DEFAULT_PATCH: [ModuleKind; 11] = [
+    ModuleKind::Lfo,
+    ModuleKind::SubClean,
+    ModuleKind::Eq,
+    ModuleKind::Stereo,
+    ModuleKind::Vinyl,
+    ModuleKind::Bitcrush,
+    ModuleKind::Rotary,
+    ModuleKind::Saturation,
+    ModuleKind::Compressor,
+    ModuleKind::ClassComp,
+    ModuleKind::Limiter,
+];
+
+/// A module of the rack: its kind and its instance (0..=3 is #1..#4; a fixed kind is 0). The
+/// instance is the lowest free number when the module is inserted and stays for its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ModuleRef {
+    pub kind: ModuleKind,
+    pub inst: u8,
+}
+
+impl ModuleRef {
+    pub const MASTER_IN: ModuleRef = ModuleRef::new(ModuleKind::MasterIn, 0);
+    pub const MASTER_OUT: ModuleRef = ModuleRef::new(ModuleKind::MasterOut, 0);
+
+    pub const fn new(kind: ModuleKind, inst: u8) -> Self {
+        Self { kind, inst }
+    }
+
+    /// Its node in the graph's fixed arrays.
+    pub fn node(self) -> usize {
+        self.kind.index() * MAX_COPIES + self.inst as usize
+    }
+
+    fn from_node(node: usize) -> Self {
+        Self::new(
+            ModuleKind::ALL[node / MAX_COPIES],
+            (node % MAX_COPIES) as u8,
+        )
+    }
+
+    /// Its input port `port`.
+    pub fn input(self, port: u8) -> PortRef {
+        PortRef { module: self, port }
+    }
+
+    /// Its output port `port`.
+    pub fn output(self, port: u8) -> PortRef {
+        PortRef { module: self, port }
+    }
+}
+
+/// An audio port: an input or an output (the context says which) of a module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PortRef {
+    pub module: ModuleRef,
+    pub port: u8,
+}
+
+/// MASTER IN's outputs.
+pub const MASTER_IN_MIX: u8 = 0;
+pub const MASTER_IN_KEY808: u8 = 1;
+pub const MASTER_IN_KEY909: u8 = 2;
+
+/// What an auto-routed operation did: the module, and the cables it skipped because they
+/// would have closed a cycle (docs/modular_rack.md 4, rule 4): the input cable (`A → M`) and
+/// the output cable (`M → B`). A skipped cable leaves that port free; the operation succeeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Routed {
+    pub module: ModuleRef,
+    pub skipped_in: bool,
+    pub skipped_out: bool,
+}
+
+/// The patch: the movable modules top to bottom and the audio cables. Fixed and `Copy`, with
+/// private fields: every operation keeps it valid (each module at most once, every cable
+/// between ports of modules in the rack, one cable per input and per output, no cycle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RackPatch {
+    order: [ModuleRef; MAX_MODULES],
+    len: u8,
+    /// Per node and input port, the output feeding it.
+    inputs: [[Option<PortRef>; MAX_INPUTS]; NODES],
+}
+
+impl Default for RackPatch {
+    /// The default patch ([`DEFAULT_PATCH`], cabled in series from MASTER IN to MASTER OUT).
+    fn default() -> Self {
+        let mut p = Self::empty();
+        for kind in DEFAULT_PATCH {
+            p.insert(kind, p.len())
+                .expect("the default patch is within the limits");
+        }
+        p
+    }
+}
+
+impl RackPatch {
+    /// No module and no cable: MASTER OUT, without a cable, gives silence.
+    pub fn empty() -> Self {
+        Self {
+            order: [ModuleRef::MASTER_IN; MAX_MODULES],
+            len: 0,
+            inputs: [[None; MAX_INPUTS]; NODES],
+        }
+    }
+
+    /// The movable modules, top to bottom.
+    pub fn modules(&self) -> &[ModuleRef] {
+        &self.order[..self.len as usize]
+    }
+
+    pub fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Whether `m` is in the rack (the fixed modules always are).
+    pub fn contains(&self, m: ModuleRef) -> bool {
+        if m.kind.is_fixed() {
+            return m.inst == 0;
+        }
+        self.position(m).is_some()
+    }
+
+    /// Where `m` is in the rack, from the top (movable modules only).
+    pub fn position(&self, m: ModuleRef) -> Option<usize> {
+        self.modules().iter().position(|&x| x == m)
+    }
+
+    /// The copies of `kind` in the rack.
+    pub fn count(&self, kind: ModuleKind) -> usize {
+        self.modules().iter().filter(|m| m.kind == kind).count()
+    }
+
+    /// The output that feeds input `to`, if a cable does.
+    pub fn source(&self, to: PortRef) -> Option<PortRef> {
+        self.inputs
+            .get(to.module.node())?
+            .get(to.port as usize)
+            .copied()
+            .flatten()
+    }
+
+    /// The input that output `from` feeds, if a cable leaves it.
+    pub fn target(&self, from: PortRef) -> Option<PortRef> {
+        self.cables().find(|&(f, _)| f == from).map(|(_, t)| t)
+    }
+
+    /// The audio cables, `(from, to)`, by input.
+    pub fn cables(&self) -> impl Iterator<Item = (PortRef, PortRef)> + '_ {
+        self.inputs.iter().enumerate().flat_map(|(node, ports)| {
+            ports.iter().enumerate().filter_map(move |(port, from)| {
+                from.map(|f| (f, ModuleRef::from_node(node).input(port as u8)))
+            })
+        })
+    }
+
+    /// Inserts a new copy of `kind` at position `pos` from the top (clamped to the end), with
+    /// the lowest free instance number, cabled by the auto-route rules (docs/modular_rack.md 4).
+    pub fn insert(&mut self, kind: ModuleKind, pos: usize) -> Result<Routed, PatchError> {
+        if kind.is_fixed() {
+            return Err(PatchError::Fixed);
+        }
+        if self.count(kind) >= MAX_COPIES {
+            return Err(PatchError::KindFull);
+        }
+        if self.len() >= MAX_MODULES {
+            return Err(PatchError::RackFull);
+        }
+        let inst = (0..MAX_COPIES as u8)
+            .find(|&i| !self.contains(ModuleRef::new(kind, i)))
+            .expect("a free instance below the kind's limit");
+        let m = ModuleRef::new(kind, inst);
+        self.place(m, pos);
+        Ok(self.auto_route(m))
+    }
+
+    /// Moves `m` to position `pos` from the top (its index after the move, clamped): its audio
+    /// cables come off with the gap healed, as on remove, and it is cabled at the new place by
+    /// the insert rules. Its instance, settings, state and CV cables stay.
+    pub fn move_to(&mut self, m: ModuleRef, pos: usize) -> Result<Routed, PatchError> {
+        self.check_movable(m)?;
+        self.unplug_healing(m);
+        self.unplace(m);
+        self.place(m, pos);
+        Ok(self.auto_route(m))
+    }
+
+    /// Takes `m` out of the rack: its audio cables come off and the output that fed it is
+    /// cabled to the input it fed (healing the gap). Its CV cables are the settings'
+    /// ([`RackSettings::remove`]).
+    pub fn remove(&mut self, m: ModuleRef) -> Result<(), PatchError> {
+        self.check_movable(m)?;
+        self.unplug_healing(m);
+        self.unplace(m);
+        Ok(())
+    }
+
+    /// Plugs a cable from output `from` into input `to`: refused when a port does not exist
+    /// (or its module is not in the rack), when either port already has a cable, or when the
+    /// cable would close a cycle.
+    pub fn connect(&mut self, from: PortRef, to: PortRef) -> Result<(), PatchError> {
+        if !self.contains(from.module)
+            || !self.contains(to.module)
+            || from.port as usize >= from.module.kind.outputs()
+            || to.port as usize >= to.module.kind.inputs()
+        {
+            return Err(PatchError::NoSuchPort);
+        }
+        if self.source(to).is_some() {
+            return Err(PatchError::InputTaken);
+        }
+        if self.target(from).is_some() {
+            return Err(PatchError::OutputTaken);
+        }
+        if from.module == to.module || self.reaches(to.module, from.module) {
+            return Err(PatchError::Cycle);
+        }
+        self.inputs[to.module.node()][to.port as usize] = Some(from);
+        Ok(())
+    }
+
+    /// Pulls the cable out of input `to`; returns the output it came from.
+    pub fn disconnect(&mut self, to: PortRef) -> Option<PortRef> {
+        self.inputs
+            .get_mut(to.module.node())?
+            .get_mut(to.port as usize)?
+            .take()
+    }
+
+    /// Pulls the cable out of output `from`; returns the input it went to.
+    pub fn disconnect_output(&mut self, from: PortRef) -> Option<PortRef> {
+        let to = self.target(from)?;
+        self.disconnect(to);
+        Some(to)
+    }
+
+    fn check_movable(&self, m: ModuleRef) -> Result<(), PatchError> {
+        if m.kind.is_fixed() {
+            return Err(PatchError::Fixed);
+        }
+        if !self.contains(m) {
+            return Err(PatchError::NoSuchModule);
+        }
+        Ok(())
+    }
+
+    fn place(&mut self, m: ModuleRef, pos: usize) {
+        let len = self.len();
+        let pos = pos.min(len);
+        self.order.copy_within(pos..len, pos + 1);
+        self.order[pos] = m;
+        self.len += 1;
+    }
+
+    fn unplace(&mut self, m: ModuleRef) {
+        if let Some(pos) = self.position(m) {
+            let len = self.len();
+            self.order.copy_within(pos + 1..len, pos);
+            self.len -= 1;
+        }
+    }
+
+    /// Whether a path of cables leads from `from`'s outputs to `to` (a DFS on fixed arrays).
+    fn reaches(&self, from: ModuleRef, to: ModuleRef) -> bool {
+        let mut stack = [0u8; NODES];
+        let mut top = 0;
+        let mut seen = 0u64;
+        stack[top] = from.node() as u8;
+        top += 1;
+        seen |= 1 << from.node();
+        while top > 0 {
+            top -= 1;
+            let u = stack[top] as usize;
+            if u == to.node() {
+                return true;
+            }
+            for (v, ports) in self.inputs.iter().enumerate() {
+                if seen & (1 << v) == 0 && ports.iter().flatten().any(|p| p.module.node() == u) {
+                    seen |= 1 << v;
+                    stack[top] = v as u8;
+                    top += 1;
+                }
+            }
+        }
+        false
+    }
+
+    /// Takes every audio cable of `m` off; when an output fed its input and its output fed an
+    /// input, cables those two (it cannot close a cycle: the path went through `m`).
+    fn unplug_healing(&mut self, m: ModuleRef) {
+        let x = (m.kind.inputs() > 0)
+            .then(|| self.disconnect(m.input(0)))
+            .flatten();
+        let y = (m.kind.outputs() > 0)
+            .then(|| self.disconnect_output(m.output(0)))
+            .flatten();
+        for port in 0..m.kind.inputs() {
+            self.disconnect(m.input(port as u8));
+        }
+        for port in 0..m.kind.outputs() {
+            self.disconnect_output(m.output(port as u8));
+        }
+        if let (Some(x), Some(y)) = (x, y) {
+            self.inputs[y.module.node()][y.port as usize] = Some(x);
+        }
+    }
+
+    /// The nearest module above position `pos` with an audio output (MASTER IN at the top),
+    /// and the nearest below with an audio input (MASTER OUT at the bottom).
+    fn neighbors(&self, pos: usize) -> (ModuleRef, ModuleRef) {
+        let mods = self.modules();
+        let a = mods[..pos]
+            .iter()
+            .rev()
+            .find(|m| m.kind.outputs() > 0)
+            .copied()
+            .unwrap_or(ModuleRef::MASTER_IN);
+        let b = mods[pos + 1..]
+            .iter()
+            .find(|m| m.kind.inputs() > 0)
+            .copied()
+            .unwrap_or(ModuleRef::MASTER_OUT);
+        (a, b)
+    }
+
+    /// Cables `m` (just placed, without audio cables) between its neighbors: into the cable
+    /// `A → B` when there is one, else to the free ports, skipping a cable that would close a
+    /// cycle (input cable first, then output cable).
+    fn auto_route(&mut self, m: ModuleRef) -> Routed {
+        let mut r = Routed {
+            module: m,
+            skipped_in: false,
+            skipped_out: false,
+        };
+        if !m.kind.has_audio() {
+            return r;
+        }
+        let pos = self.position(m).expect("a placed module");
+        let (a, b) = self.neighbors(pos);
+        let (a_out, b_in) = (a.output(0), b.input(0));
+        if self.source(b_in) == Some(a_out) {
+            // rule 1: into the cable A → B
+            self.disconnect(b_in);
+            self.inputs[m.node()][0] = Some(a_out);
+            self.inputs[b.node()][0] = Some(m.output(0));
+            return r;
+        }
+        // rule 2: only the free ports; rule 4: a cable that would close a cycle is skipped
+        if self.target(a_out).is_none() && self.source(m.input(0)).is_none() {
+            r.skipped_in = self.connect(a_out, m.input(0)) == Err(PatchError::Cycle);
+        }
+        if self.source(b_in).is_none() && self.target(m.output(0)).is_none() {
+            r.skipped_out = self.connect(m.output(0), b_in) == Err(PatchError::Cycle);
+        }
+        r
+    }
+}
+
+/// One step of a plan: a module, where each of its inputs comes from (the step and its
+/// output port, or nothing: silence), and its first output buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    pub module: ModuleRef,
+    pub inputs: [Option<(u8, u8)>; MAX_INPUTS],
+    pub out_base: u8,
+}
+
+/// What a [`RackPatch`] compiles to: the audio modules in topological order, the LFOs and the
+/// slots in use. Fixed and `Copy`; compiled off the audio thread (docs/modular_rack.md 6.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunPlan {
+    steps: [Step; MAX_STEPS],
+    len: u8,
+    /// The instances of ORB-LFO2000 in the rack, lowest first.
+    lfos: [u8; MAX_COPIES],
+    lfo_len: u8,
+    /// A bit per node ([`ModuleRef::node`]): the modules in the rack, fixed ones included.
+    occupied: u64,
+}
+
+impl Default for RunPlan {
+    /// The plan of the default patch.
+    fn default() -> Self {
+        Self::compile(&RackPatch::default()).expect("the default patch compiles")
+    }
+}
+
+impl RunPlan {
+    /// Orders the patch's audio modules topologically (Kahn): of the modules ready, the one
+    /// highest in the rack first, so MASTER IN runs first, MASTER OUT last, and a series chain
+    /// runs top to bottom (docs/modular_rack.md 3.4). A module without cables runs in its
+    /// place. Checks again what the patch's operations refuse: a cycle, a cable from a port
+    /// that is not there.
+    pub fn compile(patch: &RackPatch) -> Result<RunPlan, PatchError> {
+        // the nodes with audio, by rack position: MASTER IN, the movables, MASTER OUT
+        let mut nodes = [ModuleRef::MASTER_IN; MAX_STEPS];
+        let mut count = 1;
+        for &m in patch.modules() {
+            if m.kind.has_audio() {
+                nodes[count] = m;
+                count += 1;
+            }
+        }
+        nodes[count] = ModuleRef::MASTER_OUT;
+        count += 1;
+        let mut occupied = 1u64 << ModuleRef::MASTER_IN.node() | 1 << ModuleRef::MASTER_OUT.node();
+        let mut lfos = [0u8; MAX_COPIES];
+        let mut lfo_len = 0;
+        for &m in patch.modules() {
+            occupied |= 1 << m.node();
+        }
+        for inst in 0..MAX_COPIES as u8 {
+            if patch.contains(ModuleRef::new(ModuleKind::Lfo, inst)) {
+                lfos[lfo_len] = inst;
+                lfo_len += 1;
+            }
+        }
+        // the cables, checked
+        for (from, to) in patch.cables() {
+            if occupied & (1 << from.module.node()) == 0
+                || occupied & (1 << to.module.node()) == 0
+                || from.port as usize >= from.module.kind.outputs()
+                || to.port as usize >= to.module.kind.inputs()
+            {
+                return Err(PatchError::NoSuchPort);
+            }
+        }
+        // Kahn: a node is ready when every node feeding it has run
+        let mut step_of = [u8::MAX; NODES];
+        let mut plan = RunPlan {
+            steps: [Step {
+                module: ModuleRef::MASTER_IN,
+                inputs: [None; MAX_INPUTS],
+                out_base: 0,
+            }; MAX_STEPS],
+            len: 0,
+            lfos,
+            lfo_len: lfo_len as u8,
+            occupied,
+        };
+        let mut out_base = 0;
+        for _ in 0..count {
+            let ready = nodes[..count].iter().find(|m| {
+                step_of[m.node()] == u8::MAX
+                    && (0..m.kind.inputs()).all(|i| {
+                        patch
+                            .source(m.input(i as u8))
+                            .is_none_or(|f| step_of[f.module.node()] != u8::MAX)
+                    })
+            });
+            let Some(&m) = ready else {
+                return Err(PatchError::Cycle);
+            };
+            let s = plan.len as usize;
+            let mut inputs = [None; MAX_INPUTS];
+            for (i, input) in inputs.iter_mut().enumerate().take(m.kind.inputs()) {
+                *input = patch
+                    .source(m.input(i as u8))
+                    .map(|f| (step_of[f.module.node()], f.port));
+            }
+            plan.steps[s] = Step {
+                module: m,
+                inputs,
+                out_base: out_base as u8,
+            };
+            out_base += m.kind.outputs();
+            step_of[m.node()] = s as u8;
+            plan.len += 1;
+        }
+        Ok(plan)
+    }
+
+    /// The audio modules in the order they run.
+    pub fn steps(&self) -> &[Step] {
+        &self.steps[..self.len as usize]
+    }
+
+    /// The instances of ORB-LFO2000 in the rack, lowest first.
+    pub fn lfos(&self) -> &[u8] {
+        &self.lfos[..self.lfo_len as usize]
+    }
+
+    /// Whether `m` is in the rack.
+    pub fn contains(&self, m: ModuleRef) -> bool {
+        self.occupied & (1 << m.node()) != 0
+    }
+
+    /// The bits of [`ModuleRef::node`] of the modules in the rack.
+    pub fn occupied(&self) -> u64 {
+        self.occupied
+    }
+
+    /// The lowest-numbered instance of `kind` in the rack.
+    pub fn lowest(&self, kind: ModuleKind) -> Option<usize> {
+        (0..MAX_COPIES).find(|&i| self.contains(ModuleRef::new(kind, i as u8)))
+    }
+
+    /// The modules in the rack, by node.
+    pub fn modules(&self) -> impl Iterator<Item = ModuleRef> + '_ {
+        (0..NODES)
+            .filter(|&n| self.occupied & (1 << n) != 0)
+            .map(ModuleRef::from_node)
+    }
+}
+
+/// Everything the panel and the files give the rack (docs/modular_rack.md 3.1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RackSettings {
+    /// POWER: false is bypass (the ReBirth original bit for bit).
+    pub active: bool,
+    /// The settings of each instance: instance `n` of a kind uses `banks[n]` (7.1). The
+    /// banks' own `active` and `cables` are not read (they are the single-bank panel's, see
+    /// [`RackSettings::from_panel`]).
+    pub banks: [MasterRackSettings; MAX_COPIES],
+    pub patch: RackPatch,
+    /// The CV cables: part 1 keeps them as before, from ORB-LFO2000 #1's outputs into the
+    /// controls of the instances #1 (bank 0); per-instance addresses come with task-205.
+    pub cv: CvPatch,
+}
+
+impl Default for RackSettings {
+    /// Bypassed, the default settings in every bank, the default patch, no CV cable.
+    fn default() -> Self {
+        Self::from_panel(&MasterRackSettings::default())
+    }
+}
+
+impl RackSettings {
+    /// The settings of the single-bank panel (orb-ui, `.rbr` versions 1 and 2): the default
+    /// patch, `panel` as bank 0 (instance #1 of every kind), its POWER and its CV cables.
+    pub fn from_panel(panel: &MasterRackSettings) -> Self {
+        let mut bank = *panel;
+        bank.active = false;
+        bank.cables = CvPatch::default();
+        let mut banks = [MasterRackSettings::default(); MAX_COPIES];
+        banks[0] = bank;
+        Self {
+            active: panel.active,
+            banks,
+            patch: RackPatch::default(),
+            cv: panel.cables,
+        }
+    }
+
+    /// The bank of `m`'s instance.
+    pub fn bank(&self, m: ModuleRef) -> &MasterRackSettings {
+        &self.banks[m.inst as usize]
+    }
+
+    /// [`RackPatch::insert`].
+    pub fn insert(&mut self, kind: ModuleKind, pos: usize) -> Result<Routed, PatchError> {
+        self.patch.insert(kind, pos)
+    }
+
+    /// [`RackPatch::move_to`]: the CV cables stay.
+    pub fn move_to(&mut self, m: ModuleRef, pos: usize) -> Result<Routed, PatchError> {
+        self.patch.move_to(m, pos)
+    }
+
+    /// [`RackPatch::remove`], and the CV cables of `m` come off: those into its controls and,
+    /// for ORB-LFO2000 #1, those out of its outputs (docs/modular_rack.md 4).
+    pub fn remove(&mut self, m: ModuleRef) -> Result<(), PatchError> {
+        self.patch.remove(m)?;
+        if m.inst == 0 {
+            let unit = m.kind.unit();
+            let lfo = m.kind == ModuleKind::Lfo;
+            for from in CvOutput::all() {
+                if self
+                    .cv
+                    .cable_from(from)
+                    .is_some_and(|c| lfo || Some(c.to.param().unit) == unit)
+                {
+                    self.cv.unplug_output(from);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What the UI hands the audio thread in one command: the settings and the plan compiled from
+/// their patch, together (docs/modular_rack.md 6.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RackUpdate {
+    pub settings: RackSettings,
+    pub plan: RunPlan,
+}
+
+impl RackUpdate {
+    /// Compiles the plan of `settings.patch` (off the audio thread).
+    pub fn new(settings: RackSettings) -> Result<Self, PatchError> {
+        Ok(Self {
+            plan: RunPlan::compile(&settings.patch)?,
+            settings,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

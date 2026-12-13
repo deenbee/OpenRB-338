@@ -8,7 +8,9 @@
 //! pattern messages (task-055, a whole pattern's box included), the mod change (task-056),
 //! the preview player's startup sound, its replacement, stop and end (task-074), songs loaded over
 //! a stopped song, over a playing one (pending) and switched to by Play, the Master Rack active
-//! while playing (task-203: every unit on, CV cables, new settings twice), through the direct 44.1
+//! while playing (task-203: every unit on, CV cables, new settings twice; task-204: patch
+//! changes, insert, move, remove and hand cables, and a plan change with settings after it in
+//! one drain), through the direct 44.1
 //! kHz path and the resampled one, with stereo, mono and six-channel devices. The callback's songs
 //! play the drum machines, the 303s and every effect (the corpus song `full_mix`).
 //!
@@ -31,7 +33,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{kit, manifest, samples, send, song, tables};
 use orb_engine::master_rack::params::ParamId;
-use orb_engine::master_rack::{CvCable, CvOutput, CvPatch, MasterRackSettings};
+use orb_engine::master_rack::{
+    CvCable, CvOutput, CvPatch, MASTER_IN_KEY909, MasterRackSettings, ModuleKind, ModuleRef,
+    RackSettings, RackUpdate,
+};
 use orb_engine::samples::Sample;
 use orb_engine::song::Device;
 use orb_player::output::Output;
@@ -261,9 +266,44 @@ fn the_callback_does_not_allocate() {
     plug(&mut rack, CvOutput::SUM, "rotary.drive");
     rack.cables.unplug_input(param("limiter.enabled"));
     set(&mut rack, "vinyl.wow", 0.9);
-    send(&mut p, Command::MasterRack(Box::new(rack)));
+    let update = RackUpdate::new(RackSettings::from_panel(&rack)).unwrap();
+    send(&mut p, Command::MasterRack(Box::new(update)));
     events += render(&mut a, &mut buf, 20);
-    // no cable: the panel's settings in one pass
+    // patch changes while playing (task-204): each swaps the plan with a duck, the modules
+    // that stay keep their state, those that come in start in slots reserved up front
+    let mut rs = RackSettings::from_panel(&rack);
+    let eq2 = rs.insert(ModuleKind::Eq, 6).unwrap().module;
+    rs.banks[1].eq = rs.banks[0].eq;
+    assert!(p.set_rack(rs).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    assert!(p.snapshot().master_rack_meters.output_peak_l > 0.0);
+    let rotary = ModuleRef::new(ModuleKind::Rotary, 0);
+    rs.move_to(rotary, 2).unwrap();
+    assert!(p.set_rack(rs).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    rs.remove(ModuleRef::new(ModuleKind::Vinyl, 0)).unwrap();
+    assert!(p.set_rack(rs).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    // hand cables: the second EQ out of the chain and fed from the TR-909's bus instead
+    let from = rs.patch.disconnect(eq2.input(0)).unwrap();
+    let to = rs.patch.disconnect_output(eq2.output(0)).unwrap();
+    rs.patch.connect(from, to).unwrap();
+    rs.patch
+        .connect(ModuleRef::MASTER_IN.output(MASTER_IN_KEY909), eq2.input(0))
+        .unwrap();
+    assert!(p.set_rack(rs).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    // a plan change and settings after it in one drain: the last update wins, nothing lost
+    let limiter2 = rs.insert(ModuleKind::Limiter, 0).unwrap().module;
+    assert!(p.set_rack(rs).is_ok());
+    rs.banks[1].limiter.boost_db = 3.0;
+    assert!(p.set_rack(rs).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    rs.remove(limiter2).unwrap();
+    assert!(p.set_rack(rs).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    assert!(p.snapshot().master_rack_meters.output_peak_l > 0.0);
+    // back to the panel's default patch; no cable: the panel's settings in one pass
     rack.cables = CvPatch::default();
     assert!(p.set_master_rack(rack).is_ok());
     events += render(&mut a, &mut buf, 5);

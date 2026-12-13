@@ -20,9 +20,15 @@
 //! - Lookahead brickwall limiter and maximizer (smoothed gain, true-peak estimate)
 //! - Metering: peak, gain reduction, momentary and short-term loudness (LUFS), phase correlation
 //!
-//! Each unit is a module (`modules.rs`, docs/modular_rack.md section 1) that owns its state;
-//! [`MasterRack`] runs them in the order above as the default patch, in slices of up to 32
-//! samples, between the fixed MASTER IN (the input trim) and METERS.
+//! Each unit is a module (`modules.rs`, docs/modular_rack.md section 1) that owns its state,
+//! with up to [`MAX_COPIES`] copies of each kind and [`MAX_MODULES`] in the rack. The modules,
+//! their order and the audio cables between them are a patch ([`RackPatch`], `patch.rs`;
+//! insert, move and remove auto-route, hand cables may re-route), compiled off the audio thread
+//! into a [`RunPlan`] that [`MasterRack`] runs in slices of up to 32 samples, from the fixed
+//! MASTER IN (the input trim) to MASTER OUT and METERS. The default patch is the order above,
+//! cabled in series, and sounds as the fixed chain did. [`RackSettings`] holds the POWER, a
+//! bank of settings per instance, the patch and the CV cables; [`MasterRack::update`] takes a
+//! [`RackUpdate`] in real time (a plan change ducks the output, docs/modular_rack.md 6.3).
 //!
 //! Every knob and switch has a stable key, a range and a curve in the parameter registry
 //! ([`params`]), which also holds the CV input rule ([`params::apply_cv`]).
@@ -30,7 +36,7 @@
 //! # Modulation
 //!
 //! ORB-LFO2000 (`lfo.rs`, [`LfoUnitSettings`]) runs two LFOs whose CV outputs are patched
-//! with cables ([`CvPatch`] in [`MasterRackSettings::cables`]) into the controls of the
+//! with cables ([`CvPatch`] in [`RackSettings::cv`]) into the controls of the
 //! registry. Per control block of [`LFO_BLOCK`] samples (a grid from the start of the
 //! render) the rack computes the LFOs, builds an effective copy of the settings with
 //! [`params::apply_cv`] on each patched control (the user's settings are never written), and
@@ -46,14 +52,17 @@
 //!
 //! # Real-time rules
 //!
-//! [`MasterRack::process_stereo`] never allocates: every buffer is a fixed-size array, and the
-//! user-facing gains are smoothed per sample so moving a knob does not click.
+//! [`MasterRack::process_stereo`] and [`MasterRack::update`] never allocate: every buffer is a
+//! fixed-size array (the module slots and the port buffers are reserved on the heap by
+//! [`MasterRack::new`]), and the user-facing gains are smoothed per sample so moving a knob
+//! does not click.
 //!
 //! # Latency
 //!
-//! With the limiter enabled the output is delayed by [`LOOKAHEAD_SAMPLES`] samples, with
-//! the vinyl unit on by [`VINYL_DELAY`] more, and with ORB-Rotary on by [`ROTARY_DELAY`] more
-//! (see [`MasterRack::latency_samples`]); every other stage is zero-latency.
+//! A limiter in the path delays the audio by [`LOOKAHEAD_SAMPLES`] samples, a vinyl unit by
+//! [`VINYL_DELAY`] and an ORB-Rotary by [`ROTARY_DELAY`]; every other module is zero-latency.
+//! The rack's latency is the delay of the audio at MASTER OUT's input, summed along the cables
+//! (see [`MasterRack::latency_samples`], docs/modular_rack.md 5).
 
 use std::f64::consts::{LN_2, PI};
 
@@ -68,6 +77,7 @@ mod legacy;
 mod lfo;
 mod modules;
 pub mod params;
+mod patch;
 mod rotary;
 
 pub use classcomp::{
@@ -79,12 +89,16 @@ pub use lfo::{
     SYNC_DIVISIONS, SYNC_QUARTER, SyncDivision, TICKS_PER_BAR, Waveform,
 };
 use modules::{
-    BitcrushModule, ClassCompModule, CompressorModule, DEFAULT_PATCH, EqModule, LfoModule,
-    LimiterModule, MasterInModule, MetersModule, ModuleAcc, ModuleKind, OutAcc, RackModule,
-    RotaryModule, SILENCE, SLICE, SaturationModule, SliceCtx, StereoBuf, StereoModule,
-    SubCleanModule, VinylModule, run_module,
+    BitcrushModule, ClassCompModule, CompressorModule, EqModule, LfoModule, LimiterModule,
+    MasterInModule, MetersModule, ModuleAcc, OutAcc, RackModule, RotaryModule, SILENCE, SLICE,
+    SaturationModule, SliceCtx, StereoBuf, StereoModule, SubCleanModule, VinylModule, run_module,
 };
 use params::{CvHold, ParamId};
+pub use patch::{
+    DEFAULT_PATCH, MASTER_IN_KEY808, MASTER_IN_KEY909, MASTER_IN_MIX, MAX_BUFS, MAX_COPIES,
+    MAX_INPUTS, MAX_MODULES, MAX_OUTPUTS, MAX_STEPS, ModuleKind, ModuleRef, NODES, PortRef,
+    RackPatch, RackSettings, RackUpdate, Routed, RunPlan, Step,
+};
 pub use rotary::{
     AUTO_JITTER_S, AUTO_MAX_S, AUTO_MIN_S, DRUM_FAST_HZ, DRUM_SLOW_HZ, HORN_FAST_HZ, HORN_SLOW_HZ,
     ROTARY_DELAY, RotarySettings, RotorSpeed, trim_factor,
@@ -115,10 +129,14 @@ const LUFS_SUB_BLOCK: usize = 4_410;
 const LUFS_RING: usize = 30;
 /// Loudness meter floor in LUFS.
 const LUFS_FLOOR: f64 = -70.0;
-/// The length of the sidechain key's delay line: above the vinyl unit's and ORB-Rotary's
-/// delays together.
-const KEY_LINE: usize = 256;
-const _: () = assert!(VINYL_DELAY + ROTARY_DELAY < KEY_LINE);
+/// The length of a compensation line (docs/modular_rack.md 5.6): ORB-ClassComp's key line,
+/// above the longest path a patch can have (four vinyl units, four ORB-Rotary and four
+/// limiters in series).
+const COMP_LINE: usize = 2048;
+const _: () = assert!(MAX_COPIES * (VINYL_DELAY + ROTARY_DELAY + LOOKAHEAD_SAMPLES) < COMP_LINE);
+/// The duck of a plan change (docs/modular_rack.md 6.3): this many samples fade out with the
+/// old plan, then as many fade in with the new one.
+pub const SWAP_FADE: usize = 64;
 /// Peak level of the sine whose RMS the saturator keeps unchanged (about -10 dBFS), so turning
 /// Drive up adds harmonics without making the program louder.
 const SAT_REFERENCE: f64 = 0.3;
@@ -535,7 +553,13 @@ pub fn crush_sample(x: f64, levels: f64, sine: bool) -> f64 {
     }
 }
 
-/// Overall Master Rack Settings.
+/// The settings of one instance of each unit: a bank of [`RackSettings`] (docs/modular_rack.md
+/// 7.1), and the single-bank panel of orb-ui and the `.rbr` versions 1 and 2
+/// ([`RackSettings::from_panel`]).
+///
+/// `active` and `cables` are the panel's only: the rack reads the POWER and the CV cables from
+/// [`RackSettings`], never from a bank (they leave this type once orb-ui holds
+/// [`RackSettings`], task-206/207).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MasterRackSettings {
     /// Global Master Power: false = Bypass (100% clean ReBirth original).
@@ -579,35 +603,69 @@ impl Default for MasterRackSettings {
     }
 }
 
-/// Which of the units that delay the audio are in the signal path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DelayPaths {
-    pub vinyl: bool,
-    pub rotary: bool,
-    pub limiter: bool,
-}
-
 /// The ON switches whose units delay the audio (the vinyl unit, ORB-Rotary, the limiter).
 const DELAY_SWITCH_KEYS: [&str; 3] = ["vinyl.enabled", "rotary.enabled", "limiter.enabled"];
 
-impl MasterRackSettings {
-    /// The units that delay the audio and are in the path: those that are on, and those whose
-    /// ON switch a CV cable drives. Such a unit stays in the path while the cable switches it
-    /// off (its dry signal goes through the same delay), so a cable never moves the timeline:
-    /// the rack's latency, the sidechain key's delay and the export's compensation stay put.
-    pub fn delay_paths(&self) -> DelayPaths {
-        let mut cabled = [false; 3];
-        for c in self.cables.cables() {
-            let key = c.to.key();
-            for (flag, k) in cabled.iter_mut().zip(DELAY_SWITCH_KEYS) {
-                *flag |= key == k;
+/// Per kind, whether a CV cable of `cv` drives the ON switch of its instance #1 (the cables
+/// address bank 0, [`RackSettings::cv`]), for the kinds that delay the audio. Such a module
+/// stays in the path while the cable switches it off (its dry signal goes through the same
+/// delay), so a cable never moves the timeline: the rack's latency, the sidechain key's delay
+/// and the export's compensation stay put (docs/modular_rack.md 5.3).
+fn on_cabled(cv: &CvPatch) -> [bool; ModuleKind::COUNT] {
+    let mut cabled = [false; ModuleKind::COUNT];
+    for c in cv.cables() {
+        let key = c.to.key();
+        for (kind, k) in [ModuleKind::Vinyl, ModuleKind::Rotary, ModuleKind::Limiter]
+            .into_iter()
+            .zip(DELAY_SWITCH_KEYS)
+        {
+            cabled[kind.index()] |= key == k;
+        }
+    }
+    cabled
+}
+
+/// The timeline of a plan (docs/modular_rack.md 5.1, for a patch without parallel paths):
+/// per step, whether its module is in the path and `A`, the latency of the audio at its input
+/// (ORB-ClassComp's key waits that long, 5.2); and the rack's latency, `L_in(MASTER OUT)`.
+#[derive(Debug, Clone, Copy)]
+struct Timeline {
+    in_path: [bool; MAX_STEPS],
+    at_input: [usize; MAX_STEPS],
+    latency: usize,
+}
+
+impl Timeline {
+    fn new(plan: &RunPlan, banks: &[MasterRackSettings; MAX_COPIES], cv: &CvPatch) -> Self {
+        let cabled = on_cabled(cv);
+        let mut t = Timeline {
+            in_path: [false; MAX_STEPS],
+            at_input: [0; MAX_STEPS],
+            latency: 0,
+        };
+        let mut l_out = [0usize; MAX_STEPS];
+        for (s, step) in plan.steps().iter().enumerate() {
+            let m = step.module;
+            // `A`: the largest latency over the inputs with a cable (one input in part 1)
+            let a = step
+                .inputs
+                .iter()
+                .flatten()
+                .map(|&(src, _)| l_out[src as usize])
+                .max()
+                .unwrap_or(0);
+            let in_path = m.kind.in_path(
+                &banks[m.inst as usize],
+                m.inst == 0 && cabled[m.kind.index()],
+            );
+            t.in_path[s] = in_path;
+            t.at_input[s] = a;
+            l_out[s] = a + if in_path { m.kind.latency() } else { 0 };
+            if m.kind == ModuleKind::MasterOut {
+                t.latency = a;
             }
         }
-        DelayPaths {
-            vinyl: VinylModule::in_path(self, cabled[0]),
-            rotary: RotaryModule::in_path(self, cabled[1]),
-            limiter: LimiterModule::in_path(self, cabled[2]),
-        }
+        t
     }
 }
 
@@ -653,6 +711,78 @@ pub struct MasterRackMeters {
     /// effective normalized value (0.0 to 1.0 on its curve) in the last control block, for
     /// the rings on the front knobs. `None` for a jack without a cable.
     pub cv: [Option<CvMeter>; CvOutput::COUNT],
+    /// Each module instance's meters (docs/modular_rack.md 1.5). The fields above that are a
+    /// module's (`compressor_gr_db`, `limiter_gr_db`, `vinyl_turn`, `crush_peak`,
+    /// `classcomp_gr_db`, `rotary_*`, `lfo`, `lfo_sum`, `cv`) are those of the lowest-numbered
+    /// instance of its kind in the rack (their defaults when there is none).
+    pub modules: ModuleMeters,
+}
+
+/// The meters of every module instance: per kind, an array by instance (`[0]` is #1). An
+/// instance that is not in the rack reads its default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModuleMeters {
+    /// Largest gain reduction of the last block, in dB (positive).
+    pub compressor_gr_db: [f32; MAX_COPIES],
+    pub classcomp_gr_db: [f32; MAX_COPIES],
+    pub limiter_gr_db: [f32; MAX_COPIES],
+    /// Peak (linear) of the bitcrusher's crushed signal in the last block.
+    pub crush_peak: [f32; MAX_COPIES],
+    /// Where the vinyl unit's record is in its turn (0.0 to 1.0).
+    pub vinyl_turn: [f32; MAX_COPIES],
+    pub rotary: [RotaryMeter; MAX_COPIES],
+    pub lfo: [LfoMeter; MAX_COPIES],
+}
+
+impl Default for ModuleMeters {
+    fn default() -> Self {
+        Self {
+            compressor_gr_db: [0.0; MAX_COPIES],
+            classcomp_gr_db: [0.0; MAX_COPIES],
+            limiter_gr_db: [0.0; MAX_COPIES],
+            crush_peak: [0.0; MAX_COPIES],
+            vinyl_turn: [0.0; MAX_COPIES],
+            rotary: [RotaryMeter::default(); MAX_COPIES],
+            lfo: [LfoMeter::default(); MAX_COPIES],
+        }
+    }
+}
+
+/// One ORB-Rotary's rotors ([`MasterRackMeters::rotary_horn`] and the fields after it).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RotaryMeter {
+    pub horn: f32,
+    pub drum: f32,
+    pub fast: bool,
+}
+
+impl Default for RotaryMeter {
+    fn default() -> Self {
+        Self {
+            horn: 0.0,
+            drum: 0.25,
+            fast: false,
+        }
+    }
+}
+
+/// One ORB-LFO2000's outputs ([`MasterRackMeters::lfo`], `lfo_sum` and `cv`). Only #1 has
+/// cables in part 1 ([`RackSettings::cv`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LfoMeter {
+    pub out: [f32; 2],
+    pub sum: f32,
+    pub cv: [Option<CvMeter>; CvOutput::COUNT],
+}
+
+impl Default for LfoMeter {
+    fn default() -> Self {
+        Self {
+            out: [0.0; 2],
+            sum: 0.0,
+            cv: [None; CvOutput::COUNT],
+        }
+    }
 }
 
 /// A modulated control in [`MasterRackMeters::cv`].
@@ -686,6 +816,7 @@ impl Default for MasterRackMeters {
             rotary_horn: 0.0,
             rotary_drum: 0.25,
             rotary_fast: false,
+            modules: ModuleMeters::default(),
         }
     }
 }
@@ -1399,15 +1530,169 @@ impl Vinyl {
 }
 
 /// The meters' accumulators over one call (its control blocks and slices add to them in
-/// order): MASTER IN's IN peaks, METERS' and each metered module's.
-#[derive(Debug, Clone, Copy, Default)]
+/// order): MASTER IN's IN peaks, METERS' and each module instance's, by node.
+#[derive(Debug, Clone, Copy)]
 struct Acc {
     input_peak: [f32; 2],
     out: OutAcc,
-    compressor: ModuleAcc,
-    limiter: ModuleAcc,
-    bitcrush: ModuleAcc,
-    classcomp: ModuleAcc,
+    modules: [ModuleAcc; NODES],
+}
+
+impl Default for Acc {
+    fn default() -> Self {
+        Self {
+            input_peak: [0.0; 2],
+            out: OutAcc::default(),
+            modules: [ModuleAcc::default(); NODES],
+        }
+    }
+}
+
+/// The duck of a plan change (docs/modular_rack.md 6.3): fading out the old plan, or in the
+/// new one, `k` samples done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Duck {
+    None,
+    Out(usize),
+    In(usize),
+}
+
+/// The gain of sample `j` (0-based) of a [`SWAP_FADE`] fade: a raised cosine from 1 to 0
+/// (`out`) or from 0 to 1. The two are mirror images, so a fade turned around halfway
+/// continues from the same gain: [`duck_turn`] maps `Out(k)` to `In(SWAP_FADE - 1 - k)` and
+/// back, whose first sample repeats the last gain applied.
+fn duck_gain(out: bool, j: usize) -> f64 {
+    let g = 0.5 * (1.0 + (PI * (j + 1) as f64 / SWAP_FADE as f64).cos());
+    if out { g } else { 1.0 - g }
+}
+
+/// The position of a fade turned around after `k` samples: `duck_gain(!out, duck_turn(k))`
+/// equals `duck_gain(out, k - 1)`, the last gain applied (`1 - g(63 - k) = g(k - 1)`, since
+/// `cos(π - x) = -cos x`). A fade out ended (`k` = [`SWAP_FADE`], gain 0, the swap not yet
+/// done) turns into the start of the fade in.
+fn duck_turn(k: usize) -> usize {
+    (SWAP_FADE - 1).saturating_sub(k)
+}
+
+/// The slots of the movable modules: an array per kind, by instance, reserved whole on the
+/// heap (docs/modular_rack.md 1.3 and 6.5). A module is always its slot `(kind, instance)`, so
+/// it keeps its state across any patch change (6.4).
+#[derive(Debug, Clone)]
+struct Slots {
+    lfo: Box<[LfoModule; MAX_COPIES]>,
+    sub_clean: Box<[SubCleanModule; MAX_COPIES]>,
+    eq: Box<[EqModule; MAX_COPIES]>,
+    stereo: Box<[StereoModule; MAX_COPIES]>,
+    vinyl: Box<[VinylModule; MAX_COPIES]>,
+    bitcrush: Box<[BitcrushModule; MAX_COPIES]>,
+    rotary: Box<[RotaryModule; MAX_COPIES]>,
+    saturation: Box<[SaturationModule; MAX_COPIES]>,
+    compressor: Box<[CompressorModule; MAX_COPIES]>,
+    classcomp: Box<[ClassCompModule; MAX_COPIES]>,
+    limiter: Box<[LimiterModule; MAX_COPIES]>,
+}
+
+/// `MAX_COPIES` fresh modules, built on the heap.
+fn slots<M: Clone + Default>() -> Box<[M; MAX_COPIES]> {
+    vec![M::default(); MAX_COPIES]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!())
+}
+
+/// Runs `$body` with `$x` bound to the slot of the movable module `$m` (nothing for a fixed
+/// kind).
+macro_rules! with_slot {
+    ($slots:expr, $m:expr, $x:ident => $body:expr) => {{
+        let i = $m.inst as usize;
+        match $m.kind {
+            ModuleKind::MasterIn | ModuleKind::MasterOut => {}
+            ModuleKind::Lfo => {
+                let $x = &mut $slots.lfo[i];
+                $body
+            }
+            ModuleKind::SubClean => {
+                let $x = &mut $slots.sub_clean[i];
+                $body
+            }
+            ModuleKind::Eq => {
+                let $x = &mut $slots.eq[i];
+                $body
+            }
+            ModuleKind::Stereo => {
+                let $x = &mut $slots.stereo[i];
+                $body
+            }
+            ModuleKind::Vinyl => {
+                let $x = &mut $slots.vinyl[i];
+                $body
+            }
+            ModuleKind::Bitcrush => {
+                let $x = &mut $slots.bitcrush[i];
+                $body
+            }
+            ModuleKind::Rotary => {
+                let $x = &mut $slots.rotary[i];
+                $body
+            }
+            ModuleKind::Saturation => {
+                let $x = &mut $slots.saturation[i];
+                $body
+            }
+            ModuleKind::Compressor => {
+                let $x = &mut $slots.compressor[i];
+                $body
+            }
+            ModuleKind::ClassComp => {
+                let $x = &mut $slots.classcomp[i];
+                $body
+            }
+            ModuleKind::Limiter => {
+                let $x = &mut $slots.limiter[i];
+                $body
+            }
+        }
+    }};
+}
+
+impl Slots {
+    fn new() -> Self {
+        Self {
+            lfo: slots(),
+            sub_clean: slots(),
+            eq: slots(),
+            stereo: slots(),
+            vinyl: slots(),
+            bitcrush: slots(),
+            rotary: slots(),
+            saturation: slots(),
+            compressor: slots(),
+            classcomp: slots(),
+            limiter: slots(),
+        }
+    }
+
+    /// Back to a fresh module, keeping the filters' coefficients.
+    fn reset(&mut self, m: ModuleRef) {
+        with_slot!(self, m, x => x.reset())
+    }
+
+    fn set_filters(&mut self, m: ModuleRef, bank: &MasterRackSettings, force: bool) {
+        with_slot!(self, m, x => x.set_filters(bank, force))
+    }
+
+    /// One slice of the movable module `m` from `src` into `dst`.
+    fn process(
+        &mut self,
+        m: ModuleRef,
+        ctx: &SliceCtx,
+        bank: &MasterRackSettings,
+        src: &StereoBuf,
+        dst: &mut StereoBuf,
+        acc: &mut ModuleAcc,
+    ) {
+        with_slot!(self, m, x => run_module(x, ctx, bank, src, dst, acc))
+    }
 }
 
 /// Where the song is for the offline path ([`process_interleaved_i16_keyed`]): its tempo
@@ -1443,7 +1728,10 @@ impl SongTransport {
 /// The stateful Master Rack processor.
 #[derive(Debug, Clone)]
 pub struct MasterRack {
-    pub settings: MasterRackSettings,
+    /// The settings the rack runs with. Its patch is the one the plan was compiled from: set a
+    /// bank or the POWER here, but change the patch through [`MasterRack::set_settings`] or
+    /// [`MasterRack::update`].
+    pub settings: RackSettings,
     pub meters: MasterRackMeters,
     /// Whether the transport plays: the vinyl unit's record turns and makes its noise only
     /// then. The player sets it every call; an offline render leaves it true.
@@ -1457,54 +1745,53 @@ pub struct MasterRack {
 
     /// The samples left in the current control block (0: a block starts with the next sample).
     ctl_left: usize,
-    /// The effective settings of the current control block, when cables are plugged.
-    eff: MasterRackSettings,
+    /// The effective banks of the current control block, when cables are plugged, and the
+    /// cables they were made with (which say what is in the path until the next block, as
+    /// the fixed chain's effective copy did).
+    eff: [MasterRackSettings; MAX_COPIES],
+    eff_cv: CvPatch,
     eff_valid: bool,
     /// Whether the transport played in the last call (play from the start resets the LFOs).
     was_playing: bool,
 
-    // The modules (docs/modular_rack.md section 1): the fixed MASTER IN and METERS, and one
-    // of each movable unit, run as the default patch (`modules::DEFAULT_PATCH`)
+    /// The plan compiled from `settings.patch`.
+    plan: RunPlan,
+    /// A plan change waiting for the end of the duck's fade out (docs/modular_rack.md 6.3).
+    next: Option<RackUpdate>,
+    duck: Duck,
+
+    // The modules (docs/modular_rack.md section 1): the fixed MASTER IN and METERS, the slots
+    // of the movable ones, and a buffer per output of a step
     master_in: MasterInModule,
     metering: MetersModule,
-    lfo: LfoModule,
-    sub_clean: SubCleanModule,
-    eq: EqModule,
-    stereo: StereoModule,
-    vinyl: VinylModule,
-    bitcrush: BitcrushModule,
-    rotary: RotaryModule,
-    saturation: SaturationModule,
-    compressor: CompressorModule,
-    classcomp: ClassCompModule,
-    limiter: LimiterModule,
+    slots: Slots,
+    bufs: Box<[StereoBuf; MAX_BUFS]>,
 }
 
 impl Default for MasterRack {
     fn default() -> Self {
+        let settings = RackSettings::default();
         let mut rack = Self {
-            settings: MasterRackSettings::default(),
+            settings,
             meters: MasterRackMeters::default(),
             transport_playing: true,
             song_tempo: 120_000,
             song_ticks: 0.0,
             ctl_left: 0,
-            eff: MasterRackSettings::default(),
+            eff: settings.banks,
+            eff_cv: settings.cv,
             eff_valid: false,
             was_playing: false,
+            plan: RunPlan::default(),
+            next: None,
+            duck: Duck::None,
             master_in: MasterInModule::default(),
             metering: MetersModule::default(),
-            lfo: LfoModule::default(),
-            sub_clean: SubCleanModule::default(),
-            eq: EqModule::default(),
-            stereo: StereoModule::default(),
-            vinyl: VinylModule::default(),
-            bitcrush: BitcrushModule::default(),
-            rotary: RotaryModule::default(),
-            saturation: SaturationModule::default(),
-            compressor: CompressorModule::default(),
-            classcomp: ClassCompModule::default(),
-            limiter: LimiterModule::default(),
+            slots: Slots::new(),
+            bufs: vec![SILENCE; MAX_BUFS]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap_or_else(|_| unreachable!()),
         };
         rack.recalculate_filters();
         rack
@@ -1512,40 +1799,137 @@ impl Default for MasterRack {
 }
 
 impl MasterRack {
+    /// A rack with the default settings (bypassed, the default patch), its memory reserved.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// The delay the rack adds to the audio, in samples, while the rack is active: the limiter's
-    /// lookahead when the limiter is on, plus [`VINYL_DELAY`] when the vinyl unit is on and
-    /// [`ROTARY_DELAY`] when ORB-Rotary is. A unit whose ON switch a CV cable drives counts as
-    /// on ([`MasterRackSettings::delay_paths`]): the latency stays the same while it toggles.
+    /// A rack with `settings`: the plan compiled, the filters computed (off the audio thread;
+    /// the offline export's way).
+    pub fn with_settings(settings: RackSettings) -> Result<Self, PatchError> {
+        let mut rack = Self::new();
+        rack.set_settings(settings)?;
+        Ok(rack)
+    }
+
+    /// Takes `settings` now, without a duck: compiles its plan (the modules that come in start
+    /// fresh, those that stay keep their state) and recalculates the filters. Off the audio
+    /// thread; the audio thread takes a [`RackUpdate`] ([`MasterRack::update`]).
+    pub fn set_settings(&mut self, settings: RackSettings) -> Result<(), PatchError> {
+        let update = RackUpdate::new(settings)?;
+        self.next = None;
+        self.duck = Duck::None;
+        self.swap_in(&update);
+        Ok(())
+    }
+
+    /// The plan the rack runs.
+    pub fn plan(&self) -> &RunPlan {
+        &self.plan
+    }
+
+    /// Takes `u` in real time, without allocating (docs/modular_rack.md 6.3). Every update
+    /// replaces the one pending: the UI always sends the whole state, so the last one wins for
+    /// the settings and the plan together.
+    ///
+    /// - The same plan: only the settings, now (copy, recalculate the filters), without a duck;
+    ///   also when a plan change and its undo arrive one after the other.
+    /// - Another plan with the rack on before and after: the next call fades out the old plan over
+    ///   [`SWAP_FADE`] samples, swaps, and fades in the new one over as many.
+    /// - Another plan with the rack bypassed before or after: no output of the rack to duck, the
+    ///   swap is now.
+    pub fn update(&mut self, u: &RackUpdate) {
+        if u.plan == self.plan {
+            self.next = None;
+            // a fade out under way turns around (a fade in goes on)
+            if let Duck::Out(k) = self.duck {
+                self.duck = if k == 0 {
+                    Duck::None
+                } else {
+                    Duck::In(duck_turn(k))
+                };
+            }
+            self.take_settings(&u.settings);
+            self.recalculate_filters();
+        } else if self.settings.active && u.settings.active {
+            self.next = Some(*u);
+            self.duck = match self.duck {
+                Duck::None => Duck::Out(0),
+                Duck::Out(k) => Duck::Out(k),
+                Duck::In(k) => Duck::Out(duck_turn(k)),
+            };
+        } else {
+            self.next = None;
+            self.duck = Duck::None;
+            self.swap_in(u);
+        }
+    }
+
+    /// Takes new settings. Within a control block with cables, bank #1 keeps the block's
+    /// effective copy until the next block (at most [`LFO_BLOCK`] samples), as the fixed chain
+    /// always did for a settings change; the cables only modulate bank #1, so the effective
+    /// copies of the other banks are the new banks at once (a module coming in with a plan
+    /// change runs with its new bank from its first sample).
+    fn take_settings(&mut self, s: &RackSettings) {
+        self.settings = *s;
+        self.eff[1..].copy_from_slice(&s.banks[1..]);
+    }
+
+    /// Whether a plan change waits for its duck.
+    pub fn swap_pending(&self) -> bool {
+        self.next.is_some()
+    }
+
+    /// Runs `u`: the plan and the settings; the slots that come into the rack start fresh
+    /// (reset, filters computed, primed on their first slice), the others keep their state.
+    fn swap_in(&mut self, u: &RackUpdate) {
+        let entering = u.plan.occupied() & !self.plan.occupied();
+        self.plan = u.plan;
+        self.take_settings(&u.settings);
+        for m in self.plan.modules() {
+            if entering & (1 << m.node()) != 0 {
+                self.slots.reset(m);
+                if m == ModuleRef::new(ModuleKind::Lfo, 0) {
+                    // its cables start over too
+                    self.eff_valid = false;
+                }
+            }
+        }
+        self.recalculate_filters();
+    }
+
+    /// The delay the rack adds to the audio, in samples, while the rack is active: the delay
+    /// of the audio at MASTER OUT's input, summed along the cables over the modules that delay
+    /// (a limiter [`LOOKAHEAD_SAMPLES`], a vinyl unit [`VINYL_DELAY`], an ORB-Rotary
+    /// [`ROTARY_DELAY`]) and are in the path. A module whose ON switch a CV cable drives counts
+    /// as on: the latency stays the same while it toggles (docs/modular_rack.md 5).
     pub fn latency_samples(&self) -> usize {
         let s = &self.settings;
         if !s.active {
             return 0;
         }
-        let p = s.delay_paths();
-        let limiter = if p.limiter { LimiterModule::LATENCY } else { 0 };
-        let vinyl = if p.vinyl { VinylModule::LATENCY } else { 0 };
-        let rotary = if p.rotary { RotaryModule::LATENCY } else { 0 };
-        limiter + vinyl + rotary
+        let cv = if self.patched() {
+            s.cv
+        } else {
+            CvPatch::default()
+        };
+        Timeline::new(&self.plan, &s.banks, &cv).latency
     }
 
     /// Reset all internal filter memories, delay lines, envelopes and meters (every module's
-    /// state; the filters keep their coefficients).
+    /// state; the filters keep their coefficients). A plan change waiting for its duck is
+    /// taken now.
     pub fn reset(&mut self) {
+        if let Some(u) = self.next.take() {
+            self.swap_in(&u);
+        }
+        self.duck = Duck::None;
         self.master_in.reset();
-        self.sub_clean.reset();
-        self.eq.reset();
-        self.stereo.reset();
-        self.vinyl.reset();
-        self.bitcrush.reset();
-        self.rotary.reset();
-        self.saturation.reset();
-        self.compressor.reset();
-        self.classcomp.reset();
-        self.limiter.reset();
+        for kind in ModuleKind::MOVABLE {
+            for inst in 0..MAX_COPIES as u8 {
+                self.slots.reset(ModuleRef::new(kind, inst));
+            }
+        }
         self.metering.reset();
         self.meters = MasterRackMeters::default();
         self.reset_modulation();
@@ -1555,26 +1939,34 @@ impl MasterRack {
     /// Back to the start of a render for ORB-LFO2000 and the cables: the LFOs, the control
     /// block grid and the CV inputs' state.
     fn reset_modulation(&mut self) {
-        self.lfo.reset_modulation();
+        for lfo in self.slots.lfo.iter_mut() {
+            lfo.reset_modulation();
+        }
         self.ctl_left = 0;
         self.eff_valid = false;
     }
 
     /// Recompute all filter coefficients from current settings.
     pub fn recalculate_filters(&mut self) {
-        let s = self.settings;
-        self.set_filters(&s, true);
+        let banks = self.settings.banks;
+        self.set_filters(&banks, true);
         self.metering.set_filters();
     }
 
-    /// Sets the coefficients of the filters `s` sets (sub clean, the EQ's cuts and bands, bass
-    /// mono, the compressor's sidechain), keeping their state: all of them with `force`, else
-    /// only those whose parameters differ from the ones each module computed them for.
-    fn set_filters(&mut self, s: &MasterRackSettings, force: bool) {
-        self.sub_clean.set_filters(s, force);
-        self.eq.set_filters(s, force);
-        self.stereo.set_filters(s, force);
-        self.compressor.set_filters(s, force);
+    /// Sets the coefficients of the filters of the modules in the rack (sub clean, the EQ's
+    /// cuts and bands, bass mono, the compressor's sidechain) from their banks, keeping their
+    /// state: all of them with `force`, else only those whose parameters differ from the ones
+    /// each module computed them for.
+    fn set_filters(&mut self, banks: &[MasterRackSettings; MAX_COPIES], force: bool) {
+        for m in self.plan.modules() {
+            self.slots.set_filters(m, &banks[m.inst as usize], force);
+        }
+    }
+
+    /// Whether the CV cables run: there are some, and ORB-LFO2000 #1, whose outputs they leave,
+    /// is in the rack.
+    fn patched(&self) -> bool {
+        !self.settings.cv.is_empty() && self.plan.lfos().first() == Some(&0)
     }
 
     /// Starts a control block `offset` samples into the call: the LFOs' outputs, and with
@@ -1586,39 +1978,50 @@ impl MasterRack {
             let per_sample = self.song_tempo as f64 * crate::seq::TEMPO_STEP / 64.0;
             ticks += offset as f64 * per_sample;
         }
-        if !patched {
-            self.lfo.settings = self.settings.lfo;
+        let mut out1 = [0.0; 2];
+        for &inst in self.plan.lfos() {
+            let i = inst as usize;
+            let lfo = &mut self.slots.lfo[i];
+            if !(patched && i == 0) {
+                lfo.settings = self.settings.banks[i].lfo;
+            }
+            let out = lfo.step(ticks);
+            let meter = &mut self.meters.modules.lfo[i];
+            meter.out = out.map(|v| v as f32);
+            meter.sum = CvOutput::SUM.value(out) as f32;
+            if i == 0 {
+                out1 = out;
+            }
         }
-        let out = self.lfo.step(ticks);
-        self.meters.lfo = out.map(|v| v as f32);
-        self.meters.lfo_sum = CvOutput::SUM.value(out) as f32;
+        let cv_meters = &mut self.meters.modules.lfo[0].cv;
         if patched {
-            let base = self.settings;
-            let mut eff = base;
-            let lfo = &mut self.lfo;
-            for (i, slot) in base.cables.slots().iter().enumerate() {
+            let base = self.settings.banks[0];
+            let mut eff = self.settings.banks;
+            let lfo = &mut self.slots.lfo[0];
+            for (i, slot) in self.settings.cv.slots().iter().enumerate() {
                 if lfo.cv_cables[i].map(|c| (c.from, c.to)) != slot.map(|c| (c.from, c.to)) {
                     // a new cable (or none): its input starts fresh
                     lfo.cv_hold[i].reset();
                 }
                 lfo.cv_cables[i] = *slot;
-                self.meters.cv[i] = slot.map(|c| {
-                    let cv = c.from.value(out);
+                cv_meters[i] = slot.map(|c| {
+                    let cv = c.from.value(out1);
                     let v = params::apply_cv(&base, c.to, cv, c.trim as f64, &mut lfo.cv_hold[i]);
                     let p = c.to.param();
-                    p.set(&mut eff, v);
+                    p.set(&mut eff[0], v);
                     CvMeter {
                         to: c.to,
-                        norm: p.get_norm(&eff) as f32,
+                        norm: p.get_norm(&eff[0]) as f32,
                     }
                 });
             }
             self.set_filters(&eff, false);
-            self.lfo.settings = eff.lfo;
+            self.slots.lfo[0].settings = eff[0].lfo;
             self.eff = eff;
+            self.eff_cv = self.settings.cv;
             self.eff_valid = true;
         } else {
-            self.meters.cv = [None; CvOutput::COUNT];
+            *cv_meters = [None; CvOutput::COUNT];
             self.eff_valid = false;
         }
         self.ctl_left = LFO_BLOCK;
@@ -1646,6 +2049,11 @@ impl MasterRack {
         if !self.settings.active {
             return;
         }
+        debug_assert_eq!(
+            RunPlan::compile(&self.settings.patch).as_ref(),
+            Ok(&self.plan),
+            "the patch changed without its plan (MasterRack::set_settings)"
+        );
         // play from the start: the LFOs and the CV inputs start over, as a render does
         if self.transport_playing && !self.was_playing && self.song_ticks <= 0.0 {
             self.reset_modulation();
@@ -1653,7 +2061,58 @@ impl MasterRack {
         self.was_playing = self.transport_playing;
         let n = left.len();
         let mut acc = Acc::default();
-        if self.settings.cables.is_empty() {
+        // the call in parts: one, or around the duck's fades and the swap
+        let mut o = 0;
+        loop {
+            if let Duck::Out(k) = self.duck
+                && k >= SWAP_FADE
+            {
+                // faded out: the new plan comes in, and fades in
+                if let Some(u) = self.next.take() {
+                    self.swap_in(&u);
+                }
+                self.duck = Duck::In(0);
+            }
+            let fade = match self.duck {
+                Duck::None => None,
+                Duck::Out(k) => Some((true, k)),
+                Duck::In(k) => Some((false, k)),
+            };
+            let end = fade.map_or(n, |(_, k)| (o + SWAP_FADE - k).min(n));
+            let part = |k: &[f32]| -> std::ops::Range<usize> { o.min(k.len())..end.min(k.len()) };
+            let key_part = key.map(|[a, b]| [&a[part(a)], &b[part(b)]]);
+            self.process_part(&mut left[o..end], &mut right[o..end], key_part, &mut acc);
+            if let Some((out, k)) = fade {
+                for (j, i) in (o..end).enumerate() {
+                    let g = duck_gain(out, k + j);
+                    left[i] = (left[i] as f64 * g) as f32;
+                    right[i] = (right[i] as f64 * g) as f32;
+                }
+                let k = k + (end - o);
+                self.duck = match (out, k >= SWAP_FADE) {
+                    (true, _) => Duck::Out(k),
+                    (false, false) => Duck::In(k),
+                    (false, true) => Duck::None,
+                };
+            }
+            o = end;
+            if o >= n {
+                break;
+            }
+        }
+        self.finish_meters(&acc, n);
+    }
+
+    /// One part of a call: the control blocks and the audio over `left` and `right`.
+    fn process_part(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        key: Option<[&[f32]; 2]>,
+        acc: &mut Acc,
+    ) {
+        let n = left.len();
+        if !self.patched() {
             // no cable: the LFOs only move on (for their LEDs), and the audio is the panel's,
             // in one pass over the call as before the modulation existed
             self.eff_valid = false;
@@ -1666,16 +2125,16 @@ impl MasterRack {
                 self.ctl_left -= m;
                 o += m;
             }
-            let s = self.settings;
-            self.run(left, right, key, &s, &mut acc);
+            self.run(left, right, key, false, acc);
         } else {
             if !self.eff_valid {
                 // the cables were just plugged: a control block starts now, the LFOs with the
                 // panel's controls
                 self.ctl_left = 0;
-                self.lfo.settings = self.settings.lfo;
+                let lfo = &mut self.slots.lfo[0];
+                lfo.settings = self.settings.banks[0].lfo;
                 // every cable is new: no switch or step state from an earlier patch
-                self.lfo.forget_cables();
+                lfo.forget_cables();
             }
             let mut o = 0;
             while o < n {
@@ -1686,43 +2145,52 @@ impl MasterRack {
                 let part =
                     |k: &[f32]| -> std::ops::Range<usize> { o.min(k.len())..(o + m).min(k.len()) };
                 let key_part = key.map(|[a, b]| [&a[part(a)], &b[part(b)]]);
-                let s = self.eff;
                 self.run(
                     &mut left[o..o + m],
                     &mut right[o..o + m],
                     key_part,
-                    &s,
-                    &mut acc,
+                    true,
+                    acc,
                 );
                 self.ctl_left -= m;
                 o += m;
             }
         }
-        self.finish_meters(&acc, n);
     }
 
-    /// The rack's audio over `left` and `right` with the settings `s` (the panel's, or a
-    /// control block's effective ones), adding to the meters' accumulators.
+    /// The rack's audio over `left` and `right`: the plan's steps slice by slice, each module
+    /// with its bank (the panel's, or with `effective` the control block's), adding to the
+    /// meters' accumulators.
     fn run(
         &mut self,
         left: &mut [f32],
         right: &mut [f32],
         key: Option<[&[f32]; 2]>,
-        s: &MasterRackSettings,
+        effective: bool,
         acc: &mut Acc,
     ) {
-        let s = *s;
-        // the units in the path: those on, and those a cable switches (a cable never changes
-        // the delay; with no cable these are the ON switches)
-        let paths = s.delay_paths();
-        // the key waits as long as the audio does before ORB-ClassComp: in the default patch,
-        // the vinyl unit's and ORB-Rotary's delays
-        let key_delay = if paths.vinyl { VinylModule::LATENCY } else { 0 }
-            + if paths.rotary {
-                RotaryModule::LATENCY
-            } else {
-                0
-            };
+        let Self {
+            settings,
+            eff,
+            eff_cv,
+            plan,
+            master_in,
+            metering,
+            slots,
+            bufs,
+            transport_playing,
+            ..
+        } = self;
+        // the panel's banks without cables running, else the control block's with its cables
+        let none = CvPatch::default();
+        let (banks, cv) = if effective {
+            (&*eff, &*eff_cv)
+        } else {
+            (&settings.banks, &none)
+        };
+        // the modules in the path (on, or switched by a cable: a cable never changes the delay)
+        // and the latency at each input, ORB-ClassComp's key delay
+        let timeline = Timeline::new(plan, banks, cv);
         let smooth_k = modules::smooth_k();
 
         let n = left.len();
@@ -1740,78 +2208,62 @@ impl MasterRack {
                     }
                 }
             }
-            let ctx = SliceCtx {
-                n: m,
-                transport_playing: self.transport_playing,
-                smooth_k,
-                paths,
-                key: &key_buf,
-                key_delay,
-            };
-            // two buffers, each module reading one and writing the other
-            let mut bufs = [SILENCE; 2];
-            self.master_in.process(
-                &ctx,
-                &s,
-                &left[o..o + m],
-                &right[o..o + m],
-                &mut bufs[0],
-                &mut acc.input_peak,
-            );
-            let mut cur = 0;
-            for kind in DEFAULT_PATCH {
-                if !kind.has_audio() {
-                    continue;
+            for (s, step) in plan.steps().iter().enumerate() {
+                let module = step.module;
+                let bank = &banks[module.inst as usize];
+                let ctx = SliceCtx {
+                    n: m,
+                    transport_playing: *transport_playing,
+                    smooth_k,
+                    in_path: timeline.in_path[s],
+                    key: &key_buf,
+                    key_delay: timeline.at_input[s],
+                };
+                // a step's inputs come from earlier steps, whose buffers are below its own
+                let (done, own) = bufs.split_at_mut(step.out_base as usize);
+                let src = match step.inputs[0] {
+                    Some((from, port)) => {
+                        &done[(plan.steps()[from as usize].out_base + port) as usize]
+                    }
+                    None => &SILENCE,
+                };
+                match module.kind {
+                    ModuleKind::MasterIn => {
+                        let [mix, key808, key909, ..] = own else {
+                            unreachable!("MASTER IN has three outputs")
+                        };
+                        master_in.process(
+                            &ctx,
+                            &banks[0],
+                            &left[o..o + m],
+                            &right[o..o + m],
+                            mix,
+                            &mut acc.input_peak,
+                        );
+                        // the key outputs: each bus on both channels
+                        for (out, bus) in [key808, key909].into_iter().zip(&key_buf) {
+                            out[0][..m].copy_from_slice(&bus[..m]);
+                            out[1][..m].copy_from_slice(&bus[..m]);
+                        }
+                    }
+                    ModuleKind::MasterOut => {
+                        // METERS, and MASTER OUT, which stores the floats (silence without a
+                        // cable)
+                        metering.process(&ctx, src, &mut acc.out);
+                        for i in 0..m {
+                            left[o + i] = src[0][i] as f32;
+                            right[o + i] = src[1][i] as f32;
+                        }
+                    }
+                    _ => {
+                        let acc = &mut acc.modules[module.node()];
+                        slots.process(module, &ctx, bank, src, &mut own[0], acc);
+                    }
                 }
-                let [a, b] = &mut bufs;
-                let (src, dst) = if cur == 0 { (&*a, b) } else { (&*b, a) };
-                self.process_module(kind, &ctx, &s, src, dst, acc);
-                cur ^= 1;
-            }
-            // METERS and MASTER OUT, which stores the floats
-            let out = &bufs[cur];
-            self.metering.process(&ctx, out, &mut acc.out);
-            for i in 0..m {
-                left[o + i] = out[0][i] as f32;
-                right[o + i] = out[1][i] as f32;
             }
             o += m;
             if o >= n {
                 break;
-            }
-        }
-    }
-
-    /// One slice of the movable module `kind` from `src` into `dst`.
-    fn process_module(
-        &mut self,
-        kind: ModuleKind,
-        ctx: &SliceCtx,
-        s: &MasterRackSettings,
-        src: &StereoBuf,
-        dst: &mut StereoBuf,
-        acc: &mut Acc,
-    ) {
-        let mut none = ModuleAcc::default();
-        match kind {
-            ModuleKind::Lfo => run_module(&mut self.lfo, ctx, s, src, dst, &mut none),
-            ModuleKind::SubClean => run_module(&mut self.sub_clean, ctx, s, src, dst, &mut none),
-            ModuleKind::Eq => run_module(&mut self.eq, ctx, s, src, dst, &mut none),
-            ModuleKind::Stereo => run_module(&mut self.stereo, ctx, s, src, dst, &mut none),
-            ModuleKind::Vinyl => run_module(&mut self.vinyl, ctx, s, src, dst, &mut none),
-            ModuleKind::Bitcrush => {
-                run_module(&mut self.bitcrush, ctx, s, src, dst, &mut acc.bitcrush)
-            }
-            ModuleKind::Rotary => run_module(&mut self.rotary, ctx, s, src, dst, &mut none),
-            ModuleKind::Saturation => run_module(&mut self.saturation, ctx, s, src, dst, &mut none),
-            ModuleKind::Compressor => {
-                run_module(&mut self.compressor, ctx, s, src, dst, &mut acc.compressor)
-            }
-            ModuleKind::ClassComp => {
-                run_module(&mut self.classcomp, ctx, s, src, dst, &mut acc.classcomp)
-            }
-            ModuleKind::Limiter => {
-                run_module(&mut self.limiter, ctx, s, src, dst, &mut acc.limiter)
             }
         }
     }
@@ -1839,28 +2291,72 @@ impl MasterRack {
         let n = n.max(1) as f64;
         self.meters.output_rms_l = (sum_ll / n).sqrt() as f32;
         self.meters.output_rms_r = (sum_rr / n).sqrt() as f32;
-        self.meters.compressor_gr_db = acc.compressor.max;
-        self.meters.limiter_gr_db = acc.limiter.max;
         self.meters.lufs_momentary = metering.loudness(4) as f32;
         self.meters.lufs_short = metering.loudness(LUFS_RING) as f32;
         self.meters.correlation = metering.correlation.clamp(-1.0, 1.0) as f32;
-        self.meters.vinyl_turn = (self.vinyl.vinyl.wow_phase / (2.0 * PI)) as f32;
-        self.meters.crush_peak = acc.bitcrush.max;
-        self.meters.classcomp_gr_db = acc.classcomp.max;
-        let rotary = &self.rotary.rotary;
-        self.meters.rotary_horn = (rotary.horn_phase / (2.0 * PI)) as f32;
-        self.meters.rotary_drum = (rotary.drum_phase / (2.0 * PI)) as f32;
-        self.meters.rotary_fast = rotary.fast;
+
+        // each instance's, its default when it is not in the rack
+        let mut mm = ModuleMeters {
+            lfo: self.meters.modules.lfo,
+            ..ModuleMeters::default()
+        };
+        for i in 0..MAX_COPIES {
+            let here = |kind| self.plan.contains(ModuleRef::new(kind, i as u8));
+            let max = |kind| acc.modules[ModuleRef::new(kind, i as u8).node()].max;
+            if here(ModuleKind::Compressor) {
+                mm.compressor_gr_db[i] = max(ModuleKind::Compressor);
+            }
+            if here(ModuleKind::ClassComp) {
+                mm.classcomp_gr_db[i] = max(ModuleKind::ClassComp);
+            }
+            if here(ModuleKind::Limiter) {
+                mm.limiter_gr_db[i] = max(ModuleKind::Limiter);
+            }
+            if here(ModuleKind::Bitcrush) {
+                mm.crush_peak[i] = max(ModuleKind::Bitcrush);
+            }
+            if here(ModuleKind::Vinyl) {
+                mm.vinyl_turn[i] = (self.slots.vinyl[i].vinyl.wow_phase / (2.0 * PI)) as f32;
+            }
+            if here(ModuleKind::Rotary) {
+                let rotary = &self.slots.rotary[i].rotary;
+                mm.rotary[i] = RotaryMeter {
+                    horn: (rotary.horn_phase / (2.0 * PI)) as f32,
+                    drum: (rotary.drum_phase / (2.0 * PI)) as f32,
+                    fast: rotary.fast,
+                };
+            }
+            if !here(ModuleKind::Lfo) {
+                mm.lfo[i] = LfoMeter::default();
+            }
+        }
+        // the fields of one instance: the lowest-numbered in the rack
+        let low = |kind| self.plan.lowest(kind);
+        let d = MasterRackMeters::default();
+        let m = &mut self.meters;
+        m.compressor_gr_db =
+            low(ModuleKind::Compressor).map_or(d.compressor_gr_db, |i| mm.compressor_gr_db[i]);
+        m.limiter_gr_db = low(ModuleKind::Limiter).map_or(d.limiter_gr_db, |i| mm.limiter_gr_db[i]);
+        m.classcomp_gr_db =
+            low(ModuleKind::ClassComp).map_or(d.classcomp_gr_db, |i| mm.classcomp_gr_db[i]);
+        m.crush_peak = low(ModuleKind::Bitcrush).map_or(d.crush_peak, |i| mm.crush_peak[i]);
+        m.vinyl_turn = low(ModuleKind::Vinyl).map_or(d.vinyl_turn, |i| mm.vinyl_turn[i]);
+        let rotary = low(ModuleKind::Rotary).map_or_else(RotaryMeter::default, |i| mm.rotary[i]);
+        (m.rotary_horn, m.rotary_drum, m.rotary_fast) = (rotary.horn, rotary.drum, rotary.fast);
+        let lfo = low(ModuleKind::Lfo).map_or_else(LfoMeter::default, |i| mm.lfo[i]);
+        (m.lfo, m.lfo_sum, m.cv) = (lfo.out, lfo.sum, lfo.cv);
+        m.modules = mm;
     }
 }
 
 /// Runs rendered audio through a rack, the way the audio callback would: `samples` is interleaved
 /// 16-bit stereo (what `orb render` and the export produce) and the result has the same length.
 ///
-/// With `settings.active` false the samples come back untouched. The limiter's delay is
-/// compensated: the first [`LOOKAHEAD_SAMPLES`] output frames are dropped and the tail is
-/// flushed with silence, so the audio stays in time with the original and nothing is cut.
-pub fn process_interleaved_i16(settings: &MasterRackSettings, samples: &[i16]) -> Vec<i16> {
+/// With `settings.active` false the samples come back untouched. The rack's delay
+/// ([`MasterRack::latency_samples`]) is compensated: the first output frames of the delay are
+/// dropped and the tail is flushed with silence, so the audio stays in time with the original
+/// and nothing is cut.
+pub fn process_interleaved_i16(settings: &RackSettings, samples: &[i16]) -> Vec<i16> {
     process_interleaved_i16_keyed(settings, samples, &[], SongTransport::default())
 }
 
@@ -1868,7 +2364,7 @@ pub fn process_interleaved_i16(settings: &MasterRackSettings, samples: &[i16]) -
 /// channel bus (`export_keyed`). A key shorter than the audio is silence past its end.
 /// `transport` is the song's tempo and start position, for a synced LFO.
 pub fn process_interleaved_i16_keyed(
-    settings: &MasterRackSettings,
+    settings: &RackSettings,
     samples: &[i16],
     keys: &[[f32; 2]],
     transport: SongTransport,
@@ -1888,14 +2384,14 @@ pub fn process_interleaved_i16_keyed(
 /// [`process_interleaved_i16`] without the rounding to 16 bits: the rack's output as interleaved
 /// stereo floats (full scale 1.0) of the same number of frames, for a 24-bit export. An odd
 /// trailing sample is dropped. With `settings.active` false the samples are only converted.
-pub fn process_interleaved_f32(settings: &MasterRackSettings, samples: &[i16]) -> Vec<f32> {
+pub fn process_interleaved_f32(settings: &RackSettings, samples: &[i16]) -> Vec<f32> {
     process_interleaved_f32_keyed(settings, samples, &[], SongTransport::default())
 }
 
 /// [`process_interleaved_f32`] with the sidechain key and the transport of
 /// [`process_interleaved_i16_keyed`].
 pub fn process_interleaved_f32_keyed(
-    settings: &MasterRackSettings,
+    settings: &RackSettings,
     samples: &[i16],
     keys: &[[f32; 2]],
     transport: SongTransport,
@@ -1907,9 +2403,9 @@ pub fn process_interleaved_f32_keyed(
             .map(|&v| v as f32 / 32768.0)
             .collect();
     }
-    let mut rack = MasterRack::new();
-    rack.settings = *settings;
-    rack.recalculate_filters();
+    // the plan, compiled once: the export never changes it (docs/modular_rack.md 6.7)
+    let mut rack =
+        MasterRack::with_settings(*settings).expect("a RackPatch is valid by construction");
     let delay = rack.latency_samples();
     let mut left = Vec::with_capacity(frames + delay);
     let mut right = Vec::with_capacity(frames + delay);

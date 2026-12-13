@@ -277,8 +277,12 @@ fn key_bus(start: usize, n: usize, period: usize, freq: f64) -> Vec<f32> {
 
 /// Both racks take `s` as the player hands settings over (copy, recalculate the filters).
 fn apply(live: &mut MasterRack, frozen: &mut old::MasterRack, s: &MasterRackSettings) {
-    live.settings = *s;
-    live.recalculate_filters();
+    // the panel's settings as the player takes them: the default patch, the panel as bank 1
+    live.update(&RackUpdate::new(RackSettings::from_panel(s)).unwrap());
+    assert!(
+        !live.swap_pending(),
+        "the default patch stays: no plan change"
+    );
     frozen.settings = to_legacy(s);
     frozen.recalculate_filters();
 }
@@ -415,10 +419,11 @@ fn export(seed: u64) {
     let t = SongTransport { tempo, start_ticks };
     let t_old = old::SongTransport { tempo, start_ticks };
     let o = to_legacy(&s);
-    let a = process_interleaved_f32_keyed(&s, &samples, &keys, t);
+    let rs = RackSettings::from_panel(&s);
+    let a = process_interleaved_f32_keyed(&rs, &samples, &keys, t);
     let b = old::process_interleaved_f32_keyed(&o, &samples, &keys, t_old);
     same_bits(&format!("export seed {seed}, f32"), &a, &b);
-    let a = process_interleaved_i16_keyed(&s, &samples, &keys, t);
+    let a = process_interleaved_i16_keyed(&rs, &samples, &keys, t);
     let b = old::process_interleaved_i16_keyed(&o, &samples, &keys, t_old);
     assert!(a == b, "export seed {seed}, i16: the samples differ");
 }
