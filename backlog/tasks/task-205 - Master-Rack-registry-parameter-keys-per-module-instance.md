@@ -5,12 +5,13 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-12-12T22:41:46Z'
-updated_date: '2026-12-12T22:59:49Z'
+updated_date: '2026-12-13T17:30:04Z'
 labels:
   - engine
 milestone: m-9
 dependencies:
   - TASK-204
+  - TASK-213
 references:
   - docs/modular_rack.md
   - crates/orb-engine/src/master_rack/params.rs
