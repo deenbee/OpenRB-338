@@ -20,6 +20,10 @@
 //! - Lookahead brickwall limiter and maximizer (smoothed gain, true-peak estimate)
 //! - Metering: peak, gain reduction, momentary and short-term loudness (LUFS), phase correlation
 //!
+//! Each unit is a module (`modules.rs`, docs/modular_rack.md section 1) that owns its state;
+//! [`MasterRack`] runs them in the order above as the default patch, in slices of up to 32
+//! samples, between the fixed MASTER IN (the input trim) and METERS.
+//!
 //! Every knob and switch has a stable key, a range and a curve in the parameter registry
 //! ([`params`]), which also holds the CV input rule ([`params::apply_cv`]).
 //!
@@ -54,26 +58,37 @@
 use std::f64::consts::{LN_2, PI};
 
 mod classcomp;
+#[cfg(test)]
+mod equivalence;
+#[cfg(test)]
+// the frozen copy's API is unused in part, and its `to_norm`/`from_norm` were public API
+// (exempt from clippy's naming lint) where they came from
+#[allow(dead_code, unused_imports, clippy::wrong_self_convention)]
+mod legacy;
 mod lfo;
+mod modules;
 pub mod params;
 mod rotary;
 
 pub use classcomp::{
     CLASSCOMP_KEY_HZ, CLASSCOMP_RATIO_INF, CLASSCOMP_SOFT_KNEE_DB, ClassCompSettings, KeySource,
 };
-use classcomp::{ClassComp, ClassCompParams};
 pub use lfo::{
     CV_DEFAULT_TRIM, CvCable, CvOutput, CvPatch, LFO_BLOCK, LFO_LAG_MAX_S, LFO_RATE_MAX_HZ,
     LFO_RATE_MIN_HZ, LFO_SEED, LFO_SHUFFLE_MAX, LfoSettings, LfoUnitSettings, PatchError,
     SYNC_DIVISIONS, SYNC_QUARTER, SyncDivision, TICKS_PER_BAR, Waveform,
 };
-use lfo::{Clock, Lfo};
+use modules::{
+    BitcrushModule, ClassCompModule, CompressorModule, DEFAULT_PATCH, EqModule, LfoModule,
+    LimiterModule, MasterInModule, MetersModule, ModuleAcc, ModuleKind, OutAcc, RackModule,
+    RotaryModule, SILENCE, SLICE, SaturationModule, SliceCtx, StereoBuf, StereoModule,
+    SubCleanModule, VinylModule, run_module,
+};
 use params::{CvHold, ParamId};
 pub use rotary::{
     AUTO_JITTER_S, AUTO_MAX_S, AUTO_MIN_S, DRUM_FAST_HZ, DRUM_SLOW_HZ, HORN_FAST_HZ, HORN_SLOW_HZ,
     ROTARY_DELAY, RotarySettings, RotorSpeed, trim_factor,
 };
-use rotary::{Rotary, RotaryParams};
 
 const SAMPLE_RATE: f64 = 44_100.0;
 /// The limiter's lookahead, in samples (about 1.45 ms at 44.1 kHz).
@@ -589,9 +604,9 @@ impl MasterRackSettings {
             }
         }
         DelayPaths {
-            vinyl: self.vinyl.enabled || cabled[0],
-            rotary: self.rotary.enabled || cabled[1],
-            limiter: self.limiter.enabled || cabled[2],
+            vinyl: VinylModule::in_path(self, cabled[0]),
+            rotary: RotaryModule::in_path(self, cabled[1]),
+            limiter: LimiterModule::in_path(self, cabled[2]),
         }
     }
 }
@@ -1383,20 +1398,16 @@ impl Vinyl {
     }
 }
 
-/// The meters' accumulators over one call (its control blocks add to them in order).
+/// The meters' accumulators over one call (its control blocks and slices add to them in
+/// order): MASTER IN's IN peaks, METERS' and each metered module's.
 #[derive(Debug, Clone, Copy, Default)]
 struct Acc {
-    in_pk_l: f32,
-    in_pk_r: f32,
-    out_pk_l: f32,
-    out_pk_r: f32,
-    max_comp_gr: f32,
-    max_lim_gr: f32,
-    crush_pk: f32,
-    max_cc_gr: f32,
-    sum_ll: f64,
-    sum_rr: f64,
-    sum_lr: f64,
+    input_peak: [f32; 2],
+    out: OutAcc,
+    compressor: ModuleAcc,
+    limiter: ModuleAcc,
+    bitcrush: ModuleAcc,
+    classcomp: ModuleAcc,
 }
 
 /// Where the song is for the offline path ([`process_interleaved_i16_keyed`]): its tempo
@@ -1444,108 +1455,29 @@ pub struct MasterRack {
     pub song_tempo: u32,
     pub song_ticks: f64,
 
-    // ORB-LFO2000 and the CV cables
-    lfo: Lfo,
-    /// The LFO controls the LFOs ran with in the last control block (the panel's, or modulated
-    /// by a cable in the block before).
-    lfo_settings: LfoUnitSettings,
     /// The samples left in the current control block (0: a block starts with the next sample).
     ctl_left: usize,
     /// The effective settings of the current control block, when cables are plugged.
     eff: MasterRackSettings,
     eff_valid: bool,
-    /// The settings the filters' coefficients were computed from.
-    filters_for: MasterRackSettings,
-    /// Per output jack: the state of its cable's CV input, and the cable it belongs to (a
-    /// new cable starts from a fresh state).
-    cv_hold: [CvHold; CvOutput::COUNT],
-    cv_cables: [Option<CvCable>; CvOutput::COUNT],
     /// Whether the transport played in the last call (play from the start resets the LFOs).
     was_playing: bool,
 
-    // Vinyl simulator
-    vinyl: Vinyl,
-    vinyl_was_on: bool,
-
-    // Bitcrusher: the held samples, the hold phase, the high crush's crossover low-pass
-    crush_hold: [f64; 2],
-    crush_phase: f64,
-    crush_low: [f64; 2],
-
-    // Sub-clean: two cascaded sections per channel
-    sub_clean_l: [Biquad; 2],
-    sub_clean_r: [Biquad; 2],
-
-    // EQ: the cut filters per channel (two sections each); per band the filter of the left or
-    // mid path (`[0]`) and of the right or side path (`[1]`)
-    eq_low_cut: [[Biquad; 2]; 2],
-    eq_high_cut: [[Biquad; 2]; 2],
-    eq_bands: [[Biquad; 2]; EQ_BANDS],
-
-    // Bass mono: a 24 dB/oct high-pass (two cascaded sections) on the side signal
-    side_hp: [Biquad; 2],
-
-    // Saturation
-    sat_l: Adaa,
-    sat_r: Adaa,
-    dc_l: DcBlock,
-    dc_r: DcBlock,
-
-    // Compressor
-    comp_sidechain_l: Biquad,
-    comp_sidechain_r: Biquad,
-    /// The smoothed gain reduction in dB (positive).
-    comp_gr: f64,
-    /// A slow average of the gain reduction, for the auto release.
-    comp_slow: f64,
-
-    // ORB-Rotary and ORB-ClassComp
-    rotary: Rotary,
-    rotary_was_on: bool,
-    classcomp: ClassComp,
-    /// The sidechain key (the TR-808's and the TR-909's channel) delayed as much as the audio
-    /// is before ORB-ClassComp (the vinyl unit's and ORB-Rotary's delays), so the key stays in
-    /// time with what it compresses.
-    key_line: [[f64; 2]; KEY_LINE],
-    key_pos: usize,
-
-    // Limiter
-    limiter_audio_l: [f64; LOOKAHEAD_SAMPLES + 1],
-    limiter_audio_r: [f64; LOOKAHEAD_SAMPLES + 1],
-    limiter_audio_pos: usize,
-    limiter_target: [f64; LIMITER_WINDOW],
-    limiter_smooth: [f64; LIMITER_WINDOW],
-    limiter_pos: usize,
-    limiter_env: f64,
-    limiter_hist_l: [f64; ISP_TAPS],
-    limiter_hist_r: [f64; ISP_TAPS],
-    isp: IspFir,
-
-    // Parameter smoothers
-    sm_trim: Smooth,
-    sm_width: Smooth,
-    sm_sat_mix: Smooth,
-    sm_comp_makeup: Smooth,
-    sm_comp_mix: Smooth,
-    sm_boost: Smooth,
-    sm_eq_out: Smooth,
-    sm_crush_mix: Smooth,
-    sm_crush_level: Smooth,
-    sm_cc_in: Smooth,
-    sm_cc_out: Smooth,
-    primed: bool,
-
-    // Loudness meter (BS.1770 K-weighting, 100 ms sub-blocks)
-    k_shelf_l: Biquad,
-    k_shelf_r: Biquad,
-    k_high_l: Biquad,
-    k_high_r: Biquad,
-    lufs_ring: [f64; LUFS_RING],
-    lufs_head: usize,
-    lufs_filled: usize,
-    lufs_part_sum: f64,
-    lufs_part_n: usize,
-    correlation: f64,
+    // The modules (docs/modular_rack.md section 1): the fixed MASTER IN and METERS, and one
+    // of each movable unit, run as the default patch (`modules::DEFAULT_PATCH`)
+    master_in: MasterInModule,
+    metering: MetersModule,
+    lfo: LfoModule,
+    sub_clean: SubCleanModule,
+    eq: EqModule,
+    stereo: StereoModule,
+    vinyl: VinylModule,
+    bitcrush: BitcrushModule,
+    rotary: RotaryModule,
+    saturation: SaturationModule,
+    compressor: CompressorModule,
+    classcomp: ClassCompModule,
+    limiter: LimiterModule,
 }
 
 impl Default for MasterRack {
@@ -1556,71 +1488,23 @@ impl Default for MasterRack {
             transport_playing: true,
             song_tempo: 120_000,
             song_ticks: 0.0,
-            lfo: Lfo::default(),
-            lfo_settings: LfoUnitSettings::default(),
             ctl_left: 0,
             eff: MasterRackSettings::default(),
             eff_valid: false,
-            filters_for: MasterRackSettings::default(),
-            cv_hold: [CvHold::default(); CvOutput::COUNT],
-            cv_cables: [None; CvOutput::COUNT],
             was_playing: false,
-            vinyl: Vinyl::default(),
-            vinyl_was_on: false,
-            crush_hold: [0.0; 2],
-            crush_phase: 1.0,
-            crush_low: [0.0; 2],
-            sub_clean_l: [Biquad::default(); 2],
-            sub_clean_r: [Biquad::default(); 2],
-            eq_low_cut: [[Biquad::default(); 2]; 2],
-            eq_high_cut: [[Biquad::default(); 2]; 2],
-            eq_bands: [[Biquad::default(); 2]; EQ_BANDS],
-            side_hp: [Biquad::default(); 2],
-            sat_l: Adaa::default(),
-            sat_r: Adaa::default(),
-            dc_l: DcBlock::default(),
-            dc_r: DcBlock::default(),
-            comp_sidechain_l: Biquad::default(),
-            comp_sidechain_r: Biquad::default(),
-            comp_gr: 0.0,
-            comp_slow: 0.0,
-            rotary: Rotary::default(),
-            rotary_was_on: false,
-            classcomp: ClassComp::default(),
-            key_line: [[0.0; 2]; KEY_LINE],
-            key_pos: 0,
-            limiter_audio_l: [0.0; LOOKAHEAD_SAMPLES + 1],
-            limiter_audio_r: [0.0; LOOKAHEAD_SAMPLES + 1],
-            limiter_audio_pos: 0,
-            limiter_target: [1.0; LIMITER_WINDOW],
-            limiter_smooth: [1.0; LIMITER_WINDOW],
-            limiter_pos: 0,
-            limiter_env: 1.0,
-            limiter_hist_l: [0.0; ISP_TAPS],
-            limiter_hist_r: [0.0; ISP_TAPS],
-            isp: IspFir::new(),
-            sm_trim: Smooth::default(),
-            sm_width: Smooth::default(),
-            sm_sat_mix: Smooth::default(),
-            sm_comp_makeup: Smooth::default(),
-            sm_comp_mix: Smooth::default(),
-            sm_boost: Smooth::default(),
-            sm_eq_out: Smooth::default(),
-            sm_crush_mix: Smooth::default(),
-            sm_crush_level: Smooth::default(),
-            sm_cc_in: Smooth::default(),
-            sm_cc_out: Smooth::default(),
-            primed: false,
-            k_shelf_l: Biquad::default(),
-            k_shelf_r: Biquad::default(),
-            k_high_l: Biquad::default(),
-            k_high_r: Biquad::default(),
-            lufs_ring: [0.0; LUFS_RING],
-            lufs_head: 0,
-            lufs_filled: 0,
-            lufs_part_sum: 0.0,
-            lufs_part_n: 0,
-            correlation: 0.0,
+            master_in: MasterInModule::default(),
+            metering: MetersModule::default(),
+            lfo: LfoModule::default(),
+            sub_clean: SubCleanModule::default(),
+            eq: EqModule::default(),
+            stereo: StereoModule::default(),
+            vinyl: VinylModule::default(),
+            bitcrush: BitcrushModule::default(),
+            rotary: RotaryModule::default(),
+            saturation: SaturationModule::default(),
+            compressor: CompressorModule::default(),
+            classcomp: ClassCompModule::default(),
+            limiter: LimiterModule::default(),
         };
         rack.recalculate_filters();
         rack
@@ -1642,75 +1526,27 @@ impl MasterRack {
             return 0;
         }
         let p = s.delay_paths();
-        let limiter = if p.limiter { LOOKAHEAD_SAMPLES } else { 0 };
-        let vinyl = if p.vinyl { VINYL_DELAY } else { 0 };
-        let rotary = if p.rotary { ROTARY_DELAY } else { 0 };
+        let limiter = if p.limiter { LimiterModule::LATENCY } else { 0 };
+        let vinyl = if p.vinyl { VinylModule::LATENCY } else { 0 };
+        let rotary = if p.rotary { RotaryModule::LATENCY } else { 0 };
         limiter + vinyl + rotary
     }
 
-    /// Reset all internal filter memories, delay lines, envelopes and meters.
+    /// Reset all internal filter memories, delay lines, envelopes and meters (every module's
+    /// state; the filters keep their coefficients).
     pub fn reset(&mut self) {
-        for b in self
-            .sub_clean_l
-            .iter_mut()
-            .chain(self.sub_clean_r.iter_mut())
-        {
-            b.reset();
-        }
-        for b in [
-            &mut self.comp_sidechain_l,
-            &mut self.comp_sidechain_r,
-            &mut self.k_shelf_l,
-            &mut self.k_shelf_r,
-            &mut self.k_high_l,
-            &mut self.k_high_r,
-        ] {
-            b.reset();
-        }
-        for b in &mut self.side_hp {
-            b.reset();
-        }
-        for b in self
-            .eq_low_cut
-            .iter_mut()
-            .chain(self.eq_high_cut.iter_mut())
-            .flatten()
-            .chain(self.eq_bands.iter_mut().flatten())
-        {
-            b.reset();
-        }
-        self.vinyl = Vinyl::default();
-        self.vinyl_was_on = false;
-        self.crush_hold = [0.0; 2];
-        self.crush_phase = 1.0;
-        self.crush_low = [0.0; 2];
-        self.sat_l = Adaa::default();
-        self.sat_r = Adaa::default();
-        self.dc_l = DcBlock::default();
-        self.dc_r = DcBlock::default();
-        self.comp_gr = 0.0;
-        self.comp_slow = 0.0;
-        self.rotary = Rotary::default();
-        self.rotary_was_on = false;
-        self.classcomp = ClassComp::default();
-        self.key_line = [[0.0; 2]; KEY_LINE];
-        self.key_pos = 0;
-        self.limiter_audio_l.fill(0.0);
-        self.limiter_audio_r.fill(0.0);
-        self.limiter_audio_pos = 0;
-        self.limiter_target.fill(1.0);
-        self.limiter_smooth.fill(1.0);
-        self.limiter_pos = 0;
-        self.limiter_env = 1.0;
-        self.limiter_hist_l = [0.0; ISP_TAPS];
-        self.limiter_hist_r = [0.0; ISP_TAPS];
-        self.primed = false;
-        self.lufs_ring.fill(0.0);
-        self.lufs_head = 0;
-        self.lufs_filled = 0;
-        self.lufs_part_sum = 0.0;
-        self.lufs_part_n = 0;
-        self.correlation = 0.0;
+        self.master_in.reset();
+        self.sub_clean.reset();
+        self.eq.reset();
+        self.stereo.reset();
+        self.vinyl.reset();
+        self.bitcrush.reset();
+        self.rotary.reset();
+        self.saturation.reset();
+        self.compressor.reset();
+        self.classcomp.reset();
+        self.limiter.reset();
+        self.metering.reset();
         self.meters = MasterRackMeters::default();
         self.reset_modulation();
         self.was_playing = false;
@@ -1719,80 +1555,26 @@ impl MasterRack {
     /// Back to the start of a render for ORB-LFO2000 and the cables: the LFOs, the control
     /// block grid and the CV inputs' state.
     fn reset_modulation(&mut self) {
-        self.lfo.reset();
+        self.lfo.reset_modulation();
         self.ctl_left = 0;
         self.eff_valid = false;
-        self.cv_hold = [CvHold::default(); CvOutput::COUNT];
-        self.cv_cables = [None; CvOutput::COUNT];
     }
 
     /// Recompute all filter coefficients from current settings.
     pub fn recalculate_filters(&mut self) {
         let s = self.settings;
-        self.set_filters(&s, None);
-        self.k_shelf_l.set_k_shelf();
-        self.k_shelf_r.set_k_shelf();
-        self.k_high_l.set_k_highpass();
-        self.k_high_r.set_k_highpass();
+        self.set_filters(&s, true);
+        self.metering.set_filters();
     }
 
     /// Sets the coefficients of the filters `s` sets (sub clean, the EQ's cuts and bands, bass
-    /// mono, the compressor's sidechain), keeping their state; with `old`, only those whose
-    /// parameters differ from `old`'s.
-    fn set_filters(&mut self, s: &MasterRackSettings, old: Option<&MasterRackSettings>) {
-        let moved = |f: &dyn Fn(&MasterRackSettings) -> bool| old.is_none_or(f);
-        if moved(&|o| o.sub_clean.cutoff_hz != s.sub_clean.cutoff_hz) {
-            let sub_fc = s.sub_clean.cutoff_hz as f64;
-            for b in self
-                .sub_clean_l
-                .iter_mut()
-                .chain(self.sub_clean_r.iter_mut())
-            {
-                b.set_highpass(sub_fc);
-            }
-        }
-
-        let eq = s.eq;
-        if moved(&|o| o.eq.low_cut != eq.low_cut) {
-            for ch in 0..2 {
-                set_cut(&mut self.eq_low_cut[ch], &eq.low_cut, true);
-            }
-        }
-        if moved(&|o| o.eq.high_cut != eq.high_cut) {
-            for ch in 0..2 {
-                set_cut(&mut self.eq_high_cut[ch], &eq.high_cut, false);
-            }
-        }
-        for (i, (pair, band)) in self.eq_bands.iter_mut().zip(&eq.bands).enumerate() {
-            // the target (stereo, mid, side) picks the path, not the coefficients
-            let same = |o: &MasterRackSettings| {
-                let b = &o.eq.bands[i];
-                (b.enabled, b.freq, b.gain_db, b.q)
-                    == (band.enabled, band.freq, band.gain_db, band.q)
-            };
-            if old.is_some_and(same) {
-                continue;
-            }
-            let f = band_filter(i, band);
-            for b in pair {
-                // keep the state, take the new coefficients
-                (b.b0, b.b1, b.b2, b.a1, b.a2) = (f.b0, f.b1, f.b2, f.a1, f.a2);
-            }
-        }
-
-        if moved(&|o| o.stereo.bass_mono_freq != s.stereo.bass_mono_freq) {
-            let cross_fc = s.stereo.bass_mono_freq as f64;
-            for b in &mut self.side_hp {
-                b.set_highpass(cross_fc);
-            }
-        }
-
-        if moved(&|o| o.compressor.sidechain_hz != s.compressor.sidechain_hz) {
-            let sc_fc = (s.compressor.sidechain_hz as f64).clamp(20.0, 300.0);
-            self.comp_sidechain_l.set_highpass(sc_fc);
-            self.comp_sidechain_r.set_highpass(sc_fc);
-        }
-        self.filters_for = *s;
+    /// mono, the compressor's sidechain), keeping their state: all of them with `force`, else
+    /// only those whose parameters differ from the ones each module computed them for.
+    fn set_filters(&mut self, s: &MasterRackSettings, force: bool) {
+        self.sub_clean.set_filters(s, force);
+        self.eq.set_filters(s, force);
+        self.stereo.set_filters(s, force);
+        self.compressor.set_filters(s, force);
     }
 
     /// Starts a control block `offset` samples into the call: the LFOs' outputs, and with
@@ -1805,23 +1587,24 @@ impl MasterRack {
             ticks += offset as f64 * per_sample;
         }
         if !patched {
-            self.lfo_settings = self.settings.lfo;
+            self.lfo.settings = self.settings.lfo;
         }
-        let out = self.lfo.step(&self.lfo_settings, Clock { ticks });
+        let out = self.lfo.step(ticks);
         self.meters.lfo = out.map(|v| v as f32);
         self.meters.lfo_sum = CvOutput::SUM.value(out) as f32;
         if patched {
             let base = self.settings;
             let mut eff = base;
+            let lfo = &mut self.lfo;
             for (i, slot) in base.cables.slots().iter().enumerate() {
-                if self.cv_cables[i].map(|c| (c.from, c.to)) != slot.map(|c| (c.from, c.to)) {
+                if lfo.cv_cables[i].map(|c| (c.from, c.to)) != slot.map(|c| (c.from, c.to)) {
                     // a new cable (or none): its input starts fresh
-                    self.cv_hold[i].reset();
+                    lfo.cv_hold[i].reset();
                 }
-                self.cv_cables[i] = *slot;
+                lfo.cv_cables[i] = *slot;
                 self.meters.cv[i] = slot.map(|c| {
                     let cv = c.from.value(out);
-                    let v = params::apply_cv(&base, c.to, cv, c.trim as f64, &mut self.cv_hold[i]);
+                    let v = params::apply_cv(&base, c.to, cv, c.trim as f64, &mut lfo.cv_hold[i]);
                     let p = c.to.param();
                     p.set(&mut eff, v);
                     CvMeter {
@@ -1830,9 +1613,8 @@ impl MasterRack {
                     }
                 });
             }
-            let old = self.filters_for;
-            self.set_filters(&eff, Some(&old));
-            self.lfo_settings = eff.lfo;
+            self.set_filters(&eff, false);
+            self.lfo.settings = eff.lfo;
             self.eff = eff;
             self.eff_valid = true;
         } else {
@@ -1840,27 +1622,6 @@ impl MasterRack {
             self.eff_valid = false;
         }
         self.ctl_left = LFO_BLOCK;
-    }
-
-    /// The loudness in LUFS over the last `blocks` 100 ms sub-blocks: the completed ones and the
-    /// one being filled, so the window is between `blocks - 1` and `blocks` sub-blocks long.
-    fn loudness(&self, blocks: usize) -> f64 {
-        let done = self.lufs_filled.min(blocks.saturating_sub(1));
-        let mut sum = self.lufs_part_sum;
-        let mut count = self.lufs_part_n as f64;
-        for i in 0..done {
-            let idx = (self.lufs_head + LUFS_RING - 1 - i) % LUFS_RING;
-            sum += self.lufs_ring[idx];
-            count += LUFS_SUB_BLOCK as f64;
-        }
-        if count < 1.0 {
-            return LUFS_FLOOR;
-        }
-        let mean_square = sum / count;
-        if mean_square <= 1e-12 {
-            return LUFS_FLOOR;
-        }
-        (-0.691 + 10.0 * mean_square.log10()).max(LUFS_FLOOR)
     }
 
     /// Process a stereo block in-place.
@@ -1912,10 +1673,9 @@ impl MasterRack {
                 // the cables were just plugged: a control block starts now, the LFOs with the
                 // panel's controls
                 self.ctl_left = 0;
-                self.lfo_settings = self.settings.lfo;
+                self.lfo.settings = self.settings.lfo;
                 // every cable is new: no switch or step state from an earlier patch
-                self.cv_hold = [CvHold::default(); CvOutput::COUNT];
-                self.cv_cables = [None; CvOutput::COUNT];
+                self.lfo.forget_cables();
             }
             let mut o = 0;
             while o < n {
@@ -1952,489 +1712,145 @@ impl MasterRack {
         acc: &mut Acc,
     ) {
         let s = *s;
-        let key_ch = match s.classcomp.key {
-            KeySource::Mix => None,
-            KeySource::Tr808 => Some(0),
-            KeySource::Tr909 => Some(1),
-        };
         // the units in the path: those on, and those a cable switches (a cable never changes
         // the delay; with no cable these are the ON switches)
         let paths = s.delay_paths();
-        // the key waits as long as the audio does before ORB-ClassComp
-        let key_delay =
-            if paths.vinyl { VINYL_DELAY } else { 0 } + if paths.rotary { ROTARY_DELAY } else { 0 };
+        // the key waits as long as the audio does before ORB-ClassComp: in the default patch,
+        // the vinyl unit's and ORB-Rotary's delays
+        let key_delay = if paths.vinyl { VinylModule::LATENCY } else { 0 }
+            + if paths.rotary {
+                RotaryModule::LATENCY
+            } else {
+                0
+            };
+        let smooth_k = modules::smooth_k();
 
-        let trim_t = 10.0f64.powf(s.input_trim_db as f64 / 20.0);
-        let width_t = s.stereo.width as f64;
-        let smooth_k = 1.0 - (-1.0 / (SMOOTH_SECONDS * SAMPLE_RATE)).exp();
-
-        let sc_enabled = s.sub_clean.enabled;
-        let eq_enabled = s.eq.enabled;
-        let eq_low_cut = s.eq.low_cut.enabled;
-        let eq_high_cut = s.eq.high_cut.enabled;
-        let eq_out_t = 10.0f64.powf(s.eq.output_db as f64 / 20.0);
-        let mut eq_target = [None; EQ_BANDS];
-        for (t, band) in eq_target.iter_mut().zip(&s.eq.bands) {
-            if band.enabled && band.gain_db.abs() >= 0.01 {
-                *t = Some(band.target);
-            }
-        }
-        let eq_ms = eq_target
-            .iter()
-            .any(|t| matches!(t, Some(EqTarget::Mid | EqTarget::Side)));
-        let stereo_enabled = s.stereo.enabled;
-        let bass_mono = s.stereo.bass_mono_enabled;
-
-        let vinyl_enabled = paths.vinyl;
-        // switched off by a cable: still in the path, all dry (the mix glides to 0)
-        let mut vinyl_s = s.vinyl;
-        if !vinyl_s.enabled {
-            vinyl_s.mix = 0.0;
-        }
-        let vinyl = VinylParams::new(&vinyl_s, self.transport_playing);
-        // the record starts and stops in about 150 ms
-        let vinyl_gate_k = 1.0 - (-1.0 / (0.150 * SAMPLE_RATE)).exp();
-        if vinyl_enabled && !self.vinyl_was_on {
-            // a unit switched on starts clean: no stale audio in its delay line
-            self.vinyl = Vinyl::default();
-        }
-        self.vinyl_was_on = vinyl_enabled;
-        if vinyl_enabled {
-            self.vinyl.set_cartridge(&vinyl_s);
-        }
-
-        let crush_enabled = s.bitcrush.enabled;
-        let crush_step = s.bitcrush.rate_hz() / SAMPLE_RATE;
-        let crush_levels = 2.0f64.powf((s.bitcrush.bits as f64).clamp(1.0, 16.0));
-        let crush_mode = s.bitcrush.mode;
-        let crush_mix_t = (s.bitcrush.mix as f64).clamp(0.0, 1.0);
-        let crush_level_t = 10.0f64.powf((s.bitcrush.level_db as f64).clamp(-24.0, 6.0) / 20.0);
-        let crush_lp_k = 1.0 - (-2.0 * PI * HIGH_CRUSH_HZ / SAMPLE_RATE).exp();
-
-        let sat_enabled = s.saturation.enabled && s.saturation.drive > 0.01;
-        let shaper = Shaper::new(
-            (s.saturation.drive as f64).clamp(0.0, 20.0),
-            (s.saturation.warmth as f64).clamp(0.0, 1.0),
-        );
-        let sat_mix_t = (s.saturation.mix as f64).clamp(0.0, 1.0);
-
-        let comp_enabled = s.compressor.enabled;
-        let comp_thresh = s.compressor.threshold_db as f64;
-        let comp_ratio = (s.compressor.ratio as f64).max(1.0);
-        let comp_knee = (s.compressor.knee_db as f64).clamp(0.0, 24.0);
-        let comp_makeup_t = 10.0f64.powf(s.compressor.makeup_db as f64 / 20.0);
-        let comp_mix_t = (s.compressor.mix as f64).clamp(0.0, 1.0);
-        let comp_att =
-            (-1.0 / ((s.compressor.attack_ms as f64).max(0.1) * 0.001 * SAMPLE_RATE)).exp();
-        let comp_auto = s.compressor.release_ms < 0.0;
-        let comp_rel_fixed =
-            (-1.0 / ((s.compressor.release_ms as f64).max(10.0) * 0.001 * SAMPLE_RATE)).exp();
-        // auto release: 60 ms for a transient, up to 900 ms after sustained compression
-        let comp_rel_fast = (-1.0 / (0.060 * SAMPLE_RATE)).exp();
-        let comp_rel_slow = (-1.0 / (0.900 * SAMPLE_RATE)).exp();
-        let comp_slow_k = 1.0 - (-1.0 / (2.0 * SAMPLE_RATE)).exp();
-        let comp_sc_hpf = s.compressor.sidechain_hpf;
-
-        let rotary_enabled = paths.rotary;
-        // switched off by a cable: still in the path, dry at unity (mix and volume glide)
-        let mut rotary_s = s.rotary;
-        if !rotary_s.enabled {
-            rotary_s.mix = 0.0;
-            rotary_s.volume_db = 0.0;
-        }
-        let rotary = RotaryParams::new(&rotary_s);
-        if rotary_enabled && !self.rotary_was_on {
-            // a unit switched on starts clean: no stale audio in its delay lines
-            self.rotary = Rotary::default();
-        }
-        self.rotary_was_on = rotary_enabled;
-        if rotary_enabled {
-            self.rotary.prepare(&rotary);
-        }
-
-        let cc_enabled = s.classcomp.enabled;
-        let cc = ClassCompParams::new(&s.classcomp);
-
-        let lim_enabled = s.limiter.enabled;
-        // switched off by a cable: the lookahead delay stays, without the gain
-        let lim_path = paths.limiter;
-        let lim_true_peak = s.limiter.true_peak;
-        let lim_boost_t = 10.0f64.powf(s.limiter.boost_db as f64 / 20.0);
-        let lim_ceiling = 10.0f64.powf(s.limiter.ceiling_db as f64 / 20.0);
-        let lim_rel = (-1.0 / ((s.limiter.release_ms as f64).max(5.0) * 0.001 * SAMPLE_RATE)).exp();
-        let lim_clip = s
-            .limiter
-            .soft_clip
-            .then_some(s.limiter.soft_clip_amount as f64);
-
-        if !self.primed {
-            self.sm_trim.cur = trim_t;
-            self.sm_width.cur = width_t;
-            self.sm_sat_mix.cur = sat_mix_t;
-            self.sm_comp_makeup.cur = comp_makeup_t;
-            self.sm_comp_mix.cur = comp_mix_t;
-            self.sm_boost.cur = lim_boost_t;
-            self.sm_eq_out.cur = eq_out_t;
-            self.sm_crush_mix.cur = crush_mix_t;
-            self.sm_crush_level.cur = crush_level_t;
-            self.sm_cc_in.cur = cc.input_target();
-            self.sm_cc_out.cur = cc.output_target();
-            self.primed = true;
-        }
-        if !sat_enabled {
-            self.sat_l.primed = false;
-            self.sat_r.primed = false;
-        }
-
-        let Acc {
-            mut in_pk_l,
-            mut in_pk_r,
-            mut out_pk_l,
-            mut out_pk_r,
-            mut max_comp_gr,
-            mut max_lim_gr,
-            mut crush_pk,
-            mut max_cc_gr,
-            mut sum_ll,
-            mut sum_rr,
-            mut sum_lr,
-        } = *acc;
-
-        for (i, (l_sample, r_sample)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
-            // the sidechain key: in, and out delayed
-            let kin = key.map_or([0.0; 2], |[a, b]| {
-                [
-                    a.get(i).copied().unwrap_or(0.0) as f64,
-                    b.get(i).copied().unwrap_or(0.0) as f64,
-                ]
-            });
-            self.key_line[self.key_pos] = kin;
-            let kout = self.key_line[(self.key_pos + KEY_LINE - key_delay) % KEY_LINE];
-            self.key_pos = (self.key_pos + 1) % KEY_LINE;
-            let ext_key = key_ch.map(|c| kout[c]);
-
-            let trim = self.sm_trim.step(trim_t, smooth_k);
-            let width = self.sm_width.step(width_t, smooth_k);
-            let sat_mix = self.sm_sat_mix.step(sat_mix_t, smooth_k);
-            let comp_makeup = self.sm_comp_makeup.step(comp_makeup_t, smooth_k);
-            let comp_mix = self.sm_comp_mix.step(comp_mix_t, smooth_k);
-            let lim_boost = self.sm_boost.step(lim_boost_t, smooth_k);
-            let eq_out = self.sm_eq_out.step(eq_out_t, smooth_k);
-            let crush_mix = self.sm_crush_mix.step(crush_mix_t, smooth_k);
-            let crush_level = self.sm_crush_level.step(crush_level_t, smooth_k);
-            let cc_in = self.sm_cc_in.step(cc.input_target(), smooth_k);
-            let cc_out = self.sm_cc_out.step(cc.output_target(), smooth_k);
-
-            let mut l = *l_sample as f64 * trim;
-            let mut r = *r_sample as f64 * trim;
-
-            in_pk_l = in_pk_l.max(l.abs() as f32);
-            in_pk_r = in_pk_r.max(r.abs() as f32);
-
-            // 1. Sub-Clean (24 dB/oct)
-            if sc_enabled {
-                l = cascade(&mut self.sub_clean_l, l);
-                r = cascade(&mut self.sub_clean_r, r);
-            }
-
-            // 2. Parametric mastering EQ: cuts, stereo bands, then mid/side bands, output gain
-            if eq_enabled {
-                if eq_low_cut {
-                    l = cascade(&mut self.eq_low_cut[0], l);
-                    r = cascade(&mut self.eq_low_cut[1], r);
-                }
-                if eq_high_cut {
-                    l = cascade(&mut self.eq_high_cut[0], l);
-                    r = cascade(&mut self.eq_high_cut[1], r);
-                }
-                for (pair, target) in self.eq_bands.iter_mut().zip(&eq_target) {
-                    if *target == Some(EqTarget::Stereo) {
-                        l = pair[0].process(l);
-                        r = pair[1].process(r);
+        let n = left.len();
+        let mut o = 0;
+        // at least one slice: an empty call still primes the modules and does their per-slice
+        // setup, as the fixed chain did before its loop
+        loop {
+            let m = SLICE.min(n - o);
+            // MASTER IN's key buses (silence past a short key's end)
+            let mut key_buf = SILENCE;
+            if let Some(k) = key {
+                for (bus, src) in key_buf.iter_mut().zip(k) {
+                    for (i, x) in bus[..m].iter_mut().enumerate() {
+                        *x = src.get(o + i).copied().unwrap_or(0.0) as f64;
                     }
                 }
-                if eq_ms {
-                    let mut mid = 0.5 * (l + r);
-                    let mut side = 0.5 * (l - r);
-                    for (pair, target) in self.eq_bands.iter_mut().zip(&eq_target) {
-                        match target {
-                            Some(EqTarget::Mid) => mid = pair[0].process(mid),
-                            Some(EqTarget::Side) => side = pair[1].process(side),
-                            _ => {}
-                        }
-                    }
-                    l = mid + side;
-                    r = mid - side;
+            }
+            let ctx = SliceCtx {
+                n: m,
+                transport_playing: self.transport_playing,
+                smooth_k,
+                paths,
+                key: &key_buf,
+                key_delay,
+            };
+            // two buffers, each module reading one and writing the other
+            let mut bufs = [SILENCE; 2];
+            self.master_in.process(
+                &ctx,
+                &s,
+                &left[o..o + m],
+                &right[o..o + m],
+                &mut bufs[0],
+                &mut acc.input_peak,
+            );
+            let mut cur = 0;
+            for kind in DEFAULT_PATCH {
+                if !kind.has_audio() {
+                    continue;
                 }
-                l *= eq_out;
-                r *= eq_out;
+                let [a, b] = &mut bufs;
+                let (src, dst) = if cur == 0 { (&*a, b) } else { (&*b, a) };
+                self.process_module(kind, &ctx, &s, src, dst, acc);
+                cur ^= 1;
             }
-
-            // 3. Stereo Management & Bass Mono
-            //
-            // Bass mono high-passes the side signal (24 dB/oct), so what is below the
-            // crossover is mono and a mono input passes untouched. (Subtracting a low-passed
-            // copy instead cannot cancel: the low-pass lags in phase, and at 40 Hz with a 100 Hz
-            // crossover it removes almost nothing.)
-            if stereo_enabled {
-                if bass_mono {
-                    let mid = 0.5 * (l + r);
-                    let side = cascade(&mut self.side_hp, 0.5 * (l - r)) * width;
-                    l = mid + side;
-                    r = mid - side;
-                } else if (width - 1.0).abs() > 0.001 {
-                    let mid = 0.5 * (l + r);
-                    let side = 0.5 * (l - r) * width;
-                    l = mid + side;
-                    r = mid - side;
-                }
+            // METERS and MASTER OUT, which stores the floats
+            let out = &bufs[cur];
+            self.metering.process(&ctx, out, &mut acc.out);
+            for i in 0..m {
+                left[o + i] = out[0][i] as f32;
+                right[o + i] = out[1][i] as f32;
             }
-
-            // 4. Vinyl simulator: wow and flutter, the record's noise, the cartridge
-            if vinyl_enabled {
-                (l, r) = self.vinyl.process(l, r, &vinyl, smooth_k, vinyl_gate_k);
+            o += m;
+            if o >= n {
+                break;
             }
-
-            // 5. F38-BCSH bitcrusher: sample and hold at the RATE, then the bit depth
-            if crush_enabled {
-                let dry = [l, r];
-                // high crush crushes only what is above the crossover (a one-pole split, which
-                // sums back to the input exactly)
-                let mut src = dry;
-                if crush_mode == CrushMode::HighCrush {
-                    for ch in 0..2 {
-                        self.crush_low[ch] += crush_lp_k * (dry[ch] - self.crush_low[ch]);
-                        src[ch] = dry[ch] - self.crush_low[ch];
-                    }
-                }
-                self.crush_phase += crush_step;
-                if self.crush_phase >= 1.0 {
-                    self.crush_phase -= self.crush_phase.floor();
-                    let sine = crush_mode == CrushMode::SineCrush;
-                    for (hold, x) in self.crush_hold.iter_mut().zip(src) {
-                        *hold = crush_sample(x, crush_levels, sine);
-                    }
-                }
-                let mut wet = self.crush_hold;
-                if crush_mode == CrushMode::HighCrush {
-                    for (w, low) in wet.iter_mut().zip(self.crush_low) {
-                        *w += low;
-                    }
-                }
-                crush_pk = crush_pk.max(wet[0].abs().max(wet[1].abs()) as f32);
-                l = (dry[0] + crush_mix * (wet[0] - dry[0])) * crush_level;
-                r = (dry[1] + crush_mix * (wet[1] - dry[1])) * crush_level;
-            }
-
-            // 5b. ORB-Rotary: the rotary speaker cabinet
-            if rotary_enabled {
-                (l, r) = self.rotary.process(l, r, &rotary, smooth_k);
-            }
-
-            // 6. Tape / Transformer Saturation (anti-aliased, level compensated)
-            if sat_enabled {
-                let wet_l = self.dc_l.process(self.sat_l.process(l, &shaper));
-                let wet_r = self.dc_r.process(self.sat_r.process(r, &shaper));
-                l = (1.0 - sat_mix) * l + sat_mix * wet_l;
-                r = (1.0 - sat_mix) * r + sat_mix * wet_r;
-            }
-
-            // 7. Master Bus Compressor
-            if comp_enabled {
-                let (sc_l, sc_r) = if comp_sc_hpf {
-                    (
-                        self.comp_sidechain_l.process(l),
-                        self.comp_sidechain_r.process(r),
-                    )
-                } else {
-                    (l, r)
-                };
-                let det = sc_l.abs().max(sc_r.abs());
-                let det_db = 20.0 * (det + EPSILON).log10();
-                let gr_target = gain_reduction_db(det_db, comp_thresh, comp_ratio, comp_knee);
-
-                if gr_target > self.comp_gr {
-                    self.comp_gr = comp_att * self.comp_gr + (1.0 - comp_att) * gr_target;
-                } else {
-                    let rel = if comp_auto {
-                        let t = (self.comp_slow / 8.0).clamp(0.0, 1.0);
-                        comp_rel_fast + (comp_rel_slow - comp_rel_fast) * t
-                    } else {
-                        comp_rel_fixed
-                    };
-                    self.comp_gr = rel * self.comp_gr + (1.0 - rel) * gr_target;
-                }
-                self.comp_slow += (self.comp_gr - self.comp_slow) * comp_slow_k;
-                max_comp_gr = max_comp_gr.max(self.comp_gr as f32);
-
-                let gain = 10.0f64.powf(-self.comp_gr / 20.0) * comp_makeup;
-                l = (1.0 - comp_mix) * l + comp_mix * (l * gain);
-                r = (1.0 - comp_mix) * r + comp_mix * (r * gain);
-            }
-
-            // 7b. ORB-ClassComp
-            if cc_enabled {
-                let gr;
-                (l, r, gr) = self.classcomp.process(l, r, ext_key, &cc, cc_in, cc_out);
-                max_cc_gr = max_cc_gr.max(gr as f32);
-            }
-
-            // 8. Lookahead Brickwall Limiter
-            //
-            // The audio is delayed by LOOKAHEAD_SAMPLES. Each sample gets the gain it needs
-            // (ceiling / peak); the gain is the minimum over the lookahead window, released
-            // slowly, then averaged over the window, so it ramps down over the lookahead and
-            // reaches its full reduction exactly when the peak is at the output.
-            // The delay line is fed even while the limiter is off, so that switching it on
-            // does not replay stale audio.
-            {
-                let boost = if lim_enabled { lim_boost } else { 1.0 };
-                let mut boosted_l = l * boost;
-                let mut boosted_r = r * boost;
-                if lim_enabled && let Some(amount) = lim_clip {
-                    boosted_l = soft_clip(boosted_l, lim_ceiling, amount);
-                    boosted_r = soft_clip(boosted_r, lim_ceiling, amount);
-                }
-
-                let pa = self.limiter_audio_pos;
-                self.limiter_audio_l[pa] = boosted_l;
-                self.limiter_audio_r[pa] = boosted_r;
-                let next = (pa + 1) % (LOOKAHEAD_SAMPLES + 1);
-                self.limiter_audio_pos = next;
-                // the oldest entry: the sample from LOOKAHEAD_SAMPLES steps ago
-                let delayed_l = self.limiter_audio_l[next];
-                let delayed_r = self.limiter_audio_r[next];
-
-                if lim_enabled {
-                    self.limiter_hist_l.rotate_left(1);
-                    self.limiter_hist_r.rotate_left(1);
-                    self.limiter_hist_l[ISP_TAPS - 1] = boosted_l;
-                    self.limiter_hist_r[ISP_TAPS - 1] = boosted_r;
-                    // The peak of the sample ISP_DELAY samples back (and of the stretch of
-                    // signal up to it): rated late because the interpolator needs what follows.
-                    let rated = ISP_TAPS - 1 - ISP_DELAY;
-                    let peak = if lim_true_peak {
-                        self.isp
-                            .peak(&self.limiter_hist_l)
-                            .max(self.isp.peak(&self.limiter_hist_r))
-                    } else {
-                        self.limiter_hist_l[rated]
-                            .abs()
-                            .max(self.limiter_hist_r[rated].abs())
-                    };
-                    let target = if peak > lim_ceiling {
-                        lim_ceiling / (peak + EPSILON)
-                    } else {
-                        1.0
-                    };
-
-                    let pt = self.limiter_pos;
-                    self.limiter_target[pt] = target;
-                    let min = self
-                        .limiter_target
-                        .iter()
-                        .fold(1.0f64, |m, &t| if t < m { t } else { m });
-                    // instant attack, exponential release
-                    if min < self.limiter_env {
-                        self.limiter_env = min;
-                    } else {
-                        self.limiter_env = lim_rel * self.limiter_env + (1.0 - lim_rel) * min;
-                    }
-                    self.limiter_smooth[pt] = self.limiter_env;
-                    self.limiter_pos = (pt + 1) % LIMITER_WINDOW;
-                    let gain = self.limiter_smooth.iter().sum::<f64>() / LIMITER_WINDOW as f64;
-
-                    let gr_db = -20.0 * (gain + EPSILON).log10();
-                    max_lim_gr = max_lim_gr.max(gr_db as f32);
-
-                    // Absolute safety ceiling clamp
-                    l = (delayed_l * gain).clamp(-lim_ceiling, lim_ceiling);
-                    r = (delayed_r * gain).clamp(-lim_ceiling, lim_ceiling);
-                } else if lim_path {
-                    // off by a cable: the same delay, so the timeline does not move
-                    l = delayed_l;
-                    r = delayed_r;
-                }
-            }
-
-            out_pk_l = out_pk_l.max(l.abs() as f32);
-            out_pk_r = out_pk_r.max(r.abs() as f32);
-
-            // Loudness (K-weighted) and correlation of what leaves the rack
-            let kl = self.k_high_l.process(self.k_shelf_l.process(l));
-            let kr = self.k_high_r.process(self.k_shelf_r.process(r));
-            self.lufs_part_sum += kl * kl + kr * kr;
-            self.lufs_part_n += 1;
-            if self.lufs_part_n >= LUFS_SUB_BLOCK {
-                self.lufs_ring[self.lufs_head] = self.lufs_part_sum;
-                self.lufs_head = (self.lufs_head + 1) % LUFS_RING;
-                self.lufs_filled = (self.lufs_filled + 1).min(LUFS_RING);
-                self.lufs_part_sum = 0.0;
-                self.lufs_part_n = 0;
-            }
-            sum_ll += l * l;
-            sum_rr += r * r;
-            sum_lr += l * r;
-
-            *l_sample = l as f32;
-            *r_sample = r as f32;
         }
+    }
 
-        *acc = Acc {
-            in_pk_l,
-            in_pk_r,
-            out_pk_l,
-            out_pk_r,
-            max_comp_gr,
-            max_lim_gr,
-            crush_pk,
-            max_cc_gr,
-            sum_ll,
-            sum_rr,
-            sum_lr,
-        };
+    /// One slice of the movable module `kind` from `src` into `dst`.
+    fn process_module(
+        &mut self,
+        kind: ModuleKind,
+        ctx: &SliceCtx,
+        s: &MasterRackSettings,
+        src: &StereoBuf,
+        dst: &mut StereoBuf,
+        acc: &mut Acc,
+    ) {
+        let mut none = ModuleAcc::default();
+        match kind {
+            ModuleKind::Lfo => run_module(&mut self.lfo, ctx, s, src, dst, &mut none),
+            ModuleKind::SubClean => run_module(&mut self.sub_clean, ctx, s, src, dst, &mut none),
+            ModuleKind::Eq => run_module(&mut self.eq, ctx, s, src, dst, &mut none),
+            ModuleKind::Stereo => run_module(&mut self.stereo, ctx, s, src, dst, &mut none),
+            ModuleKind::Vinyl => run_module(&mut self.vinyl, ctx, s, src, dst, &mut none),
+            ModuleKind::Bitcrush => {
+                run_module(&mut self.bitcrush, ctx, s, src, dst, &mut acc.bitcrush)
+            }
+            ModuleKind::Rotary => run_module(&mut self.rotary, ctx, s, src, dst, &mut none),
+            ModuleKind::Saturation => run_module(&mut self.saturation, ctx, s, src, dst, &mut none),
+            ModuleKind::Compressor => {
+                run_module(&mut self.compressor, ctx, s, src, dst, &mut acc.compressor)
+            }
+            ModuleKind::ClassComp => {
+                run_module(&mut self.classcomp, ctx, s, src, dst, &mut acc.classcomp)
+            }
+            ModuleKind::Limiter => {
+                run_module(&mut self.limiter, ctx, s, src, dst, &mut acc.limiter)
+            }
+        }
     }
 
     /// The meters of a call of `n` frames, from its accumulators.
     fn finish_meters(&mut self, acc: &Acc, n: usize) {
-        let Acc {
-            in_pk_l,
-            in_pk_r,
-            out_pk_l,
-            out_pk_r,
-            max_comp_gr,
-            max_lim_gr,
-            crush_pk,
-            max_cc_gr,
+        let OutAcc {
+            peak: out_peak,
             sum_ll,
             sum_rr,
             sum_lr,
-        } = *acc;
+        } = acc.out;
+        let metering = &mut self.metering;
         let denom = (sum_ll * sum_rr).sqrt();
         if denom > 1e-12 {
-            self.correlation += 0.3 * (sum_lr / denom - self.correlation);
+            metering.correlation += 0.3 * (sum_lr / denom - metering.correlation);
         } else {
-            self.correlation *= 0.9;
+            metering.correlation *= 0.9;
         }
 
-        self.meters.input_peak_l = in_pk_l;
-        self.meters.input_peak_r = in_pk_r;
-        self.meters.output_peak_l = out_pk_l;
-        self.meters.output_peak_r = out_pk_r;
+        self.meters.input_peak_l = acc.input_peak[0];
+        self.meters.input_peak_r = acc.input_peak[1];
+        self.meters.output_peak_l = out_peak[0];
+        self.meters.output_peak_r = out_peak[1];
         let n = n.max(1) as f64;
         self.meters.output_rms_l = (sum_ll / n).sqrt() as f32;
         self.meters.output_rms_r = (sum_rr / n).sqrt() as f32;
-        self.meters.compressor_gr_db = max_comp_gr;
-        self.meters.limiter_gr_db = max_lim_gr;
-        self.meters.lufs_momentary = self.loudness(4) as f32;
-        self.meters.lufs_short = self.loudness(LUFS_RING) as f32;
-        self.meters.correlation = self.correlation.clamp(-1.0, 1.0) as f32;
-        self.meters.vinyl_turn = (self.vinyl.wow_phase / (2.0 * PI)) as f32;
-        self.meters.crush_peak = crush_pk;
-        self.meters.classcomp_gr_db = max_cc_gr;
-        self.meters.rotary_horn = (self.rotary.horn_phase / (2.0 * PI)) as f32;
-        self.meters.rotary_drum = (self.rotary.drum_phase / (2.0 * PI)) as f32;
-        self.meters.rotary_fast = self.rotary.fast;
+        self.meters.compressor_gr_db = acc.compressor.max;
+        self.meters.limiter_gr_db = acc.limiter.max;
+        self.meters.lufs_momentary = metering.loudness(4) as f32;
+        self.meters.lufs_short = metering.loudness(LUFS_RING) as f32;
+        self.meters.correlation = metering.correlation.clamp(-1.0, 1.0) as f32;
+        self.meters.vinyl_turn = (self.vinyl.vinyl.wow_phase / (2.0 * PI)) as f32;
+        self.meters.crush_peak = acc.bitcrush.max;
+        self.meters.classcomp_gr_db = acc.classcomp.max;
+        let rotary = &self.rotary.rotary;
+        self.meters.rotary_horn = (rotary.horn_phase / (2.0 * PI)) as f32;
+        self.meters.rotary_drum = (rotary.drum_phase / (2.0 * PI)) as f32;
+        self.meters.rotary_fast = rotary.fast;
     }
 }
 

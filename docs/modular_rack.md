@@ -164,6 +164,39 @@ todos son módulos de una entrada y una salida salvo Splitter, Mixer y `Lfo`, si
 aparte. El *trait* existe para que los 13 tipos tengan la misma forma y para los tests genéricos
 (reset, determinismo, sin reserva); el rack no lo usa como objeto.
 
+**Implementado en task-203** (`crates/orb-engine/src/master_rack/modules.rs`), con estas
+precisiones sobre lo de arriba:
+
+- Por ahora el rack tiene **un** módulo de cada tipo (campos `sub_clean`, `eq`, ...), no los
+  arreglos por tipo; los arreglos, el plan, Splitter y Mixer llegan con task-204. `ModuleKind`
+  tiene los 11 tipos movibles de hoy y `DEFAULT_PATCH` es su orden (2.1).
+- `SliceCtx` lleva además `paths` (`DelayPaths` del banco: si vinilo, rotativo y limitador
+  están en el camino), `key` (los buses `key808`/`key909` de MASTER IN del trozo, canal 0 y 1)
+  y `key_delay` (cuánto espera la llave del ClassComp: hoy vinilo + rotativo según `paths`;
+  con el grafo lo dará 5.2).
+- `ModuleAcc` es `{ max: f32 }`: la GR máxima (compresor, ClassComp, limitador) o el pico del
+  bitcrusher. MASTER IN y METERS no implementan el *trait* (entrada `f32` y sin puertos) y
+  acumulan en sus propios campos (`input_peak`, `OutAcc`).
+- `reset()` **conserva los coeficientes** de los filtros (como `MasterRack::reset` de
+  siempre): solo vuelve el estado al de un módulo nuevo; el `Default` del *trait* sirve a los
+  módulos sin filtros. Un módulo que entra en task-204 necesita además `set_filters(banco,
+  true)`.
+- El *trait* tiene `set_filters(bank, force)` (no-op por defecto): cada módulo con filtros
+  guarda solo los parámetros de los suyos (`filters_for`: el corte del Sub Clean, el
+  `MasterEqSettings`, el cruce del STEREO, la frecuencia del sidechain del compresor).
+- **Medidores por módulo: todavía no.** `MasterRackMeters::modules` (1.5) no existe aún:
+  con un módulo de cada tipo, el rack publica los campos de hoy (`compressor_gr_db`,
+  `limiter_gr_db`, `crush_peak`, `classcomp_gr_db`, `vinyl_turn`, `rotary_*`, `lfo`,
+  `lfo_sum`, `cv`) desde los `ModuleAcc` de esos módulos. El arreglo por tipo e instancia llega
+  con los arreglos de instancias en task-204 (el supervisor le agrega ese criterio de
+  aceptación; su texto está en las notas de task-203) y la UI lo lee por instancia en task-207.
+- Una llamada vacía (0 cuadros) corre igual un trozo de 0 muestras: cada módulo se ceba y hace
+  su preparación del trozo, como la cadena fija lo hacía antes de su bucle.
+- `LfoModule` implementa el *trait* con 0 puertos y `process` vacío: sus LFO avanzan por
+  bloque de control en `MasterRack::control_block`.
+- La copia congelada de la sección 9 está en `master_rack/legacy/` (`mod.rs` y sus cuatro
+  submódulos, copiados de `e4fcb4f` sin sus tests) y el test en `master_rack/equivalence.rs`.
+
 ### 1.4 Reglas para que el corte en módulos no cambie ninguna muestra [D]
 
 `MasterRack::run` hace hoy una sola pasada por muestra por todas las unidades. Pasar a "cada

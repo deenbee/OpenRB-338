@@ -212,9 +212,23 @@ trim = 0.5               # -1 a 1
    sonoridad momentánea y de corto plazo (LUFS, K-weighting BS.1770, 100 ms/3 s) y correlación
    de fase.
 
+**Módulos (task-203, `master_rack/modules.rs`).** Cada unidad es un módulo
+(`docs/modular_rack.md` sección 1) que guarda su estado, sus suavizadores, su cebado y los
+parámetros con que calculó sus filtros: los fijos `MasterInModule` (el trim y el pico IN, punto
+1) y `MetersModule` (punto 10), y los movibles `LfoModule`, `SubCleanModule`, `EqModule`,
+`StereoModule`, `VinylModule`, `BitcrushModule`, `RotaryModule`, `SaturationModule`,
+`CompressorModule`, `ClassCompModule` (con la línea de la llave) y `LimiterModule`, con el
+*trait* `RackModule`. `MasterRack::run` corre el *patch* por defecto (`DEFAULT_PATCH`, el orden
+de esta lista) en trozos de hasta `SLICE` = 32 muestras: MASTER IN, los diez módulos de audio
+despachados con un `match` sobre `ModuleKind` (dos búferes f64 que se alternan), METERS y
+MASTER OUT, que guarda los `f32`. Da las mismas muestras y medidores, bit a bit, que la cadena
+fija de main `e4fcb4f`: lo prueba `master_rack/equivalence.rs` contra la copia congelada
+`master_rack/legacy/` (200 escenarios de 3 s y 40 exportaciones).
+
 Todos los controles de ganancia se suavizan por muestra (sin clics). `process_stereo` no reserva
-memoria (todo son arreglos de tamaño fijo): el test `no_alloc` del reproductor sigue siendo
-válido.
+memoria (todo son arreglos de tamaño fijo): el test `no_alloc` del reproductor lo comprueba con
+el rack activo desde task-203 (cada unidad encendida, cables de CV, ajustes nuevos mientras
+toca).
 
 **Latencia:** con el limitador activo el rack retrasa la salida 64 muestras (≈1,45 ms a
 44,1 kHz), con el simulador de vinilo encendido 192 más (`VINYL_DELAY`, ≈4,35 ms) y con

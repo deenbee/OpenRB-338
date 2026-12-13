@@ -7,7 +7,8 @@
 //! device controllers, the mixer's master and mutes, a data block, the panel's device and
 //! pattern messages (task-055, a whole pattern's box included), the mod change (task-056),
 //! the preview player's startup sound, its replacement, stop and end (task-074), songs loaded over
-//! a stopped song, over a playing one (pending) and switched to by Play, through the direct 44.1
+//! a stopped song, over a playing one (pending) and switched to by Play, the Master Rack active
+//! while playing (task-203: every unit on, CV cables, new settings twice), through the direct 44.1
 //! kHz path and the resampled one, with stereo, mono and six-channel devices. The callback's songs
 //! play the drum machines, the 303s and every effect (the corpus song `full_mix`).
 //!
@@ -29,6 +30,8 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{kit, manifest, samples, send, song, tables};
+use orb_engine::master_rack::params::ParamId;
+use orb_engine::master_rack::{CvCable, CvOutput, CvPatch, MasterRackSettings};
 use orb_engine::samples::Sample;
 use orb_engine::song::Device;
 use orb_player::output::Output;
@@ -84,6 +87,52 @@ fn armed(f: impl FnOnce()) -> usize {
 fn the_counter_counts() {
     let n = armed(|| drop(std::hint::black_box(vec![1u8; 10])));
     assert_eq!(n, 2);
+}
+
+fn param(key: &str) -> ParamId {
+    ParamId::from_key(key).unwrap_or_else(|| panic!("no control {key}"))
+}
+
+fn set(s: &mut MasterRackSettings, key: &str, value: f64) {
+    param(key).param().set(s, value);
+}
+
+fn plug(s: &mut MasterRackSettings, from: CvOutput, to: &str) {
+    let cable = CvCable {
+        from,
+        to: param(to),
+        trim: 0.8,
+    };
+    assert!(s.cables.plug(cable).is_ok(), "{to}");
+}
+
+/// The rack on with every unit and both LFOs on.
+fn rack_all_on() -> MasterRackSettings {
+    let mut s = MasterRackSettings {
+        active: true,
+        ..MasterRackSettings::default()
+    };
+    for unit in [
+        "sub_clean",
+        "eq",
+        "stereo",
+        "vinyl",
+        "bitcrush",
+        "rotary",
+        "saturation",
+        "compressor",
+        "classcomp",
+        "limiter",
+    ] {
+        set(&mut s, &format!("{unit}.enabled"), 1.0);
+    }
+    set(&mut s, "lfo.lfo1.on", 1.0);
+    set(&mut s, "lfo.lfo2.on", 1.0);
+    set(&mut s, "eq.band3.enabled", 1.0);
+    set(&mut s, "eq.band3.gain_db", 6.0);
+    set(&mut s, "saturation.drive", 6.0);
+    set(&mut s, "classcomp.key", 1.0);
+    s
 }
 
 /// `calls` engine calls through `render_i16`, armed; returns the events.
@@ -199,6 +248,25 @@ fn the_callback_does_not_allocate() {
         send(&mut p, c);
         events += render(&mut a, &mut buf, 3);
     }
+    // the Master Rack active while playing (task-203): every unit on, ORB-LFO2000 on with CV
+    // cables (one on the limiter's ON, which keeps it in the path), then new settings with
+    // other cables, as the window sends them
+    let mut rack = rack_all_on();
+    plug(&mut rack, CvOutput::normal(0, 0), "eq.band3.gain_db");
+    plug(&mut rack, CvOutput::inverted(1, 0), "limiter.enabled");
+    assert!(p.set_master_rack(rack).is_ok());
+    events += render(&mut a, &mut buf, 20);
+    let meters = p.snapshot().master_rack_meters;
+    assert!(meters.output_peak_l > 0.0 && meters.cv.iter().any(|c| c.is_some()));
+    plug(&mut rack, CvOutput::SUM, "rotary.drive");
+    rack.cables.unplug_input(param("limiter.enabled"));
+    set(&mut rack, "vinyl.wow", 0.9);
+    send(&mut p, Command::MasterRack(Box::new(rack)));
+    events += render(&mut a, &mut buf, 20);
+    // no cable: the panel's settings in one pass
+    rack.cables = CvPatch::default();
+    assert!(p.set_master_rack(rack).is_ok());
+    events += render(&mut a, &mut buf, 5);
     // recording (task-057) in song mode over the two-bar loop above: knobs, switches and the
     // mixer recorded while playing, through two loop wraps (each merges), then record off
     // (merges and chases)
