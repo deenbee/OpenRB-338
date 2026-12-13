@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-12-12T22:41:41Z'
-updated_date: '2026-12-12T23:07:37Z'
+updated_date: '2026-12-13T17:17:05Z'
 labels:
   - engine
   - player
@@ -62,4 +62,5 @@ With the units as modules (task-203), the engine needs the patch itself: which m
 - [ ] #7 Every Command::MasterRack replaces the pending update: a settings-only command queued after a plan change in the same drain is applied with that plan and nothing is lost (test, docs/modular_rack.md 6.3)
 - [ ] #8 The mixer at -60 dB is an exact zero gain and at 0 dB centered an exact sum (test)
 - [ ] #9 The default patch is still sample-equal to the task-203 test; corpus_golden passes in release
+- [ ] #10 MasterRackMeters::modules publishes each module instance's meters (GR of the compressor, ORB-ClassComp and limiter, the bitcrusher's peak, the vinyl and rotary turns, each LFO's outputs and cv), and the legacy fields are filled from the lowest-numbered instance present (docs/modular_rack.md 1.5; deferred from task-203)
 <!-- AC:END -->
