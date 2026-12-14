@@ -3113,7 +3113,11 @@ mod tests {
                         (r - patch::HOLE_R * zoom).abs() < 1e-3 && c == Color32::BLACK
                     })
                     .count();
-                let controls = orb_engine::master_rack::params::params().len();
+                // (the mixer's controls have no plate yet, task-208)
+                let controls = orb_engine::master_rack::params::params()
+                    .iter()
+                    .filter(|p| p.unit != orb_engine::master_rack::params::Unit::Mixer)
+                    .count();
                 assert_eq!(holes, controls + 17, "{texture:?} {zoom}");
             }
         }
@@ -3265,7 +3269,7 @@ mod tests {
     /// other kind, not a taken one; let go on nothing, the lights go out.
     #[test]
     fn the_free_jacks_light_up_while_a_cable_is_dragged() {
-        use orb_engine::master_rack::params::{ParamId, params};
+        use orb_engine::master_rack::params::{ParamId, Unit, params};
         use orb_engine::master_rack::{CvCable, CvOutput};
         let (ctx, mut rack) = back_rack(1.0);
         let taken = ParamId::from_key("vinyl.wow").unwrap();
@@ -3324,7 +3328,9 @@ mod tests {
         lights(&ctx, &mut rack, vec![egui::Event::PointerMoved(mid)]);
         assert!(rack.cv.grab.is_some(), "the cable is in the hand");
         let lit = lights(&ctx, &mut rack, vec![egui::Event::PointerMoved(mid)]);
-        assert_eq!(lit, params().len() - 1, "every input but the taken one");
+        // (the mixer's controls have no jack yet, task-208)
+        let jacks = params().iter().filter(|p| p.unit != Unit::Mixer).count();
+        assert_eq!(lit, jacks - 1, "every input but the taken one");
         lights(&ctx, &mut rack, vec![press(mid, false)]);
         assert_eq!(lights(&ctx, &mut rack, vec![]), 0);
         assert_eq!(

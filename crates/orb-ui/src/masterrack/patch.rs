@@ -303,6 +303,7 @@ fn unit_name(unit: Unit) -> &'static str {
         Unit::Compressor => "Compressor",
         Unit::ClassComp => "ClassComp",
         Unit::Limiter => "Limiter",
+        Unit::Mixer => "Mixer",
     }
 }
 
@@ -788,7 +789,8 @@ mod tests {
     }
 
     /// Every control of the registry has its jack on exactly one plate, the plates of the
-    /// header and the meters have none, and only the LFO plate has outputs.
+    /// header and the meters have none, and only the LFO plate has outputs. The mixer's
+    /// controls (task-213) have no plate until the UI shows the mixer (task-208).
     #[test]
     fn every_control_has_one_jack() {
         let mut seen = vec![0; params::params().len()];
@@ -797,7 +799,10 @@ mod tests {
                 seen[id.index()] += 1;
             }
         }
-        assert!(seen.iter().all(|&n| n == 1), "{seen:?}");
+        for (id, &n) in params::ids().zip(&seen) {
+            let want = usize::from(id.param().unit != Unit::Mixer);
+            assert_eq!(n, want, "{}", id.key());
+        }
         assert!(plate_inputs(0).is_empty() && plate_inputs(1).is_empty());
         assert_eq!(plate_inputs(LFO_PLATE).len(), 19);
         assert_eq!(plate_inputs(4).len(), 38);

@@ -22,7 +22,7 @@
 use super::lfo::{LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ, LFO_SHUFFLE_MAX, SYNC_DIVISIONS, Waveform};
 use super::{
     AUTO_MAX_S, AUTO_MIN_S, CLASSCOMP_RATIO_INF, Cartridge, CrushMode, EqTarget, KeySource,
-    MasterRackSettings, RotorSpeed,
+    MIXER_MAX_DB, MIXER_OFF_DB, MasterRackSettings, RotorSpeed,
 };
 
 /// The Master Rack's units, top to bottom.
@@ -41,11 +41,13 @@ pub enum Unit {
     Compressor,
     ClassComp,
     Limiter,
+    /// The 4-channel mixer (task-213): its controls come last in the table.
+    Mixer,
 }
 
 impl Unit {
-    /// Every unit, in the order of the rack.
-    pub const ALL: [Unit; 12] = [
+    /// Every unit, in the order of the rack (the mixer, which has no place of its own, last).
+    pub const ALL: [Unit; 13] = [
         Unit::Lfo,
         Unit::Input,
         Unit::SubClean,
@@ -58,6 +60,7 @@ impl Unit {
         Unit::Compressor,
         Unit::ClassComp,
         Unit::Limiter,
+        Unit::Mixer,
     ];
 
     /// The first part of its controls' keys (`eq` in `eq.band3.freq`).
@@ -75,6 +78,7 @@ impl Unit {
             Unit::Compressor => "compressor",
             Unit::ClassComp => "classcomp",
             Unit::Limiter => "limiter",
+            Unit::Mixer => "mixer",
         }
     }
 
@@ -93,6 +97,7 @@ impl Unit {
             Unit::Compressor => "COMPRESSOR",
             Unit::ClassComp => "ORB-ClassComp",
             Unit::Limiter => "ORB-LIMAX",
+            Unit::Mixer => "MIXER",
         }
     }
 }
@@ -1292,6 +1297,79 @@ static PARAMS: &[Param] = &[
         1.0,
         Linear,
         limiter.soft_clip_amount
+    ),
+    // the 4-channel mixer (task-213, docs/modular_rack.md 1.5): appended, keys never change
+    knob!(
+        "mixer.ch1.level_db",
+        Mixer,
+        "1 LEVEL",
+        MIXER_OFF_DB as f64,
+        MIXER_MAX_DB as f64,
+        Linear,
+        mixer.ch[0].level_db
+    ),
+    knob!(
+        "mixer.ch1.pan",
+        Mixer,
+        "1 PAN",
+        -1.0,
+        1.0,
+        Linear,
+        mixer.ch[0].pan
+    ),
+    knob!(
+        "mixer.ch2.level_db",
+        Mixer,
+        "2 LEVEL",
+        MIXER_OFF_DB as f64,
+        MIXER_MAX_DB as f64,
+        Linear,
+        mixer.ch[1].level_db
+    ),
+    knob!(
+        "mixer.ch2.pan",
+        Mixer,
+        "2 PAN",
+        -1.0,
+        1.0,
+        Linear,
+        mixer.ch[1].pan
+    ),
+    knob!(
+        "mixer.ch3.level_db",
+        Mixer,
+        "3 LEVEL",
+        MIXER_OFF_DB as f64,
+        MIXER_MAX_DB as f64,
+        Linear,
+        mixer.ch[2].level_db
+    ),
+    knob!(
+        "mixer.ch3.pan",
+        Mixer,
+        "3 PAN",
+        -1.0,
+        1.0,
+        Linear,
+        mixer.ch[2].pan
+    ),
+    knob!(
+        "mixer.ch4.level_db",
+        Mixer,
+        "4 LEVEL",
+        MIXER_OFF_DB as f64,
+        MIXER_MAX_DB as f64,
+        Linear,
+        mixer.ch[3].level_db
+    ),
+    knob!(
+        "mixer.ch4.pan",
+        Mixer,
+        "4 PAN",
+        -1.0,
+        1.0,
+        Linear,
+        mixer.ch[3].pan
     ),
 ];
 

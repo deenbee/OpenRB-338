@@ -136,6 +136,15 @@ const FROZEN_KEYS: &[&str] = &[
     "lfo.lfo2.shuffle",
     "lfo.lfo2.lag",
     "lfo.cross",
+    // task-213: the 4-channel mixer
+    "mixer.ch1.level_db",
+    "mixer.ch1.pan",
+    "mixer.ch2.level_db",
+    "mixer.ch2.pan",
+    "mixer.ch3.level_db",
+    "mixer.ch3.pan",
+    "mixer.ch4.level_db",
+    "mixer.ch4.pan",
 ];
 
 fn id(key: &str) -> ParamId {
@@ -208,6 +217,9 @@ fn varied() -> MasterRackSettings {
         (o.shuffle, o.lag) = (0.2 + 0.3 * i as f32, 0.7 - 0.5 * i as f32);
     }
     s.lfo.cross = -0.35;
+    for (i, c) in s.mixer.ch.iter_mut().enumerate() {
+        (c.level_db, c.pan) = (-45.0 + 12.5 * i as f32, -0.75 + 0.5 * i as f32);
+    }
     s
 }
 

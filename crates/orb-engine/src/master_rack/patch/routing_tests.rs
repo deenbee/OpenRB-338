@@ -1,0 +1,557 @@
+//! The routing modules' tests (task-213, docs/modular_rack.md 1.5, 3.3, 4 and 5): the splitter
+//! and the 4-channel mixer as module kinds within the limits, auto-routed on their main ports;
+//! the mixer's exact sum and exact zero; the plan with parallel paths; and the latency where
+//! paths join: at the mixer's inputs, at each ORB-ClassComp's key, and for the export (the
+//! worked example of 5.5).
+
+use super::tests::{m, program, quiet_bank, same_bits, settings};
+use super::*;
+use crate::master_rack::params::ParamId;
+use crate::master_rack::{
+    CvCable, KeySource, LOOKAHEAD_SAMPLES, MIXER_OFF_DB, MasterRack, MixerChannel, SongTransport,
+    Timeline, process_interleaved_f32, process_interleaved_f32_keyed,
+};
+
+use ModuleKind as K;
+
+/// Pulls every audio cable of `p` out.
+fn unplug_all(p: &mut RackPatch) {
+    for (_, to) in p.cables().collect::<Vec<_>>() {
+        p.disconnect(to);
+    }
+}
+
+/// The rack's output over `l` and `r` with the key buses `k808` and `k909`, in calls of
+/// `call` frames.
+fn run(rack: &mut MasterRack, input: [&[f32]; 4], call: usize) -> (Vec<f32>, Vec<f32>) {
+    let [l, r, k808, k909] = input;
+    let (mut l, mut r) = (l.to_vec(), r.to_vec());
+    let n = l.len();
+    let mut o = 0;
+    while o < n {
+        let e = (o + call).min(n);
+        rack.process_stereo_keyed(&mut l[o..e], &mut r[o..e], Some([&k808[o..e], &k909[o..e]]));
+        o = e;
+    }
+    (l, r)
+}
+
+/// `n` frames of silence with `value` at frame `at`.
+fn impulse(n: usize, at: usize, value: f32) -> Vec<f32> {
+    let mut v = vec![0.0; n];
+    v[at] = value;
+    v
+}
+
+/// The frames of `x` that are not zero, with their values.
+fn nonzero(x: &[f32]) -> Vec<(usize, f32)> {
+    x.iter()
+        .enumerate()
+        .filter(|&(_, &v)| v != 0.0)
+        .map(|(i, &v)| (i, v))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// The kinds and the patch
+
+/// AC #1: the splitter (1 to 2) and the mixer (4 to 1) are movable kinds of 4 copies each,
+/// counted in the 24; a full rack with every splitter compiles and runs.
+#[test]
+fn the_splitter_and_the_mixer_are_kinds_within_the_limits() {
+    assert_eq!((K::Splitter.inputs(), K::Splitter.outputs()), (1, 2));
+    assert_eq!((K::Mixer.inputs(), K::Mixer.outputs()), (4, 1));
+    assert_eq!(K::Splitter.unit(), None);
+    assert_eq!(K::Mixer.unit(), Some(Unit::Mixer));
+    assert!(K::MOVABLE.contains(&K::Splitter) && K::MOVABLE.contains(&K::Mixer));
+    assert!(!K::Splitter.is_fixed() && !K::Mixer.is_fixed());
+    assert_eq!((K::Splitter.latency(), K::Mixer.latency()), (0, 0));
+    let mut p = RackPatch::default();
+    for kind in [K::Splitter, K::Mixer] {
+        for inst in 0..MAX_COPIES as u8 {
+            assert_eq!(p.insert(kind, 0).unwrap().module, m(kind, inst));
+        }
+        assert_eq!(p.insert(kind, 0), Err(PatchError::KindFull));
+    }
+    // 11 + 8 = 19: five more fill the rack
+    for kind in [K::Eq, K::Eq, K::Vinyl, K::Rotary, K::Limiter] {
+        p.insert(kind, p.len()).unwrap();
+    }
+    assert_eq!(p.len(), MAX_MODULES);
+    assert_eq!(p.insert(K::Stereo, 0), Err(PatchError::RackFull));
+    let plan = RunPlan::compile(&p).unwrap();
+    let bufs: usize = plan.steps().iter().map(|s| s.module.kind.outputs()).sum();
+    assert!(bufs <= MAX_BUFS, "{bufs}");
+    let mut rack = MasterRack::with_settings(settings(p, quiet_bank())).unwrap();
+    let (l, r, k) = program(2_000);
+    let (out, _) = run(&mut rack, [&l, &r, &k, &k], 333);
+    // splitters and mixers in series at 0 dB: the program, unchanged
+    same_bits("a chain of splitters and mixers", &out, &l);
+}
+
+/// AC #1: insert, remove and move use the main ports (`out_a`, `in1`); the signal goes to two
+/// places only through the splitter; the examples of docs/modular_rack.md 4 with a splitter.
+#[test]
+fn the_splitter_and_the_mixer_auto_route_on_their_main_ports() {
+    let mut p = RackPatch::default();
+    let (vinyl, bitcrush, limiter) = (m(K::Vinyl, 0), m(K::Bitcrush, 0), m(K::Limiter, 0));
+    // a splitter between ORB-Vinyl and F38-BCSH goes into the cable, by `out_a`
+    let r = p
+        .insert(K::Splitter, p.position(bitcrush).unwrap())
+        .unwrap();
+    let sp = r.module;
+    assert!(!r.skipped_in && !r.skipped_out);
+    assert_eq!(p.source(sp.input(0)), Some(vinyl.output(0)));
+    assert_eq!(p.source(bitcrush.input(0)), Some(sp.output(SPLITTER_OUT_A)));
+    assert_eq!(p.target(sp.output(SPLITTER_OUT_B)), None);
+    // a mixer below it goes into `splitter.out_a -> bitcrush.in`, by `in1`
+    let mx = p
+        .insert(K::Mixer, p.position(bitcrush).unwrap())
+        .unwrap()
+        .module;
+    assert_eq!(p.source(mx.input(0)), Some(sp.output(SPLITTER_OUT_A)));
+    assert_eq!(p.source(bitcrush.input(0)), Some(mx.output(0)));
+    // the second path by hand: `out_b` into `in2`; one cable per output, one per input
+    p.connect(sp.output(SPLITTER_OUT_B), mx.input(1)).unwrap();
+    assert_eq!(
+        p.connect(vinyl.output(0), mx.input(2)),
+        Err(PatchError::OutputTaken)
+    );
+    assert_eq!(
+        p.connect(sp.output(SPLITTER_OUT_B), mx.input(2)),
+        Err(PatchError::OutputTaken)
+    );
+    let key909 = ModuleRef::MASTER_IN.output(MASTER_IN_KEY909);
+    assert_eq!(p.connect(key909, mx.input(1)), Err(PatchError::InputTaken));
+    p.connect(key909, mx.input(3)).unwrap();
+    assert_eq!(
+        p.connect(sp.output(2), mx.input(2)),
+        Err(PatchError::NoSuchPort)
+    );
+    assert_eq!(p.connect(key909, mx.input(4)), Err(PatchError::NoSuchPort));
+    // the mixer's output feeds the chain down to the limiter: the limiter into `in3` would
+    // close a loop
+    let out = p.disconnect_output(limiter.output(0)).unwrap();
+    assert_eq!(
+        p.connect(limiter.output(0), mx.input(2)),
+        Err(PatchError::Cycle)
+    );
+    p.connect(limiter.output(0), out).unwrap();
+    let plan = RunPlan::compile(&p).unwrap();
+    assert_eq!(plan.steps().iter().filter(|s| s.module == mx).count(), 1);
+    // removing the mixer heals `in1`'s source into its output's target; `in2`..`in4` come off
+    p.remove(mx).unwrap();
+    assert_eq!(p.source(bitcrush.input(0)), Some(sp.output(SPLITTER_OUT_A)));
+    assert_eq!(p.target(sp.output(SPLITTER_OUT_B)), None);
+    assert_eq!(p.target(key909), None);
+    // removing the splitter heals `in` into `out_a`'s target: today's chain again
+    p.remove(sp).unwrap();
+    let want: Vec<_> = RackPatch::default().cables().collect();
+    assert_eq!(p.cables().collect::<Vec<_>>(), want);
+
+    // docs/modular_rack.md 4: `vinyl.out -> splitter.in`, `splitter.out_a -> bitcrush.in` and
+    // `splitter.out_b -> mixer.in2` by hand; an EQ inserted between the vinyl and the splitter
+    // goes into `vinyl.out -> splitter.in`, the splitter's cables untouched
+    let mut p = RackPatch::default();
+    let at = p.position(bitcrush).unwrap();
+    let sp = p.insert(K::Splitter, at).unwrap().module;
+    let mx = p.insert(K::Mixer, p.len()).unwrap().module;
+    p.connect(sp.output(SPLITTER_OUT_B), mx.input(1)).unwrap();
+    let eq2 = p.insert(K::Eq, p.position(sp).unwrap()).unwrap().module;
+    assert_eq!(eq2, m(K::Eq, 1));
+    assert_eq!(p.source(eq2.input(0)), Some(vinyl.output(0)));
+    assert_eq!(p.source(sp.input(0)), Some(eq2.output(0)));
+    assert_eq!(p.source(bitcrush.input(0)), Some(sp.output(SPLITTER_OUT_A)));
+    assert_eq!(p.source(mx.input(1)), Some(sp.output(SPLITTER_OUT_B)));
+}
+
+/// docs/modular_rack.md 4, rule 4, its example as written: ORB-EQ1 above ORB-LIMAX,
+/// `limiter.out -> splitter.in` and `splitter.out_a -> eq.in` by hand, the limiter's input
+/// free. SATURATION inserted between ORB-EQ1 and ORB-LIMAX gets `eq.out -> saturation.in`, and
+/// `saturation.out -> limiter.in`, which would close `limiter -> splitter -> eq -> saturation
+/// -> limiter`, is skipped.
+#[test]
+fn the_cycle_example_with_a_splitter() {
+    let mut p = RackPatch::empty();
+    let eq = p.insert(K::Eq, 0).unwrap().module;
+    let lim = p.insert(K::Limiter, 1).unwrap().module;
+    let sp = p.insert(K::Splitter, 2).unwrap().module;
+    unplug_all(&mut p);
+    p.connect(lim.output(0), sp.input(0)).unwrap();
+    p.connect(sp.output(SPLITTER_OUT_A), eq.input(0)).unwrap();
+    let r = p.insert(K::Saturation, 1).unwrap();
+    assert_eq!((r.skipped_in, r.skipped_out), (false, true));
+    assert_eq!(p.source(r.module.input(0)), Some(eq.output(0)));
+    assert_eq!(p.source(lim.input(0)), None);
+    assert!(RunPlan::compile(&p).is_ok());
+}
+
+/// AC #3: Kahn's order with parallel paths: MASTER IN -> splitter, `out_a` -> ORB-EQ1 ->
+/// mixer `in1`, `out_b` -> STEREO -> mixer `in2`, mixer -> MASTER OUT, with the rack's order
+/// against the cables (the mixer at the top). Of the modules ready, the highest runs first.
+#[test]
+fn the_plan_runs_parallel_paths_in_topological_order() {
+    let mut p = RackPatch::empty();
+    let mx = p.insert(K::Mixer, 0).unwrap().module;
+    let st = p.insert(K::Stereo, 1).unwrap().module;
+    let sp = p.insert(K::Splitter, 2).unwrap().module;
+    let eq = p.insert(K::Eq, 3).unwrap().module;
+    unplug_all(&mut p);
+    for (from, to) in [
+        (ModuleRef::MASTER_IN.output(MASTER_IN_MIX), sp.input(0)),
+        (sp.output(SPLITTER_OUT_A), eq.input(0)),
+        (sp.output(SPLITTER_OUT_B), st.input(0)),
+        (eq.output(0), mx.input(0)),
+        (st.output(0), mx.input(1)),
+        (mx.output(0), ModuleRef::MASTER_OUT.input(0)),
+    ] {
+        p.connect(from, to).unwrap();
+    }
+    let plan = RunPlan::compile(&p).unwrap();
+    let steps: Vec<_> = plan.steps().iter().map(|s| s.module).collect();
+    assert_eq!(
+        steps,
+        [ModuleRef::MASTER_IN, sp, st, eq, mx, ModuleRef::MASTER_OUT]
+    );
+    let s = plan.steps();
+    assert_eq!(s[1].inputs[0], Some((0, MASTER_IN_MIX)));
+    // STEREO from the splitter's `out_b`, ORB-EQ1 from its `out_a`
+    assert_eq!(s[2].inputs[0], Some((1, SPLITTER_OUT_B)));
+    assert_eq!(s[3].inputs[0], Some((1, SPLITTER_OUT_A)));
+    // the mixer: `in1` from ORB-EQ1, `in2` from STEREO, `in3` and `in4` silent
+    assert_eq!(s[4].inputs, [Some((3, 0)), Some((2, 0)), None, None]);
+    assert_eq!(s[5].inputs[0], Some((4, 0)));
+    // each output its own buffer: MASTER IN 3, the splitter 2
+    let bases: Vec<u8> = s.iter().map(|s| s.out_base).collect();
+    assert_eq!(bases, [0, 3, 5, 6, 7, 8]);
+
+    // in sound: both paths at unity (the units off) sum to twice the program
+    let mut rack = MasterRack::with_settings(settings(p, quiet_bank())).unwrap();
+    let (l, r, k) = program(5_000);
+    let (out_l, out_r) = run(&mut rack, [&l, &r, &k, &k], 1024);
+    let twice =
+        |x: &[f32]| -> Vec<f32> { x.iter().map(|&v| (v as f64 + v as f64) as f32).collect() };
+    same_bits("two paths, left", &out_l, &twice(&l));
+    same_bits("two paths, right", &out_r, &twice(&r));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The mixer
+
+/// A splitter feeding the mixer's `in1` and `in2`, MASTER IN's TR-808 bus into `in3` and its
+/// TR-909 bus into `in4`.
+fn mixer_patch() -> (RackPatch, ModuleRef) {
+    let mut p = RackPatch::empty();
+    let sp = p.insert(K::Splitter, 0).unwrap().module;
+    let mx = p.insert(K::Mixer, 1).unwrap().module;
+    p.connect(sp.output(SPLITTER_OUT_B), mx.input(1)).unwrap();
+    p.connect(ModuleRef::MASTER_IN.output(MASTER_IN_KEY808), mx.input(2))
+        .unwrap();
+    p.connect(ModuleRef::MASTER_IN.output(MASTER_IN_KEY909), mx.input(3))
+        .unwrap();
+    (p, mx)
+}
+
+/// AC #2: at 0 dB and centered the mixer is the exact sum `in1 + in2 + in3 + in4` (f64, in
+/// that order); at -60 dB a channel is an exact zero gain (the others' sum, unchanged), also
+/// after a glide down and back; PAN is a balance.
+#[test]
+fn the_mixer_is_an_exact_sum_and_off_is_an_exact_zero() {
+    let (p, _) = mixer_patch();
+    let n = 60_000;
+    let (l, r, k909) = program(n);
+    // a TR-808 bus unlike the others
+    let k808: Vec<f32> = (0..n).map(|i| ((i as f32) * 0.013).cos() * 0.3).collect();
+    let input = [&l[..], &r[..], &k808[..], &k909[..]];
+    let sum = |x: &[f32], on: [bool; 4]| -> Vec<f32> {
+        (0..n)
+            .map(|i| {
+                let v = [x[i], x[i], k808[i], k909[i]];
+                let mut s = 0.0f64;
+                let mut first = true;
+                for (v, on) in v.iter().zip(on) {
+                    if on {
+                        s = if first { *v as f64 } else { s + *v as f64 };
+                        first = false;
+                    }
+                }
+                s as f32
+            })
+            .collect()
+    };
+    // 0 dB, centered: the exact sum, bit for bit
+    let mut rack = MasterRack::with_settings(settings(p, quiet_bank())).unwrap();
+    let (out_l, out_r) = run(&mut rack, input, 1024);
+    same_bits("the sum, left", &out_l, &sum(&l, [true; 4]));
+    same_bits("the sum, right", &out_r, &sum(&r, [true; 4]));
+    // channel 2 at -60 dB: an exact zero, the others' sum (equal values: a channel off adds a
+    // zero)
+    let mut bank = quiet_bank();
+    bank.mixer.ch[1].level_db = MIXER_OFF_DB;
+    let mut rack = MasterRack::with_settings(settings(p, bank)).unwrap();
+    let (out_l, _) = run(&mut rack, input, 333);
+    assert_eq!(out_l, sum(&l, [true, false, true, true]));
+    // every channel off: silence; below -60 dB is off too
+    for c in &mut bank.mixer.ch {
+        c.level_db = -60.0;
+    }
+    bank.mixer.ch[0].level_db = -1e6;
+    let mut rack = MasterRack::with_settings(settings(p, bank)).unwrap();
+    let (out_l, out_r) = run(&mut rack, input, 1024);
+    assert!(out_l.iter().chain(&out_r).all(|&x| x == 0.0));
+    // PAN at the right end: the left side off, the right one whole
+    let mut bank = quiet_bank();
+    bank.mixer.ch[0].pan = 1.0;
+    for c in &mut bank.mixer.ch[1..] {
+        c.level_db = MIXER_OFF_DB;
+    }
+    let mut rack = MasterRack::with_settings(settings(p, bank)).unwrap();
+    let (out_l, out_r) = run(&mut rack, input, 1024);
+    assert!(out_l.iter().all(|&x| x == 0.0));
+    assert_eq!(out_r, r);
+    // a glide: channel 2 down to -60 dB reaches the exact zero, and back to 0 dB the exact sum
+    let mut rack = MasterRack::with_settings(settings(p, quiet_bank())).unwrap();
+    // primed at 0 dB
+    let short = input.map(|x| &x[..64]);
+    run(&mut rack, short, 64);
+    rack.settings.banks[0].mixer.ch[1].level_db = MIXER_OFF_DB;
+    let (out_l, _) = run(&mut rack, input, 1024);
+    let tail = n - 1_000..;
+    assert_eq!(
+        out_l[tail.clone()],
+        sum(&l, [true, false, true, true])[tail.clone()]
+    );
+    assert!(
+        out_l[100] != sum(&l, [true, false, true, true])[100],
+        "it glides"
+    );
+    rack.settings.banks[0].mixer.ch[1].level_db = 0.0;
+    let (out_l, _) = run(&mut rack, input, 1024);
+    same_bits(
+        "back to 0 dB",
+        &out_l[tail.clone()],
+        &sum(&l, [true; 4])[tail],
+    );
+    // the gains themselves
+    let ch = |level_db, pan| MixerChannel { level_db, pan }.gains();
+    assert_eq!(ch(0.0, 0.0), [1.0, 1.0]);
+    assert_eq!(ch(MIXER_OFF_DB, 0.3), [0.0, 0.0]);
+    assert_eq!(ch(0.0, -1.0), [1.0, 0.0]);
+    assert_eq!(ch(0.0, 0.25), [0.75, 1.0]);
+    assert_eq!(ch(6.0, 0.0)[0], 10f64.powf(6.0 / 20.0));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The latency where paths join
+
+/// AC #4: a dry path and a delayed one (ORB-LIMAX below its ceiling: a pure delay of 64) meet
+/// at the mixer in time: an impulse comes out as one impulse, the two copies summed, with no
+/// comb; the export compensates the 64 and gives it back at its own frame.
+#[test]
+fn a_dry_and_a_delayed_path_meet_without_a_comb() {
+    let mut p = RackPatch::empty();
+    let sp = p.insert(K::Splitter, 0).unwrap().module;
+    let mx = p.insert(K::Mixer, 1).unwrap().module;
+    // the limiter into `splitter.out_a -> mixer.in1`; the dry `out_b` into `in2` by hand
+    let lim = p.insert(K::Limiter, 1).unwrap().module;
+    assert_eq!(p.source(lim.input(0)), Some(sp.output(SPLITTER_OUT_A)));
+    p.connect(sp.output(SPLITTER_OUT_B), mx.input(1)).unwrap();
+    let mut bank = quiet_bank();
+    bank.limiter.enabled = true;
+    let s = settings(p, bank);
+    let n = 1_000;
+    let at = 100;
+    let (l, r) = (impulse(n, at, 0.25), impulse(n, at, -0.125));
+    let zero = vec![0.0; n];
+    for call in [1024, 7, 32, 333] {
+        let mut rack = MasterRack::with_settings(s).unwrap();
+        assert_eq!(rack.latency_samples(), LOOKAHEAD_SAMPLES);
+        let t = Timeline::new(rack.plan(), &s.banks, &CvPatch::default());
+        let step = rack
+            .plan()
+            .steps()
+            .iter()
+            .position(|s| s.module == mx)
+            .unwrap();
+        assert_eq!(t.delay[step], [0, 64, 0, 0]);
+        let (out_l, out_r) = run(&mut rack, [&l, &r, &zero, &zero], call);
+        assert_eq!(nonzero(&out_l), [(at + 64, 0.5)], "call {call}");
+        assert_eq!(nonzero(&out_r), [(at + 64, -0.25)], "call {call}");
+    }
+    // the export: back at its frame
+    let samples: Vec<i16> = l
+        .iter()
+        .zip(&r)
+        .flat_map(|(a, b)| [(a * 32_768.0) as i16, (b * 32_768.0) as i16])
+        .collect();
+    let out = process_interleaved_f32(&s, &samples);
+    let (el, er): (Vec<f32>, Vec<f32>) =
+        out.as_chunks::<2>().0.iter().map(|f| (f[0], f[1])).unzip();
+    assert_eq!(nonzero(&el), [(at, 0.5)]);
+    assert_eq!(nonzero(&er), [(at, -0.25)]);
+}
+
+/// AC #4: the sidechain key at every ORB-ClassComp is in time with its own input's audio, on
+/// parallel paths. With SOLO an ORB-ClassComp outputs the TR-909 key it hears: #1 behind a
+/// limiter (`A` = 64) on `out_a`, #2 straight on `out_b` (`A` = 0), the two met at the mixer
+/// (`in2` waits 64). A key impulse comes out as one impulse at +64, both copies summed.
+#[test]
+fn the_key_is_in_time_at_every_classcomp_on_parallel_paths() {
+    let mut p = RackPatch::empty();
+    let sp = p.insert(K::Splitter, 0).unwrap().module;
+    let lim = p.insert(K::Limiter, 1).unwrap().module;
+    let cc1 = p.insert(K::ClassComp, 2).unwrap().module;
+    let mx = p.insert(K::Mixer, 3).unwrap().module;
+    let cc2 = p.insert(K::ClassComp, 4).unwrap().module;
+    assert_eq!((cc1.inst, cc2.inst), (0, 1));
+    unplug_all(&mut p);
+    for (from, to) in [
+        (ModuleRef::MASTER_IN.output(MASTER_IN_MIX), sp.input(0)),
+        (sp.output(SPLITTER_OUT_A), lim.input(0)),
+        (lim.output(0), cc1.input(0)),
+        (cc1.output(0), mx.input(0)),
+        (sp.output(SPLITTER_OUT_B), cc2.input(0)),
+        (cc2.output(0), mx.input(1)),
+        (mx.output(0), ModuleRef::MASTER_OUT.input(0)),
+    ] {
+        p.connect(from, to).unwrap();
+    }
+    let mut bank = quiet_bank();
+    bank.limiter.enabled = true;
+    bank.classcomp.enabled = true;
+    bank.classcomp.key = KeySource::Tr909;
+    bank.classcomp.solo = true;
+    let s = settings(p, bank);
+    let mut rack = MasterRack::with_settings(s).unwrap();
+    let t = Timeline::new(rack.plan(), &s.banks, &CvPatch::default());
+    let at_step = |mr| {
+        rack.plan()
+            .steps()
+            .iter()
+            .position(|s| s.module == mr)
+            .unwrap()
+    };
+    assert_eq!(t.at_input[at_step(cc1)], 64, "#1's key delay");
+    assert_eq!(t.at_input[at_step(cc2)], 0, "#2's key delay");
+    assert_eq!(t.delay[at_step(mx)], [0, 64, 0, 0]);
+    let n = 2_000;
+    let key = impulse(n, 300, 0.25);
+    let zero = vec![0.0; n];
+    let (out_l, out_r) = run(&mut rack, [&zero, &zero, &zero, &key], 333);
+    assert_eq!(nonzero(&out_l), [(364, 0.5)]);
+    assert_eq!(nonzero(&out_r), [(364, 0.5)]);
+}
+
+/// AC #4: the worked example of docs/modular_rack.md 5.5, two parallel paths and the key:
+/// `A`, `d` and the latency as its table gives them, the same with ORB-LIMAX #1's ON driven by
+/// a CV cable (5.3), and the export dropping exactly the 256 frames of latency.
+#[test]
+fn the_worked_example_of_the_design() {
+    let mut p = RackPatch::empty();
+    let sp = p.insert(K::Splitter, 0).unwrap().module;
+    let vinyl = p.insert(K::Vinyl, 1).unwrap().module;
+    let lim1 = p.insert(K::Limiter, 2).unwrap().module;
+    let rot = p.insert(K::Rotary, 3).unwrap().module;
+    let mx = p.insert(K::Mixer, 4).unwrap().module;
+    let cc = p.insert(K::ClassComp, 5).unwrap().module;
+    let lim2 = p.insert(K::Limiter, 6).unwrap().module;
+    assert_eq!((lim1.inst, lim2.inst), (0, 1));
+    unplug_all(&mut p);
+    for (from, to) in [
+        (ModuleRef::MASTER_IN.output(MASTER_IN_MIX), sp.input(0)),
+        (sp.output(SPLITTER_OUT_A), vinyl.input(0)),
+        (vinyl.output(0), mx.input(0)),
+        (sp.output(SPLITTER_OUT_B), lim1.input(0)),
+        (lim1.output(0), rot.input(0)),
+        (rot.output(0), mx.input(1)),
+        (mx.output(0), cc.input(0)),
+        (cc.output(0), lim2.input(0)),
+        (lim2.output(0), ModuleRef::MASTER_OUT.input(0)),
+    ] {
+        p.connect(from, to).unwrap();
+    }
+    let mut bank = quiet_bank();
+    bank.vinyl.enabled = true;
+    bank.rotary.enabled = true;
+    bank.limiter.enabled = true;
+    bank.classcomp.enabled = true;
+    bank.classcomp.key = KeySource::Tr909;
+    let mut s = settings(p, bank);
+    let plan = RunPlan::compile(&p).unwrap();
+    let step = |mr| plan.steps().iter().position(|s| s.module == mr).unwrap();
+    let check = |t: &Timeline, d_in2: usize| {
+        // `A` at each module's input (its table's column), the key's `d_key = A(cc)`
+        for (mr, a) in [
+            (sp, 0),
+            (vinyl, 0),
+            (lim1, 0),
+            (rot, 64),
+            (mx, 192),
+            (cc, 192),
+            (lim2, 192),
+            (ModuleRef::MASTER_OUT, 256),
+        ] {
+            assert_eq!(t.at_input[step(mr)], a, "{mr:?}");
+        }
+        assert_eq!(t.delay[step(mx)], [0, d_in2, 0, 0]);
+        assert_eq!(t.latency, 256);
+    };
+    check(&Timeline::new(&plan, &s.banks, &CvPatch::default()), 88);
+    assert_eq!(MasterRack::with_settings(s).unwrap().latency_samples(), 256);
+    // ORB-LIMAX #1 off on the panel: out of the path, the other path waits less
+    let mut off = s;
+    off.banks[0].limiter.enabled = false;
+    let t = Timeline::new(&plan, &off.banks, &CvPatch::default());
+    assert_eq!(t.delay[step(mx)], [0, 192 - 40, 0, 0]);
+    // ...but driven by a CV cable it stays in the path: `d(Mixer, in2)` stays 88 (5.3)
+    let mut cv = CvPatch::default();
+    cv.plug(CvCable {
+        from: CvOutput::from_index(0).unwrap(),
+        to: ParamId::from_key("limiter.enabled").unwrap(),
+        trim: 0.5,
+    })
+    .unwrap();
+    check(&Timeline::new(&plan, &off.banks, &cv), 88);
+
+    // the export: the live render moved earlier by exactly the latency
+    s.banks[1].limiter.boost_db = 3.0;
+    let n = 12_000;
+    let (l, r, k909) = program(n);
+    let samples: Vec<i16> = l
+        .iter()
+        .zip(&r)
+        .flat_map(|(a, b)| [(a * 32_768.0) as i16, (b * 32_768.0) as i16])
+        .collect();
+    let keys: Vec<[f32; 2]> = k909.iter().map(|&k| [0.0, k]).collect();
+    let export = process_interleaved_f32_keyed(&s, &samples, &keys, SongTransport::default());
+    assert_eq!(export.len(), 2 * n);
+    let pad = |v: Vec<f32>| -> Vec<f32> {
+        let mut v = v;
+        v.resize(n + 256, 0.0);
+        v
+    };
+    let li = pad(samples
+        .iter()
+        .step_by(2)
+        .map(|&v| v as f32 / 32_768.0)
+        .collect());
+    let ri = pad(samples
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .map(|&v| v as f32 / 32_768.0)
+        .collect());
+    let k9 = pad(k909.clone());
+    let k8 = vec![0.0; n + 256];
+    let mut rack = MasterRack::with_settings(s).unwrap();
+    let (live_l, live_r) = run(&mut rack, [&li, &ri, &k8, &k9], 4096);
+    let (el, er): (Vec<f32>, Vec<f32>) = export
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|f| (f[0], f[1]))
+        .unzip();
+    same_bits("export, left", &el, &live_l[256..]);
+    same_bits("export, right", &er, &live_r[256..]);
+    assert!(el.iter().any(|&x| x != 0.0));
+}

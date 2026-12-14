@@ -15,8 +15,8 @@ use super::params::Unit;
 pub const MAX_COPIES: usize = 4;
 /// Movable modules in the rack, in total (task-201). The fixed ones do not count.
 pub const MAX_MODULES: usize = 24;
-/// Audio inputs of one module (part 1: one; the mixer of task-213 has four).
-pub const MAX_INPUTS: usize = 1;
+/// Audio inputs of one module: the mixer's four.
+pub const MAX_INPUTS: usize = 4;
 /// Audio outputs of one module: MASTER IN's `mix`, `key808` and `key909`.
 pub const MAX_OUTPUTS: usize = 3;
 /// The graph's nodes: a slot per kind and instance (a fixed kind uses instance 0 only).
@@ -24,14 +24,15 @@ pub const NODES: usize = ModuleKind::COUNT * MAX_COPIES;
 /// The steps of a plan: the movables with audio, MASTER IN and MASTER OUT (METERS reads MASTER
 /// OUT's input).
 pub const MAX_STEPS: usize = MAX_MODULES + 2;
-/// The buffers of a plan: one per output of each step.
-pub const MAX_BUFS: usize = MAX_OUTPUTS + MAX_MODULES;
+/// The buffers of a plan: one per output of each step: MASTER IN's three, one per movable
+/// module and the second output of each splitter.
+pub const MAX_BUFS: usize = MAX_OUTPUTS + MAX_MODULES + MAX_COPIES;
 
 const _: () = assert!(NODES <= 64, "RunPlan::occupied is a u64");
 
 /// The kinds of module (docs/modular_rack.md 1.1): the fixed MASTER IN and MASTER OUT, which
-/// are always in the rack, and the movable kinds (task-213 adds the splitter and the mixer).
-/// The header and METERS have no audio ports and are not nodes of the graph.
+/// are always in the rack, and the movable kinds, the splitter and the mixer among them
+/// (task-213). The header and METERS have no audio ports and are not nodes of the graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ModuleKind {
     /// The ReBirth mix through the input trim (`mix`) and the TR-808's and TR-909's buses
@@ -49,12 +50,17 @@ pub enum ModuleKind {
     Compressor,
     ClassComp,
     Limiter,
+    /// One input, two outputs (`out_a`, `out_b`) that are exact copies of it: the one way to
+    /// send a signal to two places (docs/modular_rack.md 1.5, 3.3). No controls, no latency.
+    Splitter,
+    /// The 4-channel mixer: inputs `in1` to `in4`, one output; LEVEL and PAN per channel.
+    Mixer,
     /// What is heard and exported: one input, no output.
     MasterOut,
 }
 
 impl ModuleKind {
-    pub const COUNT: usize = 13;
+    pub const COUNT: usize = 15;
     /// Every kind, in [`ModuleKind::index`] order.
     pub const ALL: [ModuleKind; ModuleKind::COUNT] = [
         ModuleKind::MasterIn,
@@ -69,10 +75,12 @@ impl ModuleKind {
         ModuleKind::Compressor,
         ModuleKind::ClassComp,
         ModuleKind::Limiter,
+        ModuleKind::Splitter,
+        ModuleKind::Mixer,
         ModuleKind::MasterOut,
     ];
     /// The kinds a patch may hold copies of.
-    pub const MOVABLE: [ModuleKind; 11] = [
+    pub const MOVABLE: [ModuleKind; 13] = [
         ModuleKind::Lfo,
         ModuleKind::SubClean,
         ModuleKind::Eq,
@@ -84,6 +92,8 @@ impl ModuleKind {
         ModuleKind::Compressor,
         ModuleKind::ClassComp,
         ModuleKind::Limiter,
+        ModuleKind::Splitter,
+        ModuleKind::Mixer,
     ];
 
     pub fn index(self) -> usize {
@@ -95,18 +105,21 @@ impl ModuleKind {
         matches!(self, ModuleKind::MasterIn | ModuleKind::MasterOut)
     }
 
-    /// Its audio inputs.
+    /// Its audio inputs (input 0 is the main one: `in`, the mixer's `in1`).
     pub fn inputs(self) -> usize {
         match self {
             ModuleKind::MasterIn | ModuleKind::Lfo => 0,
+            ModuleKind::Mixer => 4,
             _ => 1,
         }
     }
 
-    /// Its audio outputs.
+    /// Its audio outputs (output 0 is the main one: `out`, the splitter's `out_a`, MASTER IN's
+    /// `mix`).
     pub fn outputs(self) -> usize {
         match self {
             ModuleKind::MasterIn => 3,
+            ModuleKind::Splitter => 2,
             ModuleKind::Lfo | ModuleKind::MasterOut => 0,
             _ => 1,
         }
@@ -117,7 +130,8 @@ impl ModuleKind {
         self.inputs() + self.outputs() > 0
     }
 
-    /// The registry unit of its controls (MASTER IN's trim is `Unit::Input`).
+    /// The registry unit of its controls (MASTER IN's trim is `Unit::Input`; the splitter and
+    /// MASTER OUT have none).
     pub fn unit(self) -> Option<Unit> {
         Some(match self {
             ModuleKind::MasterIn => Unit::Input,
@@ -132,7 +146,8 @@ impl ModuleKind {
             ModuleKind::Compressor => Unit::Compressor,
             ModuleKind::ClassComp => Unit::ClassComp,
             ModuleKind::Limiter => Unit::Limiter,
-            ModuleKind::MasterOut => return None,
+            ModuleKind::Mixer => Unit::Mixer,
+            ModuleKind::Splitter | ModuleKind::MasterOut => return None,
         })
     }
 }
@@ -203,6 +218,9 @@ pub struct PortRef {
 pub const MASTER_IN_MIX: u8 = 0;
 pub const MASTER_IN_KEY808: u8 = 1;
 pub const MASTER_IN_KEY909: u8 = 2;
+/// The splitter's outputs.
+pub const SPLITTER_OUT_A: u8 = 0;
+pub const SPLITTER_OUT_B: u8 = 1;
 
 /// What an auto-routed operation did: the module, and the cables it skipped because they
 /// would have closed a cycle (docs/modular_rack.md 4, rule 4): the input cable (`A → M`) and
@@ -743,5 +761,7 @@ impl RackUpdate {
     }
 }
 
+#[cfg(test)]
+mod routing_tests;
 #[cfg(test)]
 mod tests;

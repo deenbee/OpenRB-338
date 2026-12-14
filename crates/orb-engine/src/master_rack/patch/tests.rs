@@ -11,7 +11,7 @@ use crate::master_rack::{
 
 use ModuleKind as K;
 
-fn m(kind: ModuleKind, inst: u8) -> ModuleRef {
+pub(super) fn m(kind: ModuleKind, inst: u8) -> ModuleRef {
     ModuleRef::new(kind, inst)
 }
 
@@ -305,7 +305,7 @@ fn the_plan_runs_in_topological_order() {
 // The rack running a patch
 
 /// Every unit off (the rack on): each test turns on what it needs.
-fn quiet_bank() -> MasterRackSettings {
+pub(super) fn quiet_bank() -> MasterRackSettings {
     let mut b = MasterRackSettings::default();
     b.sub_clean.enabled = false;
     b.eq.enabled = false;
@@ -316,7 +316,7 @@ fn quiet_bank() -> MasterRackSettings {
     b
 }
 
-fn settings(patch: RackPatch, bank: MasterRackSettings) -> RackSettings {
+pub(super) fn settings(patch: RackPatch, bank: MasterRackSettings) -> RackSettings {
     RackSettings {
         active: true,
         banks: [bank; MAX_COPIES],
@@ -335,7 +335,7 @@ fn patch_of(kinds: &[ModuleKind]) -> RackPatch {
 }
 
 /// A program (two partials) and a TR-909 key bus (decaying hits) that differs from it.
-fn program(n: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+pub(super) fn program(n: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     let s = |f: f64, a: f64| -> Vec<f32> {
         (0..n)
             .map(|i| (a * (2.0 * PI * f * i as f64 / 44_100.0).sin()) as f32)
@@ -368,7 +368,7 @@ fn render(rack: &mut MasterRack, n: usize, pad: usize, call: usize) -> (Vec<f32>
     (l, r)
 }
 
-fn same_bits(what: &str, a: &[f32], b: &[f32]) {
+pub(super) fn same_bits(what: &str, a: &[f32], b: &[f32]) {
     assert_eq!(a.len(), b.len(), "{what}: lengths");
     if let Some(i) = a
         .iter()

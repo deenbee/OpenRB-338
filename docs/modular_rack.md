@@ -641,10 +641,19 @@ resetea cuando vuelva a usarse.
 Todo se reserva al crear el rack (`MasterRack::new`, en `Player::new`, en el hilo de la UI):
 los 4 huecos de cada uno de los 13 tipos (menos de 100 KiB, la mayor parte vinilo y rotativo), las
 20 líneas de compensación (640 KiB, 5.6) y los búferes de los trozos (`StereoBuf` de 512 B,
-uno por salida de cada paso: menos de 64, 32 KiB). En total menos de 1 MB. `Audio` guarda el
-rack en una caja, y los arreglos grandes se crean directamente en el heap
-(`vec![..].into_boxed_slice()` y `try_into`): hoy `MasterRack::default()` arma el valor en la
-pila, y con 1 MB eso no se puede.
+uno por salida de cada paso: menos de 64, 32 KiB). `Audio` guarda el rack en una caja, y los
+arreglos grandes se crean directamente en el heap (`vec![..].into_boxed_slice()` y
+`try_into`): hoy `MasterRack::default()` arma el valor en la pila, y con un rack de este
+tamaño eso no se puede.
+
+**Medido** (task-213, 2026-12-13, `crates/orb-player/tests/reserved.rs`, que imprime lo que
+reserva `Player::new`): 4 708 900 B, de los que 4 × 800 000 B son las cuatro reservas de eventos
+del secuenciador y **1 508 900 B el resto** (dispositivos, colas, instantáneas y el rack). De ese
+resto, **524 288 B** son las 16 líneas de compensación de los cuatro Mixer (4 × 4 × 2048 × 16 B,
+12) y unos **984 612 B** lo que ya reservaba `Player::new` con la parte 1 (task-204: los huecos,
+las líneas de llave de ORB-ClassComp, los búferes y lo de antes del rack modular). Así que el
+total pasa de 1 MB, que era la estimación de este diseño antes de medir; el límite del test
+`a_song_reserves_one_pool` es 4 reservas + 1 600 000 B, con margen sobre lo medido.
 
 ### 6.6 El test `no_alloc` [U la regla (sin reserva en el hilo de audio); D cómo se prueba]
 
@@ -917,7 +926,8 @@ nombradas):
   cables (no los tiene todavía).
 - **`ModuleKind` incluye `MasterIn` y `MasterOut`** (13 tipos, `ModuleKind::COUNT`), con
   instancia 0 y `is_fixed`; METERS no es un paso: lo mide MASTER OUT. `MAX_STEPS` = 26 (24 +
-  MASTER IN + MASTER OUT) y `MAX_INPUTS` = 1 hasta que el Mixer traiga sus cuatro entradas.
+  MASTER IN + MASTER OUT) y `MAX_INPUTS` = 1 hasta que el Mixer traiga sus cuatro entradas
+  (task-213 lo hizo: 15 tipos, `MAX_INPUTS` = 4, sección 12).
 - **`PatchError::NoSuchModule`** se agrega para mover o quitar un módulo que no está.
   `insert` y `move_to` recortan la posición al largo del rack.
 - **`next` dentro del rack, sin caja guardada.** `Audio::apply` llama
@@ -959,7 +969,7 @@ nombradas):
   tiene un solo camino, así que no hacen falta. Se reservan solo las líneas de llave de cada
   ORB-ClassComp, de `COMP_LINE` = 2048 (`KEY_LINE` de task-203 era más corta; 4 × (vinilo +
   rotativo + limitador) < 2048). Las líneas de 5.6 y la latencia de caminos paralelos son de
-  task-213.
+  task-213 (sección 12).
 - **Los bancos de las instancias #2 a #4** se usan tal como vienen; quitar una instancia no
   resetea su banco (lo decide la UI, task-207).
 - **Medidores**: `MasterRackMeters::modules` (`ModuleMeters`) lleva por instancia la reducción
@@ -967,3 +977,92 @@ nombradas):
   el rotativo y las salidas de cada ORB-LFO2000 (los medidores de CV, en la #1). Los campos de
   siempre salen de la instancia de número más bajo que está en el rack, y de su valor por
   defecto si no hay ninguna.
+
+## 12. Lo que implementa la parte 2 (task-213)
+
+task-213 agrega el Splitter y el Mixer (1.5) y la compensación de latencia donde se juntan
+caminos (5.1, 5.2, 5.6), para cualquier *patch*. El código está en `master_rack/patch.rs`
+(tipos y puertos), `master_rack/modules.rs` (`SplitterModule`, `MixerModule`),
+`master_rack.rs` (`MixerSettings`, `MixerChannel`, `Timeline::delay`, los huecos) y
+`master_rack/params.rs` (`Unit::Mixer`); los tests en `master_rack/patch/routing_tests.rs`, la
+lista congelada en `master_rack/params/tests.rs` y `no_alloc` de orb-player.
+
+**Implementado como dice el diseño.**
+
+- `ModuleKind::Splitter` (1 entrada, 2 salidas, sin unidad ni controles) y `ModuleKind::Mixer`
+  (4 entradas, 1 salida, `Unit::Mixer`), movibles, 4 copias de cada uno y dentro de los 24. Van
+  antes de `MasterOut` en el `enum`: `ModuleKind::COUNT` = 15, `NODES` = 60 (cabe en el `u64`
+  de `RunPlan::occupied`), `MOVABLE` tiene 13 tipos. `MAX_INPUTS` = 4 (las del Mixer) y
+  `MAX_BUFS` = 3 + 24 + 4 = 31 (las tres salidas de MASTER IN, una por movible y la segunda de
+  cada Splitter). `SPLITTER_OUT_A` = 0 y `SPLITTER_OUT_B` = 1.
+- Auto-ruteo (4) por los puertos principales, sin casos aparte: `out_a` del Splitter e `in1`
+  del Mixer. Quitar un Mixer cura `X → Y` desde lo que alimenta `in1` hacia lo que alimenta su
+  salida y suelta `in2`..`in4`; quitar un Splitter cura desde su `in` hacia lo que alimenta
+  `out_a` y suelta `out_b`. La señal va a dos sitios solo por el Splitter (3.3): un cable por
+  salida (`OutputTaken`).
+- Kahn con caminos paralelos (3.4): el plan da a cada paso sus hasta cuatro entradas (paso y
+  salida) y un búfer por salida.
+- **Mixer** (1.5): `MixerSettings { ch: [MixerChannel { level_db, pan }; 4] }` es el campo
+  `mixer` del banco. `MixerChannel::gains` da la ganancia izquierda y derecha: el nivel
+  (`10^(dB/20)`, `0.0` exacto con `level_db <= -60`, `MIXER_OFF_DB`) por el balance
+  `min(1, 1 − p)`, `min(1, 1 + p)`; a 0 dB y al centro las dos valen 1,0 exacto. Las ocho
+  ganancias (izquierda y derecha de cada canal) se suavizan por muestra con `SMOOTH_SECONDS` y
+  se ceban en el primer trozo. La salida es `x1·g1 + x2·g2 + x3·g3 + x4·g4` por lado, en f64 y
+  en ese orden, guardada en f64 (el puerto); MASTER OUT redondea a f32 como siempre.
+- Registro: `Unit::Mixer` (clave `mixer`, placa `MIXER`) con `mixer.ch1.level_db` (−60 a +6
+  dB, lineal), `mixer.ch1.pan` (−1 a 1, lineal), ... `mixer.ch4.pan`, etiquetas `1 LEVEL`,
+  `1 PAN`, ...; agregadas al final de la tabla y de `FROZEN_KEYS`. Un cable de CV puede ir a
+  ellas como a cualquier control (banco 1, el Mixer #1, como el resto de la parte 1).
+- **Compensación** (5.1): `Timeline` guarda por paso y por entrada `d = A − L_in` (0 sin
+  cable) y se la pasa al módulo en `SliceCtx::in_delay`. Solo el Mixer la usa: un módulo de una
+  entrada tiene siempre `d = 0`. La llave de ORB-ClassComp sigue esperando `A` (5.2), que con
+  caminos paralelos es el máximo de sus entradas; `latency_samples` sigue siendo
+  `L_in(MASTER OUT)` y la exportación la compensa sin cambios. 5.3 vale igual: un módulo con
+  cable de CV en su ON sigue en el camino, así que `d` no cambia al conmutarlo.
+- **Líneas** (5.6): cada Mixer tiene cuatro líneas de `COMP_LINE` = 2048 muestras estéreo f64
+  (128 KiB por Mixer, 512 KiB los cuatro), una sola posición de escritura, escritas en cada
+  muestra con cable o sin él; la entrada `c` lee `(pos + COMP_LINE − d_c) % COMP_LINE` (con
+  `d = 0`, la muestra recién escrita). Con las cuatro líneas de llave de ORB-ClassComp (32 KiB
+  cada una) son las 20 líneas y los 640 KiB de 5.6. Lo que reserva el rack en total está medido
+  en 6.5 (1 508 900 B fuera de las reservas de eventos, 524 288 B de ellos las líneas del Mixer).
+
+**Diferencias y precisiones.**
+
+- **Las líneas del Mixer están en el heap** (`Box<[[f64; 2]]>` de `4 × COMP_LINE`, hecho con
+  `vec!` en `MixerModule::default`), no en el módulo como la línea de llave de ORB-ClassComp:
+  un módulo de 128 KiB armado en la pila por `Default` (y copiado por `vec![M::default(); 4]`)
+  es demasiado para la pila del hilo de la UI. `MixerModule::reset` las limpia en el lugar (el
+  `reset` por defecto del *trait* reservaría memoria en el hilo de audio); `no_alloc` lo prueba
+  con un Mixer que entra al *patch* mientras suena.
+- **El suavizador de las ganancias del Mixer termina en el objetivo exacto**: además de la
+  regla de 1.5 (por debajo de `1e-30` de un objetivo 0,0 se pone en 0,0), se pone en el
+  objetivo cuando el paso `cur + k·(t − cur)` ya no mueve el valor. El paso de un polo se
+  traba unos `5e-14` antes de un objetivo distinto de cero (`(t − cur)·k` queda por debajo de
+  media ulp), así que sin esta regla un canal que vuelve a 0 dB no sería 1,0 exacto y el Mixer
+  dejaría de ser la suma exacta. Los demás suavizadores del rack no cambian (el *patch* por
+  defecto sigue igual muestra a muestra).
+- **El Splitter siempre está en el camino** (`in_path` verdadero) y el Mixer también: no tienen
+  ON ni latencia.
+- **La copia congelada no tiene Mixer.** El test de equivalencia (9) deja fuera los controles
+  `Unit::Mixer` al armar los escenarios, los cables de CV y la conversión a la copia, así los 200
+  escenarios son los mismos de task-203, y compara las formas `Debug` sin el campo `mixer`.
+- **orb-ui**: los controles del Mixer todavía no tienen jack de CV en ninguna placa (el Mixer
+  no se dibuja hasta task-208). Los tests de la UI que cuentan un jack por control del registro
+  (`every_control_has_one_jack` en `orb-ui/src/masterrack/patch.rs`, que fija **cero** jacks
+  para cada control `Unit::Mixer`, y los conteos de agujeros y de jacks encendidos en
+  `orb-ui/src/masterrack.rs`) los dejan fuera: **task-208 tiene que darles su jack y dar vuelta
+  esos tests** (un jack por control, el Mixer incluido). El `.rbr` v2 no guarda el Mixer (lo hace la versión 3, task-206).
+- **Medidores**: el Splitter y el Mixer no tienen; `ModuleMeters` no cambia.
+
+**Tests** (`master_rack/patch/routing_tests.rs`): los tipos y sus límites, y un rack lleno con
+cuatro Splitter y cuatro Mixer en serie que da la entrada bit a bit; el auto-ruteo por los
+puertos principales, la curación al quitar, un cable por salida y los ejemplos de 4 con un
+Splitter (el EQ entre el vinilo y el Splitter, y el de la regla 4 tal como está escrito); el
+orden de Kahn con dos caminos y su sonido (dos caminos a 0 dB, el doble exacto); el Mixer como
+suma exacta, −60 dB como cero exacto (también después de bajar y volver a subir), el balance;
+un camino seco y uno por ORB-LIMAX (64) que se juntan en el Mixer como **un solo impulso**, con
+llamadas de 1024, 7, 32 y 333 cuadros, y la exportación que lo devuelve a su cuadro; dos
+ORB-ClassComp en caminos paralelos con SOLO (`A` = 64 y 0) cuyo impulso de llave sale una sola
+vez; y el ejemplo de 5.5: `A`, `d(Mixer, in2)` = 88, `d_key` = 192 y `latency_samples` = 256,
+152 con ORB-LIMAX #1 apagado en el panel y otra vez 88 con un cable de CV en su ON, y la
+exportación igual al render en vivo adelantado 256 cuadros.

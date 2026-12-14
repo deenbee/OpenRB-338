@@ -73,6 +73,15 @@ fn id(key: &str) -> ParamId {
     ParamId::from_key(key).unwrap_or_else(|| panic!("no control {key}"))
 }
 
+/// The controls the frozen copy has: all but the mixer's (task-213), which is not in the
+/// default patch. Leaving them out keeps the scenarios those of task-203.
+fn frozen_params() -> Vec<&'static params::Param> {
+    params::params()
+        .iter()
+        .filter(|p| p.unit != params::Unit::Mixer)
+        .collect()
+}
+
 /// A random cable: a random jack into a random control, a delaying unit's ON a quarter of
 /// the time; a taken jack or input plugs nothing.
 fn plug_random(s: &mut MasterRackSettings, rng: &mut Rng) {
@@ -80,7 +89,9 @@ fn plug_random(s: &mut MasterRackSettings, rng: &mut Rng) {
     let to = if rng.chance(0.25) {
         id(DELAY_SWITCH_KEYS[rng.below(3)])
     } else {
-        let all: Vec<ParamId> = params::ids().collect();
+        let all: Vec<ParamId> = params::ids()
+            .filter(|id| id.param().unit != params::Unit::Mixer)
+            .collect();
         all[rng.below(all.len())]
     };
     let trim = (rng.uniform() * 2.0 - 1.0) as f32;
@@ -93,7 +104,7 @@ fn random_settings(rng: &mut Rng, all_on: bool) -> MasterRackSettings {
         active: true,
         ..MasterRackSettings::default()
     };
-    for p in params::params() {
+    for p in frozen_params() {
         p.set_norm(&mut s, rng.uniform());
     }
     if all_on {
@@ -110,7 +121,7 @@ fn random_settings(rng: &mut Rng, all_on: bool) -> MasterRackSettings {
 /// A change between calls: a few controls moved, and sometimes the cables changed or all
 /// pulled out.
 fn mutate(s: &mut MasterRackSettings, rng: &mut Rng) {
-    let all = params::params();
+    let all = frozen_params();
     for _ in 0..1 + rng.below(4) {
         all[rng.below(all.len())].set_norm(s, rng.uniform());
     }
@@ -128,13 +139,14 @@ fn mutate(s: &mut MasterRackSettings, rng: &mut Rng) {
 }
 
 /// The frozen copy's settings for `s`, through the registry's keys (bank 1 and its cables);
-/// both `Debug` forms must be equal.
+/// both `Debug` forms must be equal, but for the mixer's settings, which the frozen copy has
+/// not.
 fn to_legacy(s: &MasterRackSettings) -> old::MasterRackSettings {
     let mut o = old::MasterRackSettings {
         active: s.active,
         ..old::MasterRackSettings::default()
     };
-    for p in params::params() {
+    for p in frozen_params() {
         let q = old::params::ParamId::from_key(p.key)
             .unwrap_or_else(|| panic!("the frozen copy has no {}", p.key))
             .param();
@@ -149,7 +161,12 @@ fn to_legacy(s: &MasterRackSettings) -> old::MasterRackSettings {
             })
             .unwrap();
     }
-    assert_eq!(format!("{s:?}"), format!("{o:?}"), "settings conversion");
+    let mixer = format!(", mixer: {:?}", s.mixer);
+    assert_eq!(
+        format!("{s:?}").replacen(&mixer, "", 1),
+        format!("{o:?}"),
+        "settings conversion"
+    );
     o
 }
 

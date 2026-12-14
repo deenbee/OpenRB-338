@@ -43,6 +43,10 @@ pub struct SliceCtx<'a> {
     /// How long ORB-ClassComp's key waits: the latency of the audio at its input, `A` of
     /// docs/modular_rack.md 5.2.
     pub key_delay: usize,
+    /// How long each input waits on its compensation line, `d = A - L_in` of
+    /// docs/modular_rack.md 5.1 (0 for an input without a cable): only the mixer's differ from
+    /// 0, where paths join.
+    pub in_delay: [usize; MAX_INPUTS],
 }
 
 /// What a module adds to its meter over a call: the largest gain reduction (compressor,
@@ -68,6 +72,8 @@ impl ModuleKind {
             ModuleKind::Compressor => CompressorModule::LATENCY,
             ModuleKind::ClassComp => ClassCompModule::LATENCY,
             ModuleKind::Limiter => LimiterModule::LATENCY,
+            ModuleKind::Splitter => SplitterModule::LATENCY,
+            ModuleKind::Mixer => MixerModule::LATENCY,
         }
     }
 
@@ -87,6 +93,8 @@ impl ModuleKind {
             ModuleKind::Compressor => CompressorModule::in_path(bank, on_cabled),
             ModuleKind::ClassComp => ClassCompModule::in_path(bank, on_cabled),
             ModuleKind::Limiter => LimiterModule::in_path(bank, on_cabled),
+            ModuleKind::Splitter => SplitterModule::in_path(bank, on_cabled),
+            ModuleKind::Mixer => MixerModule::in_path(bank, on_cabled),
         }
     }
 }
@@ -127,18 +135,18 @@ pub trait RackModule: Default {
     );
 }
 
-/// Runs a one-in, one-out module from `src` into `dst`.
+/// Runs a module from its inputs `ins` (at least [`RackModule::INPUTS`], each its port's
+/// buffer or [`SILENCE`]) into its output buffers `outs` (at least [`RackModule::OUTPUTS`]).
 #[inline]
 pub fn run_module<M: RackModule>(
     m: &mut M,
     ctx: &SliceCtx,
     bank: &MasterRackSettings,
-    src: &StereoBuf,
-    dst: &mut StereoBuf,
+    ins: &[&StereoBuf],
+    outs: &mut [StereoBuf],
     acc: &mut ModuleAcc,
 ) {
-    debug_assert!(M::INPUTS == 1 && M::OUTPUTS == 1);
-    m.process(ctx, bank, &[src], std::slice::from_mut(dst), acc);
+    m.process(ctx, bank, &ins[..M::INPUTS], &mut outs[..M::OUTPUTS], acc);
 }
 
 /// The smoothing constant of every user-facing gain.
@@ -1290,6 +1298,151 @@ impl RackModule for LimiterModule {
             }
             out[0][i] = l;
             out[1][i] = r;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Routing modules (task-213)
+
+/// The splitter: its input to both outputs, `out_a` and `out_b`, as exact copies. No
+/// controls, no state, no latency (docs/modular_rack.md 1.5).
+#[derive(Debug, Clone, Default)]
+pub struct SplitterModule;
+
+impl RackModule for SplitterModule {
+    const INPUTS: usize = 1;
+    const OUTPUTS: usize = 2;
+    const LATENCY: usize = 0;
+
+    fn in_path(_bank: &MasterRackSettings, _on_cabled: bool) -> bool {
+        true
+    }
+
+    fn process(
+        &mut self,
+        ctx: &SliceCtx,
+        _bank: &MasterRackSettings,
+        ins: &[&StereoBuf],
+        outs: &mut [StereoBuf],
+        _acc: &mut ModuleAcc,
+    ) {
+        let inp = ins[0];
+        for out in outs.iter_mut() {
+            for (o, x) in out.iter_mut().zip(inp) {
+                o[..ctx.n].copy_from_slice(&x[..ctx.n]);
+            }
+        }
+    }
+}
+
+/// Below this a mixer gain gliding to 0.0 is set to an exact zero (a channel at
+/// [`MIXER_OFF_DB`]).
+const MIXER_SNAP_ABS: f64 = 1e-30;
+
+/// One step of a mixer gain's smoother toward `target`, snapped to it at the end of the
+/// glide: within [`MIXER_SNAP_ABS`] of it, or when the one-pole step no longer moves the gain
+/// (it stalls some 5e-14 short of a nonzero target, where `(target - cur) * k` is below half
+/// an ulp: a channel back at 0 dB is exactly 1.0 again).
+#[inline]
+fn mixer_gain_step(sm: &mut Smooth, target: f64, k: f64) -> f64 {
+    let before = sm.cur;
+    let g = sm.step(target, k);
+    if g == before || (target - g).abs() <= MIXER_SNAP_ABS {
+        sm.cur = target;
+    }
+    sm.cur
+}
+
+/// The 4-channel mixer: `out = in1·g1 + in2·g2 + in3·g3 + in4·g4` per side, in f64, in that
+/// order, each `g` a channel's level times its balance ([`MixerChannel::gains`]), smoothed per
+/// sample. At 0 dB and centered every gain is exactly 1.0 (the exact sum); at
+/// [`MIXER_OFF_DB`] exactly 0.0. Each input waits on its own compensation line of
+/// [`COMP_LINE`] samples by `SliceCtx::in_delay`, so paths of different latency meet in time
+/// (docs/modular_rack.md 5.1, 5.6). The lines take every sample, with or without a cable.
+#[derive(Debug, Clone)]
+pub struct MixerModule {
+    /// Per channel, the left and the right gain.
+    sm: [[Smooth; 2]; MIXER_CHANNELS],
+    primed: bool,
+    /// The compensation lines, input after input, [`COMP_LINE`] stereo samples each: 128 KiB,
+    /// on the heap (built off the audio thread, reset in place).
+    lines: Box<[[f64; 2]]>,
+    pos: usize,
+}
+
+impl Default for MixerModule {
+    fn default() -> Self {
+        Self {
+            sm: [[Smooth::default(); 2]; MIXER_CHANNELS],
+            primed: false,
+            lines: vec![[0.0; 2]; MIXER_CHANNELS * COMP_LINE].into_boxed_slice(),
+            pos: 0,
+        }
+    }
+}
+
+impl RackModule for MixerModule {
+    const INPUTS: usize = MIXER_CHANNELS;
+    const OUTPUTS: usize = 1;
+    const LATENCY: usize = 0;
+
+    fn in_path(_bank: &MasterRackSettings, _on_cabled: bool) -> bool {
+        true
+    }
+
+    /// In place: the default allocates its lines, which the audio thread must not.
+    fn reset(&mut self) {
+        self.sm = [[Smooth::default(); 2]; MIXER_CHANNELS];
+        self.primed = false;
+        self.lines.fill([0.0; 2]);
+        self.pos = 0;
+    }
+
+    fn process(
+        &mut self,
+        ctx: &SliceCtx,
+        bank: &MasterRackSettings,
+        ins: &[&StereoBuf],
+        outs: &mut [StereoBuf],
+        _acc: &mut ModuleAcc,
+    ) {
+        let out = &mut outs[0];
+        let targets = bank.mixer.ch.map(|c| c.gains());
+        if !self.primed {
+            for (sm, t) in self.sm.iter_mut().zip(&targets) {
+                sm[0].cur = t[0];
+                sm[1].cur = t[1];
+            }
+            self.primed = true;
+        }
+        // the longest path is shorter than a line (the const assert by `COMP_LINE`): a wait
+        // past it is a broken bound, loud in the tests, clamped in a release build
+        debug_assert!(
+            ctx.in_delay.iter().all(|&d| d < COMP_LINE),
+            "a compensation wait past the line: {:?}",
+            ctx.in_delay
+        );
+        let delays = ctx.in_delay.map(|d| d.min(COMP_LINE - 1));
+        for i in 0..ctx.n {
+            let mut g = [[0.0f64; 2]; MIXER_CHANNELS];
+            let mut x = [[0.0f64; 2]; MIXER_CHANNELS];
+            for c in 0..MIXER_CHANNELS {
+                for side in 0..2 {
+                    g[c][side] =
+                        mixer_gain_step(&mut self.sm[c][side], targets[c][side], ctx.smooth_k);
+                }
+                let line = &mut self.lines[c * COMP_LINE..(c + 1) * COMP_LINE];
+                line[self.pos] = [ins[c][0][i], ins[c][1][i]];
+                x[c] = line[(self.pos + COMP_LINE - delays[c]) % COMP_LINE];
+            }
+            self.pos = (self.pos + 1) % COMP_LINE;
+            for side in 0..2 {
+                out[side][i] = x[0][side] * g[0][side]
+                    + x[1][side] * g[1][side]
+                    + x[2][side] * g[2][side]
+                    + x[3][side] * g[3][side];
+            }
         }
     }
 }

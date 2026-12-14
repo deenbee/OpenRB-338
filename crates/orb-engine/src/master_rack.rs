@@ -62,7 +62,9 @@
 //! A limiter in the path delays the audio by [`LOOKAHEAD_SAMPLES`] samples, a vinyl unit by
 //! [`VINYL_DELAY`] and an ORB-Rotary by [`ROTARY_DELAY`]; every other module is zero-latency.
 //! The rack's latency is the delay of the audio at MASTER OUT's input, summed along the cables
-//! (see [`MasterRack::latency_samples`], docs/modular_rack.md 5).
+//! (see [`MasterRack::latency_samples`], docs/modular_rack.md 5). Where parallel paths (from a
+//! splitter) join at a mixer, each input waits on a compensation line until the latest one
+//! arrives, and ORB-ClassComp's key waits as long as its audio input.
 
 use std::f64::consts::{LN_2, PI};
 
@@ -90,14 +92,15 @@ pub use lfo::{
 };
 use modules::{
     BitcrushModule, ClassCompModule, CompressorModule, EqModule, LfoModule, LimiterModule,
-    MasterInModule, MetersModule, ModuleAcc, OutAcc, RackModule, RotaryModule, SILENCE, SLICE,
-    SaturationModule, SliceCtx, StereoBuf, StereoModule, SubCleanModule, VinylModule, run_module,
+    MasterInModule, MetersModule, MixerModule, ModuleAcc, OutAcc, RackModule, RotaryModule,
+    SILENCE, SLICE, SaturationModule, SliceCtx, SplitterModule, StereoBuf, StereoModule,
+    SubCleanModule, VinylModule, run_module,
 };
 use params::{CvHold, ParamId};
 pub use patch::{
     DEFAULT_PATCH, MASTER_IN_KEY808, MASTER_IN_KEY909, MASTER_IN_MIX, MAX_BUFS, MAX_COPIES,
     MAX_INPUTS, MAX_MODULES, MAX_OUTPUTS, MAX_STEPS, ModuleKind, ModuleRef, NODES, PortRef,
-    RackPatch, RackSettings, RackUpdate, Routed, RunPlan, Step,
+    RackPatch, RackSettings, RackUpdate, Routed, RunPlan, SPLITTER_OUT_A, SPLITTER_OUT_B, Step,
 };
 pub use rotary::{
     AUTO_JITTER_S, AUTO_MAX_S, AUTO_MIN_S, DRUM_FAST_HZ, DRUM_SLOW_HZ, HORN_FAST_HZ, HORN_SLOW_HZ,
@@ -129,9 +132,9 @@ const LUFS_SUB_BLOCK: usize = 4_410;
 const LUFS_RING: usize = 30;
 /// Loudness meter floor in LUFS.
 const LUFS_FLOOR: f64 = -70.0;
-/// The length of a compensation line (docs/modular_rack.md 5.6): ORB-ClassComp's key line,
-/// above the longest path a patch can have (four vinyl units, four ORB-Rotary and four
-/// limiters in series).
+/// The length of a compensation line (docs/modular_rack.md 5.6): ORB-ClassComp's key line and
+/// each of the mixer's input lines, above the longest path a patch can have (four vinyl units,
+/// four ORB-Rotary and four limiters in series).
 const COMP_LINE: usize = 2048;
 const _: () = assert!(MAX_COPIES * (VINYL_DELAY + ROTARY_DELAY + LOOKAHEAD_SAMPLES) < COMP_LINE);
 /// The duck of a plan change (docs/modular_rack.md 6.3): this many samples fade out with the
@@ -553,6 +556,53 @@ pub fn crush_sample(x: f64, levels: f64, sine: bool) -> f64 {
     }
 }
 
+/// The mixer's channels.
+pub const MIXER_CHANNELS: usize = 4;
+/// The bottom of a mixer channel's LEVEL: off, an exact zero gain (docs/modular_rack.md 1.5).
+pub const MIXER_OFF_DB: f32 = -60.0;
+/// The top of a mixer channel's LEVEL.
+pub const MIXER_MAX_DB: f32 = 6.0;
+
+/// One channel of the 4-channel mixer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MixerChannel {
+    /// LEVEL in dB, [`MIXER_OFF_DB`] (off) to [`MIXER_MAX_DB`].
+    pub level_db: f32,
+    /// PAN as a balance, -1.0 (left only) to 1.0 (right only); 0.0 passes both sides whole.
+    pub pan: f32,
+}
+
+impl Default for MixerChannel {
+    fn default() -> Self {
+        Self {
+            level_db: 0.0,
+            pan: 0.0,
+        }
+    }
+}
+
+impl MixerChannel {
+    /// The channel's gains on the left and the right side: the level (an exact 0.0 at
+    /// [`MIXER_OFF_DB`] and below, exactly 1.0 at 0 dB) times the balance
+    /// `min(1, 1 - pan)` and `min(1, 1 + pan)` (both exactly 1.0 centered).
+    pub fn gains(&self) -> [f64; 2] {
+        let db = self.level_db as f64;
+        let g = if db <= MIXER_OFF_DB as f64 {
+            0.0
+        } else {
+            10.0f64.powf(db / 20.0)
+        };
+        let p = (self.pan as f64).clamp(-1.0, 1.0);
+        [g * (1.0 - p).min(1.0), g * (1.0 + p).min(1.0)]
+    }
+}
+
+/// The 4-channel mixer's settings: LEVEL and PAN per channel (task-213).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MixerSettings {
+    pub ch: [MixerChannel; MIXER_CHANNELS],
+}
+
 /// The settings of one instance of each unit: a bank of [`RackSettings`] (docs/modular_rack.md
 /// 7.1), and the single-bank panel of orb-ui and the `.rbr` versions 1 and 2
 /// ([`RackSettings::from_panel`]).
@@ -576,6 +626,8 @@ pub struct MasterRackSettings {
     pub compressor: BusCompressorSettings,
     pub classcomp: ClassCompSettings,
     pub limiter: LimiterSettings,
+    /// The 4-channel mixer (task-213).
+    pub mixer: MixerSettings,
     /// ORB-LFO2000: two LFOs (CV only, no audio).
     pub lfo: LfoUnitSettings,
     /// The CV cables from ORB-LFO2000's outputs into the controls (none by default).
@@ -599,6 +651,7 @@ impl Default for MasterRackSettings {
             compressor: BusCompressorSettings::default(),
             classcomp: ClassCompSettings::default(),
             limiter: LimiterSettings::default(),
+            mixer: MixerSettings::default(),
         }
     }
 }
@@ -625,13 +678,16 @@ fn on_cabled(cv: &CvPatch) -> [bool; ModuleKind::COUNT] {
     cabled
 }
 
-/// The timeline of a plan (docs/modular_rack.md 5.1, for a patch without parallel paths):
-/// per step, whether its module is in the path and `A`, the latency of the audio at its input
-/// (ORB-ClassComp's key waits that long, 5.2); and the rack's latency, `L_in(MASTER OUT)`.
+/// The timeline of a plan (docs/modular_rack.md 5.1 to 5.3): per step, whether its module is
+/// in the path, `A`, the latency of the audio at its inputs (ORB-ClassComp's key waits that
+/// long, 5.2), and per input `d = A - L_in`, how long that input waits on its compensation
+/// line so that paths of different latency meet in time (only where paths join, at the
+/// mixer); and the rack's latency, `L_in(MASTER OUT)`.
 #[derive(Debug, Clone, Copy)]
 struct Timeline {
     in_path: [bool; MAX_STEPS],
     at_input: [usize; MAX_STEPS],
+    delay: [[usize; MAX_INPUTS]; MAX_STEPS],
     latency: usize,
 }
 
@@ -641,19 +697,19 @@ impl Timeline {
         let mut t = Timeline {
             in_path: [false; MAX_STEPS],
             at_input: [0; MAX_STEPS],
+            delay: [[0; MAX_INPUTS]; MAX_STEPS],
             latency: 0,
         };
+        // `L_out` per step; a step's outputs all have the same (the splitter's two)
         let mut l_out = [0usize; MAX_STEPS];
         for (s, step) in plan.steps().iter().enumerate() {
             let m = step.module;
-            // `A`: the largest latency over the inputs with a cable (one input in part 1)
-            let a = step
-                .inputs
-                .iter()
-                .flatten()
-                .map(|&(src, _)| l_out[src as usize])
-                .max()
-                .unwrap_or(0);
+            // `A`: the largest latency over the inputs with a cable, and each one's wait
+            let l_in = step.inputs.map(|i| i.map(|(src, _)| l_out[src as usize]));
+            let a = l_in.iter().flatten().copied().max().unwrap_or(0);
+            for (d, l) in t.delay[s].iter_mut().zip(l_in) {
+                *d = l.map_or(0, |l| a - l);
+            }
             let in_path = m.kind.in_path(
                 &banks[m.inst as usize],
                 m.inst == 0 && cabled[m.kind.index()],
@@ -1590,6 +1646,8 @@ struct Slots {
     compressor: Box<[CompressorModule; MAX_COPIES]>,
     classcomp: Box<[ClassCompModule; MAX_COPIES]>,
     limiter: Box<[LimiterModule; MAX_COPIES]>,
+    splitter: Box<[SplitterModule; MAX_COPIES]>,
+    mixer: Box<[MixerModule; MAX_COPIES]>,
 }
 
 /// `MAX_COPIES` fresh modules, built on the heap.
@@ -1651,6 +1709,14 @@ macro_rules! with_slot {
                 let $x = &mut $slots.limiter[i];
                 $body
             }
+            ModuleKind::Splitter => {
+                let $x = &mut $slots.splitter[i];
+                $body
+            }
+            ModuleKind::Mixer => {
+                let $x = &mut $slots.mixer[i];
+                $body
+            }
         }
     }};
 }
@@ -1669,6 +1735,8 @@ impl Slots {
             compressor: slots(),
             classcomp: slots(),
             limiter: slots(),
+            splitter: slots(),
+            mixer: slots(),
         }
     }
 
@@ -1681,17 +1749,17 @@ impl Slots {
         with_slot!(self, m, x => x.set_filters(bank, force))
     }
 
-    /// One slice of the movable module `m` from `src` into `dst`.
+    /// One slice of the movable module `m` from its inputs `ins` into its outputs `outs`.
     fn process(
         &mut self,
         m: ModuleRef,
         ctx: &SliceCtx,
         bank: &MasterRackSettings,
-        src: &StereoBuf,
-        dst: &mut StereoBuf,
+        ins: &[&StereoBuf],
+        outs: &mut [StereoBuf],
         acc: &mut ModuleAcc,
     ) {
-        with_slot!(self, m, x => run_module(x, ctx, bank, src, dst, acc))
+        with_slot!(self, m, x => run_module(x, ctx, bank, ins, outs, acc))
     }
 }
 
@@ -2218,15 +2286,17 @@ impl MasterRack {
                     in_path: timeline.in_path[s],
                     key: &key_buf,
                     key_delay: timeline.at_input[s],
+                    in_delay: timeline.delay[s],
                 };
                 // a step's inputs come from earlier steps, whose buffers are below its own
                 let (done, own) = bufs.split_at_mut(step.out_base as usize);
-                let src = match step.inputs[0] {
+                let ins = step.inputs.map(|i| match i {
                     Some((from, port)) => {
                         &done[(plan.steps()[from as usize].out_base + port) as usize]
                     }
                     None => &SILENCE,
-                };
+                });
+                let src = ins[0];
                 match module.kind {
                     ModuleKind::MasterIn => {
                         let [mix, key808, key909, ..] = own else {
@@ -2257,7 +2327,7 @@ impl MasterRack {
                     }
                     _ => {
                         let acc = &mut acc.modules[module.node()];
-                        slots.process(module, &ctx, bank, src, &mut own[0], acc);
+                        slots.process(module, &ctx, bank, &ins, own, acc);
                     }
                 }
             }

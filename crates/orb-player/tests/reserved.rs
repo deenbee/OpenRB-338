@@ -73,9 +73,11 @@ fn a_song_reserves_one_pool() {
     // the empty song's pool, the three tracks copies, and the rest (devices, queues, snapshots:
     // 700188 B when measured, task-082; 759748 B on 2026-12-08, with the Master Rack's settings
     // boxed in their command, not inline in each of the queue's 1024 slots, and the sidechain
-    // key in the player's own 1024-frame buffers, not in the engine's)
+    // key in the player's own 1024-frame buffers, not in the engine's; 1508900 B on 2026-12-13
+    // with the modular Master Rack's memory reserved up front, the four mixers' compensation
+    // lines 512 KiB of it, task-213, docs/modular_rack.md 6.5)
     assert!(
-        player > 4 * pool && player < 4 * pool + 1_000_000,
+        player > 4 * pool && player < 4 * pool + 1_600_000,
         "{player}"
     );
 }

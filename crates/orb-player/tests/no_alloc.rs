@@ -34,8 +34,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use common::{kit, manifest, samples, send, song, tables};
 use orb_engine::master_rack::params::ParamId;
 use orb_engine::master_rack::{
-    CvCable, CvOutput, CvPatch, MASTER_IN_KEY909, MasterRackSettings, ModuleKind, ModuleRef,
-    RackSettings, RackUpdate,
+    CvCable, CvOutput, CvPatch, MASTER_IN_KEY909, MIXER_OFF_DB, MasterRackSettings, ModuleKind,
+    ModuleRef, RackSettings, RackUpdate, SPLITTER_OUT_B,
 };
 use orb_engine::samples::Sample;
 use orb_engine::song::Device;
@@ -300,6 +300,37 @@ fn the_callback_does_not_allocate() {
     assert!(p.set_rack(rs).is_ok());
     events += render(&mut a, &mut buf, 5);
     rs.remove(limiter2).unwrap();
+    assert!(p.set_rack(rs).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    assert!(p.snapshot().master_rack_meters.output_peak_l > 0.0);
+    // parallel paths (task-213): a splitter and a mixer come in (the mixer's compensation
+    // lines reset in place), the second path by hand through a limiter into `in2` (paths of
+    // different latency, the lines in use), the mixer's levels and pans moved, then both out
+    let sp = rs.insert(ModuleKind::Splitter, 3).unwrap().module;
+    let mx = rs.insert(ModuleKind::Mixer, 4).unwrap().module;
+    let lim3 = rs
+        .insert(ModuleKind::Limiter, rs.patch.len())
+        .unwrap()
+        .module;
+    let from = rs.patch.disconnect(lim3.input(0)).unwrap();
+    let to = rs.patch.disconnect_output(lim3.output(0)).unwrap();
+    rs.patch.connect(from, to).unwrap();
+    rs.patch
+        .connect(sp.output(SPLITTER_OUT_B), lim3.input(0))
+        .unwrap();
+    rs.patch.connect(lim3.output(0), mx.input(1)).unwrap();
+    assert!(p.set_rack(rs).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    assert!(p.snapshot().master_rack_meters.output_peak_l > 0.0);
+    let bank = &mut rs.banks[mx.inst as usize];
+    bank.mixer.ch[0].level_db = -6.0;
+    bank.mixer.ch[1].pan = 0.5;
+    bank.mixer.ch[2].level_db = MIXER_OFF_DB;
+    assert!(p.set_rack(rs).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    rs.remove(mx).unwrap();
+    rs.remove(sp).unwrap();
+    rs.remove(lim3).unwrap();
     assert!(p.set_rack(rs).is_ok());
     events += render(&mut a, &mut buf, 5);
     assert!(p.snapshot().master_rack_meters.output_peak_l > 0.0);
