@@ -928,11 +928,14 @@ fn screw_head(title: &str) -> ScrewHead {
     }
 }
 
-/// A screw's turn (egui temp data under the screw's id): its angle in radians and its spin in
-/// radians a second, which carries on after a drag and slows down.
+/// A screw's turn (egui temp data under the screw's id): the angle it is tight at, how far it
+/// is loosened counterclockwise from there (radians; slightly negative while a clockwise drag
+/// gives elastically) and its spin in radians a second (clockwise positive), which carries on
+/// after a drag and slows down.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct ScrewTurn {
-    angle: f32,
+    tight: f32,
+    loose: f32,
     spin: f32,
 }
 
@@ -940,38 +943,68 @@ struct ScrewTurn {
 const SCREW_TURN_PER_POINT: f32 = 0.06;
 /// How fast a spinning screw slows down (per second, exponential).
 const SCREW_FRICTION: f32 = 2.5;
+/// The elastic give of a tight screw, in radians (about 6 degrees): a clockwise drag turns it
+/// at most this far past the tight position.
+const SCREW_GIVE: f32 = 0.1;
+/// How fast the give springs back once the screw is let go (per second, exponential).
+const SCREW_SPRING: f32 = 20.0;
 
 impl ScrewTurn {
-    /// The angle a screw starts at: from its id, so the screws do not all line up.
+    /// A tight screw at the angle its id gives, so the screws do not all line up.
     fn start(id: egui::Id) -> Self {
         Self {
-            angle: (id.value() % 6283) as f32 / 1000.0,
+            tight: (id.value() % 6283) as f32 / 1000.0,
+            loose: 0.0,
             spin: 0.0,
         }
     }
 
+    /// The angle it is drawn at, in radians.
+    fn angle(&self) -> f32 {
+        (self.tight - self.loose).rem_euclid(std::f32::consts::TAU)
+    }
+
     /// One frame of `dt` seconds: `drag` is the vertical drag in points (up turns clockwise)
-    /// while the screw is held, `None` once it is let go. Returns whether it still spins.
+    /// while the screw is held, `None` once it is let go. Returns whether it still moves.
     fn step(&mut self, drag: Option<f32>, dt: f32) -> bool {
         match drag {
             Some(dy) => {
                 let da = -dy * SCREW_TURN_PER_POINT;
-                self.angle += da;
+                self.loose -= da;
+                if self.loose < -SCREW_GIVE {
+                    self.loose = -SCREW_GIVE;
+                }
                 // the spin it is let go with: the recent speed of the drag
                 if dt > 0.0 {
                     self.spin = 0.6 * self.spin + 0.4 * da / dt;
                 }
+                if self.loose <= 0.0 && da >= 0.0 {
+                    // held at the tight position (or its give), turning clockwise or not at
+                    // all: no spin, whatever a drag the other way left
+                    self.spin = 0.0;
+                }
             }
             None => {
-                self.angle += self.spin * dt;
+                self.loose -= self.spin * dt;
                 self.spin *= (-SCREW_FRICTION * dt).exp();
                 if self.spin.abs() < 0.05 {
                     self.spin = 0.0;
                 }
+                if self.loose <= 0.0 && self.spin > 0.0 {
+                    // a free spin that reaches the tight position stops dead
+                    self.loose = 0.0;
+                    self.spin = 0.0;
+                }
+                if self.loose < 0.0 {
+                    // the give springs back
+                    self.loose *= (-SCREW_SPRING * dt).exp();
+                    if self.loose > -1e-4 {
+                        self.loose = 0.0;
+                    }
+                }
             }
         }
-        self.angle = self.angle.rem_euclid(std::f32::consts::TAU);
-        drag.is_none() && self.spin != 0.0
+        drag.is_none() && (self.spin != 0.0 || self.loose < 0.0)
     }
 }
 
@@ -1008,7 +1041,8 @@ fn screw(ui: &mut Ui, c: Pos2, id: egui::Id, head: ScrewHead) {
     );
     // the lamp's glint stays put while the head turns
     painter.circle_filled(c + vec2(-1.4, -1.5), 1.1, Color32::from_white_alpha(28));
-    let dir = vec2(turn.angle.cos(), turn.angle.sin());
+    let angle = turn.angle();
+    let dir = vec2(angle.cos(), angle.sin());
     let groove = Color32::from_rgb(0x20, 0x21, 0x24);
     match head {
         ScrewHead::Slotted => {
@@ -2972,29 +3006,115 @@ mod tests {
 
     #[test]
     fn a_dragged_screw_turns_and_spins_on_until_it_stops() {
+        let tau = std::f32::consts::TAU;
+        // a drag down of 10 points loosens it counterclockwise by 0.6 rad
         let mut t = ScrewTurn::default();
-        // a drag up of 10 points turns it clockwise by 0.6 rad
-        assert!(!t.step(Some(-10.0), 1.0 / 60.0));
-        assert!((t.angle - 10.0 * SCREW_TURN_PER_POINT).abs() < 1e-5);
-        assert!(t.spin > 0.0);
+        assert!(!t.step(Some(10.0), 1.0 / 60.0));
+        assert!((t.loose - 10.0 * SCREW_TURN_PER_POINT).abs() < 1e-5);
+        assert!((t.angle() - (tau - t.loose)).abs() < 1e-5);
+        assert!(t.spin < 0.0);
         // let go: it keeps turning the same way, slower each frame, then stops
-        let mut last = t.angle;
+        let mut last = t.loose;
         let mut speed = f32::MAX;
         let mut frames = 0;
         while t.step(None, 1.0 / 60.0) {
-            let moved = (t.angle - last).rem_euclid(std::f32::consts::TAU);
+            let moved = t.loose - last;
             assert!(moved > 0.0 && moved <= speed + 1e-6);
             speed = moved;
-            last = t.angle;
+            last = t.loose;
             frames += 1;
             assert!(frames < 600, "the screw never stops");
         }
         assert!(frames > 10);
         assert_eq!(t.spin, 0.0);
-        // a drag down turns it the other way
+    }
+
+    #[test]
+    fn a_tight_screw_gives_a_little_clockwise_and_springs_back() {
+        let id = egui::Id::unique("screw");
+        let mut t = ScrewTurn::start(id);
+        assert_eq!(t.loose, 0.0);
+        assert_eq!(t.angle(), t.tight.rem_euclid(std::f32::consts::TAU));
+        // a long drag up turns it only the elastic give past the tight position
+        for _ in 0..30 {
+            assert!(!t.step(Some(-10.0), 1.0 / 60.0));
+        }
+        assert!((t.loose + SCREW_GIVE).abs() < 1e-6);
+        assert_eq!(t.spin, 0.0);
+        // let go: it springs back to the tight position and stays there
+        let mut frames = 0;
+        while t.step(None, 1.0 / 60.0) {
+            assert!(t.loose >= -SCREW_GIVE && t.loose <= 0.0);
+            frames += 1;
+            assert!(frames < 600, "the give never springs back");
+        }
+        assert_eq!(t.loose, 0.0);
+        assert_eq!(t.spin, 0.0);
+    }
+
+    #[test]
+    fn a_loosened_screw_turns_back_clockwise_and_stops_at_the_elastic_give() {
         let mut t = ScrewTurn::default();
-        t.step(Some(5.0), 1.0 / 60.0);
-        assert!(t.angle > std::f32::consts::PI);
+        t.step(Some(10.0), 1.0 / 60.0);
+        assert!((t.loose - 0.6).abs() < 1e-5);
+        // dragging up 5 points turns it back by 0.3 rad
+        t.step(Some(-5.0), 1.0 / 60.0);
+        assert!((t.loose - 0.3).abs() < 1e-5);
+        // dragging much further up stops at the elastic give
+        t.step(Some(-100.0), 1.0 / 60.0);
+        assert!((t.loose + SCREW_GIVE).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_counterclockwise_spin_does_not_survive_a_clockwise_drag_at_the_limit() {
+        let mut t = ScrewTurn::default();
+        // a quick drag down leaves a counterclockwise spin
+        t.step(Some(10.0), 1.0 / 60.0);
+        assert!(t.spin < 0.0);
+        // reversed: drag up past the tight position, held a few frames
+        for _ in 0..5 {
+            t.step(Some(-10.0), 1.0 / 60.0);
+        }
+        assert!((t.loose + SCREW_GIVE).abs() < 1e-6);
+        assert_eq!(t.spin, 0.0);
+        // a small drag down inside the give leaves a counterclockwise spin, but a frame held
+        // still clears it
+        t.step(Some(1.0), 1.0 / 60.0);
+        assert!(t.loose < 0.0 && t.spin < 0.0);
+        t.step(Some(0.0), 1.0 / 60.0);
+        assert_eq!(t.spin, 0.0);
+        // let go: it springs back to tight and never leaves the give counterclockwise
+        let mut frames = 0;
+        while t.step(None, 1.0 / 60.0) {
+            assert!(t.loose <= 0.0, "it left the give counterclockwise");
+            frames += 1;
+            assert!(frames < 600);
+        }
+        assert_eq!((t.loose, t.spin), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_free_clockwise_spin_stops_dead_at_the_tight_position() {
+        let mut t = ScrewTurn {
+            tight: 1.0,
+            loose: 0.5,
+            spin: 20.0,
+        };
+        let mut frames = 0;
+        while t.step(None, 1.0 / 60.0) {
+            assert!(t.loose >= 0.0, "it rebounded past the limit");
+            frames += 1;
+            assert!(frames < 600);
+        }
+        assert_eq!((t.loose, t.spin), (0.0, 0.0));
+        assert_eq!(t.angle(), 1.0);
+        // a counterclockwise spin is unchanged: it loosens the screw further
+        let mut t = ScrewTurn {
+            spin: -20.0,
+            ..ScrewTurn::default()
+        };
+        assert!(t.step(None, 1.0 / 60.0));
+        assert!(t.loose > 0.0);
     }
 
     #[test]
@@ -3778,16 +3898,16 @@ mod tests {
                 (at - to).length() < 0.5,
                 "zoom {zoom}: the point is at {at:?}, let go at {to:?}"
             );
-            // a screw: the header's top left one, dragged up, turns
+            // a screw: the header's top left one, dragged down, loosens
             let screw_id = egui::Id::unique(("master_rack_screw", "MASTERING RACK", 0usize));
             let angle = |ctx: &egui::Context| {
                 ctx.data(|d| d.get_temp::<ScrewTurn>(screw_id))
                     .expect("the screw is drawn")
-                    .angle
+                    .angle()
             };
             let a0 = angle(&ctx);
             let c = widget_on_screen(&ctx, screw_id);
-            drag(&ctx, &mut rack, c, c + vec2(0.0, -30.0));
+            drag(&ctx, &mut rack, c, c + vec2(0.0, 30.0));
             assert_ne!(angle(&ctx), a0, "zoom {zoom}: the screw turns");
             // a knob: the knobs are the drag cells of the knob's size in the rack's layer
             let layer = ctx.read_response(handle).unwrap().layer_id;

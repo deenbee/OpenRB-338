@@ -547,9 +547,12 @@ guarda en los ajustes (`rack_texture`, por defecto activada).
 **Tornillos:** cada placa tiene cuatro. Los de METERS, ORB-EQ1, ORB-Vinyl y el compresor son
 Phillips (cruz) y el resto de ranura plana (`screw_head`). Se giran con el ratón: clic y arrastrar
 arriba (horario) o abajo (antihorario); al soltarlo mientras gira sigue girando y frena solo
-(`ScrewTurn`, fricción exponencial). Es un detalle escondido: el cursor no cambia sobre ellos, no
-se guarda nada en el `.rbr` ni en los ajustes, y cada tornillo empieza en un ángulo distinto
-(derivado de su id).
+(`ScrewTurn`, fricción exponencial). Cada tornillo empieza apretado, en un ángulo distinto
+(derivado de su id). Hacia la izquierda (antihorario) se afloja sin límite; hacia la derecha
+(horario) solo vuelve hasta la posición apretada y ahí para: un arrastre más allá cede como
+mucho `SCREW_GIVE` (0,1 rad, unos 6 grados) y vuelve en un instante al soltar (`SCREW_SPRING`), y un
+giro libre que llega a la posición apretada se detiene en seco, sin rebote. Es un detalle
+escondido: el cursor no cambia sobre ellos y no se guarda nada en el `.rbr` ni en los ajustes.
 
 **Presets del EQ (`EQ PRESET`, arriba del gráfico):** una lista de fábrica solo para el EQ
 (`eq_presets()`): Flat, Smile (Loudness), Warm Low End, Air & Sparkle, Acid Bite (303), 808 Sub
