@@ -8,7 +8,6 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, Painter, Pos2, Shape, Stroke, Ui};
-use orb_engine::master_rack::params::ParamId;
 
 use super::MasterRack;
 use super::lfo::cv_name;
@@ -50,7 +49,11 @@ pub(super) fn list(rack: &MasterRack) -> Vec<Live> {
         let (Some(m), Some(from)) = (m, orb_engine::master_rack::CvOutput::from_index(jack)) else {
             continue;
         };
-        let p = ParamId::param(m.to);
+        // the panel shows instance #1 of each unit (task-205: a cable may go into another)
+        if m.to.inst() != 0 {
+            continue;
+        }
+        let p = m.to.param();
         out.push(Live {
             key: p.key,
             addr: p.field_addr(&rack.settings),

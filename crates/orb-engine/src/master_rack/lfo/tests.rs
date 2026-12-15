@@ -164,3 +164,106 @@ fn a_patch_takes_one_cable_per_jack() {
     assert_eq!(p.unplug_output(o2).map(|c| c.to), Some(freq));
     assert!(p.is_empty());
 }
+
+/// The outputs of each ORB-LFO2000 instance (task-205, docs/modular_rack.md 7.3): #1 keeps the
+/// jack's key, #n is `lfo#n.<jack>`.
+#[test]
+fn the_outputs_of_every_instance_and_their_keys() {
+    let all: Vec<CvSource> = CvSource::all().collect();
+    assert_eq!(all.len(), 68);
+    let mut keys = std::collections::BTreeSet::new();
+    for (i, s) in all.iter().enumerate() {
+        assert_eq!(s.index(), i);
+        assert_eq!(CvSource::from_index(i), Some(*s));
+        assert_eq!(CvSource::from_key(&s.key()), Some(*s), "{s}");
+        assert!(keys.insert(s.key()));
+    }
+    assert_eq!(CvSource::from_index(68), None);
+    let out = CvOutput::normal(0, 0);
+    assert_eq!(CvSource::first(out).key(), "lfo1.out1");
+    assert_eq!(CvSource::new(1, out).unwrap().key(), "lfo#2.lfo1.out1");
+    assert_eq!(CvSource::new(3, CvOutput::SUM).unwrap().key(), "lfo#4.sum");
+    assert_eq!(
+        CvSource::from_key("lfo#1.sum"),
+        Some(CvSource::first(CvOutput::SUM))
+    );
+    assert_eq!(CvSource::from(out), CvSource::first(out));
+    assert_eq!(CvSource::new(4, out), None);
+    for bad in [
+        "lfo#5.sum",
+        "lfo#0.sum",
+        "lfo#2.lfo3.out1",
+        "lfo#2",
+        "lfo#2sum",
+        "lfo2#2.sum",
+    ] {
+        assert_eq!(CvSource::from_key(bad), None, "{bad}");
+    }
+}
+
+/// The rack's cables: one per output of each instance and one per control of each instance.
+#[test]
+fn the_rack_patch_takes_one_cable_per_output_and_input_of_every_instance() {
+    let r = |key: &str| ParamRef::from_key(key).unwrap();
+    let s = |inst, out| CvSource::new(inst, out).unwrap();
+    let c = |from, to, trim| RackCvCable { from, to, trim };
+    let o = CvOutput::normal(0, 0);
+    let mut p = RackCvPatch::default();
+    assert!(p.is_empty());
+    // the same jack of two LFOs into the same control of two EQs
+    assert_eq!(p.plug(c(s(0, o), r("eq.band3.gain_db"), 0.5)), Ok(()));
+    assert_eq!(p.plug(c(s(1, o), r("eq#2.band3.gain_db"), 0.5)), Ok(()));
+    assert_eq!(
+        p.plug(c(s(1, o), r("eq#3.band3.gain_db"), 0.5)),
+        Err(PatchError::OutputTaken)
+    );
+    assert_eq!(
+        p.plug(c(s(2, o), r("eq#2.band3.gain_db"), 0.5)),
+        Err(PatchError::InputTaken)
+    );
+    assert_eq!(
+        p.plug(c(s(2, o), r("eq#3.band3.gain_db"), -1.5)),
+        Err(PatchError::BadTrim)
+    );
+    // LFO #4 into LFO #1's rate
+    assert_eq!(
+        p.plug(c(s(3, CvOutput::SUM), r("lfo.lfo1.rate_hz"), -1.0)),
+        Ok(())
+    );
+    assert_eq!(p.cables().count(), 3);
+    assert_eq!(
+        p.cable_into(r("eq#2.band3.gain_db")).map(|c| c.from),
+        Some(s(1, o))
+    );
+    assert_eq!(
+        p.slots()[CvOutput::COUNT].map(|c| c.to),
+        Some(r("eq#2.band3.gain_db"))
+    );
+    assert!(p.set_trim(r("eq#2.band3.gain_db"), 2.0));
+    assert_eq!(p.cable_from(s(1, o)).unwrap().trim, 1.0);
+    assert!(!p.set_trim(r("eq#3.band3.gain_db"), 0.5));
+    assert_eq!(
+        p.unplug_input(r("eq.band3.gain_db")).map(|c| c.from),
+        Some(s(0, o))
+    );
+    assert_eq!(
+        p.unplug_output(s(3, CvOutput::SUM)).map(|c| c.to),
+        Some(r("lfo.lfo1.rate_hz"))
+    );
+    p.retain(|c| c.to.inst() != 1);
+    assert!(p.is_empty());
+    // the panel's cables are #1's
+    let mut panel = CvPatch::default();
+    let gain = ParamId::from_key("eq.band3.gain_db").unwrap();
+    panel
+        .plug(CvCable {
+            from: CvOutput::SUM,
+            to: gain,
+            trim: 0.25,
+        })
+        .unwrap();
+    let rack = RackCvPatch::from_panel(&panel);
+    let want = c(CvSource::first(CvOutput::SUM), ParamRef::first(gain), 0.25);
+    assert_eq!(rack.cables().copied().collect::<Vec<_>>(), [want]);
+    assert_eq!(rack.cable_from(CvOutput::SUM.into()), Some(want));
+}

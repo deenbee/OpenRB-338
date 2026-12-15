@@ -1,3 +1,4 @@
+use super::params::ParamId;
 use super::*;
 
 const BLOCK: usize = 512;
@@ -1695,7 +1696,7 @@ fn two_modulated_renders_are_equal_and_differ_from_the_unmodulated() {
     let b = process_interleaved_i16_keyed(&rs, &samples, &keys, t);
     assert_eq!(a, b);
     let mut plain = rs;
-    plain.cv = CvPatch::default();
+    plain.cv = RackCvPatch::default();
     let c = process_interleaved_i16_keyed(&plain, &samples, &keys, t);
     assert_ne!(a, c);
     assert_eq!(a.len(), c.len());
@@ -1834,7 +1835,7 @@ fn a_cable_moves_the_eq_band_gain_within_the_trim_span() {
     for (cl, cr) in l.chunks_mut(LFO_BLOCK).zip(r.chunks_mut(LFO_BLOCK)) {
         rack.process_stereo(cl, cr);
         let m = rack.meters.cv[0].unwrap();
-        assert_eq!(m.to, pid("eq.band3.gain_db"));
+        assert_eq!(m.to, ParamRef::first(pid("eq.band3.gain_db")));
         norms.push(m.norm);
     }
     let lo = norms.iter().copied().fold(1.0f32, f32::min);
@@ -1963,7 +1964,7 @@ fn unplugging_every_cable_forgets_the_inputs_state() {
     };
     rack.settings.cv.plug(into_on(1.0)).unwrap();
     assert_eq!(block(&mut rack), Some(0.0), "toggled off");
-    rack.settings.cv = CvPatch::default();
+    rack.settings.cv = RackCvPatch::default();
     assert_eq!(block(&mut rack), None);
     // the same cable at trim 20 %: a fresh input stays below CV_SWITCH_ON (no toggle), while
     // the old state would hold the toggle (above CV_SWITCH_OFF)
@@ -1994,12 +1995,12 @@ fn the_meters_carry_the_lfos_and_the_modulated_controls() {
             14 => {
                 // -1 * 50 % of 24 dB from 0 dB: -12 dB, the bottom
                 let c = slot.unwrap();
-                assert_eq!((c.to, c.norm), (pid("input.trim_db"), 0.0));
+                assert_eq!((c.to.id(), c.norm), (pid("input.trim_db"), 0.0));
             }
             16 => {
                 // the sum toggles AUTO release on (the knob then reads 200 ms)
                 let c = slot.unwrap();
-                assert_eq!((c.to, c.norm), (pid("compressor.release_auto"), 1.0));
+                assert_eq!((c.to.id(), c.norm), (pid("compressor.release_auto"), 1.0));
             }
             _ => assert_eq!(*slot, None, "{i}"),
         }
@@ -2007,7 +2008,7 @@ fn the_meters_carry_the_lfos_and_the_modulated_controls() {
     // the user's settings (the release of 640 ms) are never written
     assert_eq!(rack.settings, user);
     // without cables, no modulated control
-    rack.settings.cv = CvPatch::default();
+    rack.settings.cv = RackCvPatch::default();
     rack.process_stereo(&mut l, &mut r);
     assert!(rack.meters.cv.iter().all(Option::is_none));
     assert_eq!(rack.meters.lfo[1], 1.0);

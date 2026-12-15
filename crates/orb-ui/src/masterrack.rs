@@ -3578,7 +3578,7 @@ mod tests {
         rack.settings.active = true;
         assert_eq!(dots(&run_frames(&mut rack)), 0, "no cable, no ring");
         rack.meters.cv[CvOutput::normal(0, 0).index()] = Some(CvMeter {
-            to: ParamId::from_key("input.trim_db").unwrap(),
+            to: ParamId::from_key("input.trim_db").unwrap().into(),
             norm: 0.75,
         });
         let drawn = run_frames(&mut rack);
@@ -3605,11 +3605,11 @@ mod tests {
         let mut rack = MasterRack::default();
         rack.settings.active = true;
         rack.meters.cv[CvOutput::inverted(1, 2).index()] = Some(CvMeter {
-            to: ParamId::from_key("input.trim_db").unwrap(),
+            to: ParamId::from_key("input.trim_db").unwrap().into(),
             norm: 0.75,
         });
         rack.meters.cv[CvOutput::SUM.index()] = Some(CvMeter {
-            to: ParamId::from_key("lfo.lfo2.division").unwrap(),
+            to: ParamId::from_key("lfo.lfo2.division").unwrap().into(),
             norm: 0.5,
         });
         let l = live::list(&rack);
@@ -3628,6 +3628,10 @@ mod tests {
             assert!(live::find(ui, 0, Some("lfo.lfo2.division")).is_some());
         });
         out.textures_delta.clear();
+        // a cable into another instance's control (task-205) has no knob on this panel
+        let eq2 = orb_engine::master_rack::params::ParamRef::from_key("eq#2.output_db").unwrap();
+        rack.meters.cv[CvOutput::normal(0, 0).index()] = Some(CvMeter { to: eq2, norm: 0.5 });
+        assert_eq!(live::list(&rack).len(), 2);
         // in bypass the meters are stale: nothing is shown
         rack.settings.active = false;
         assert!(live::list(&rack).is_empty());

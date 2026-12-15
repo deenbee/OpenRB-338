@@ -758,3 +758,151 @@ fn cv_steps_a_stepped_control_with_hysteresis() {
         );
     }
 }
+
+// ---- the instances (task-205, docs/modular_rack.md 7) ---------------------------------------
+
+fn pref(key: &str) -> ParamRef {
+    ParamRef::from_key(key).unwrap_or_else(|| panic!("no control {key}"))
+}
+
+/// AC #1: instance #1 keeps the frozen key; #n prints and parses as `<unit>#n.<control>`.
+#[test]
+fn instance_keys_print_and_parse() {
+    let freq = id("eq.band3.freq");
+    let eq2 = ParamRef::new(freq, 1).unwrap();
+    assert_eq!(eq2.key(), "eq#2.band3.freq");
+    assert_eq!(pref("eq#2.band3.freq"), eq2);
+    assert_eq!((eq2.id(), eq2.inst()), (freq, 1));
+    assert_eq!(ParamRef::first(freq).key(), "eq.band3.freq");
+    assert_eq!(ParamRef::from(freq), ParamRef::first(freq));
+    // `#1` reads as the plain key and is never written
+    assert_eq!(pref("eq#1.band3.freq"), ParamRef::first(freq));
+    assert_eq!(pref("eq.band3.freq"), ParamRef::first(freq));
+    // the design's examples
+    for (key, unit_key, inst) in [
+        ("sub_clean#3.cutoff_hz", "sub_clean.cutoff_hz", 2),
+        ("lfo#2.lfo1.rate_hz", "lfo.lfo1.rate_hz", 1),
+        ("mixer#2.ch1.pan", "mixer.ch1.pan", 1),
+        ("limiter#4.ceiling_db", "limiter.ceiling_db", 3),
+        ("lfo#4.cross", "lfo.cross", 3),
+    ] {
+        let r = pref(key);
+        assert_eq!((r.id(), r.inst()), (id(unit_key), inst), "{key}");
+        assert_eq!(r.key(), key);
+        assert_eq!(format!("{r}"), key);
+    }
+    // MASTER IN's trim has one instance
+    assert_eq!(ParamRef::new(id("input.trim_db"), 1), None);
+    assert_eq!(
+        pref("input#1.trim_db"),
+        ParamRef::first(id("input.trim_db"))
+    );
+    for bad in [
+        "input#2.trim_db",
+        "eq#5.band3.freq",
+        "eq#0.band3.freq",
+        "eq#02.band3.freq",
+        "eq#22.band3.freq",
+        "eq#.band3.freq",
+        "eq#2band3.freq",
+        "eq#2",
+        "eq#2.",
+        "eq#2.band7.freq",
+        "vinyl#2.band3.freq",
+        "#2.eq.band3.freq",
+        "eq.band3#2.freq",
+        "eq#2.eq.band3.freq",
+        "",
+    ] {
+        assert_eq!(ParamRef::from_key(bad), None, "{bad}");
+    }
+    assert_eq!(ParamRef::new(freq, MAX_COPIES as u8), None);
+}
+
+/// AC #3: the coverage test over every control of every instance: each has one key that reads
+/// back, #1's are the frozen keys, and the controls of instance `n` reach every field of bank
+/// `n` (bar the exclusions, and MASTER IN's trim outside bank 0) and no other bank.
+#[test]
+fn every_control_of_every_instance_has_a_key_and_reaches_its_bank() {
+    let mut keys = BTreeSet::new();
+    for r in refs() {
+        let key = r.key();
+        assert_eq!(ParamRef::from_key(&key), Some(r), "{key}");
+        assert!(keys.insert(key.clone()), "duplicate key {key}");
+        if r.inst() == 0 {
+            assert!(FROZEN_KEYS.contains(&key.as_str()), "{key}");
+        } else {
+            let unit = r.param().unit.key();
+            assert!(
+                key.starts_with(&format!("{unit}#{}.", r.inst() + 1)),
+                "{key}"
+            );
+        }
+    }
+    let one = Unit::ALL.iter().filter(|u| u.copies() == 1);
+    let single: usize = one.map(|&u| ids_of(u).count()).sum();
+    assert_eq!(single, 1, "only MASTER IN's trim");
+    assert_eq!(
+        keys.len(),
+        MAX_COPIES * params().len() - (MAX_COPIES - 1) * single
+    );
+    for unit in Unit::ALL {
+        for inst in 0..MAX_COPIES as u8 {
+            let n = if usize::from(inst) < unit.copies() {
+                ids_of(unit).count()
+            } else {
+                0
+            };
+            assert_eq!(refs_of(unit, inst).count(), n, "{unit:?} #{}", inst + 1);
+        }
+    }
+
+    let base = [MasterRackSettings::default(); MAX_COPIES];
+    let all = leaves(&base[0]);
+    for inst in 0..MAX_COPIES {
+        let mut reached = BTreeSet::new();
+        for r in refs().filter(|r| usize::from(r.inst()) == inst) {
+            let p = r.param();
+            let mut values = vec![p.min, p.max];
+            if let Kind::Stepped { steps } = p.kind {
+                values = (0..steps).map(f64::from).collect();
+            }
+            let mut mine = BTreeSet::new();
+            for v in values {
+                let mut banks = base;
+                r.set(&mut banks, v);
+                assert_eq!(r.get(&banks), p.get(&banks[inst]), "{r}");
+                for (b, bank) in banks.iter().enumerate() {
+                    if b != inst {
+                        assert_eq!(bank, &base[b], "{r} wrote bank {b}");
+                    }
+                }
+                for (path, leaf) in leaves(&banks[inst]) {
+                    if all[&path] != leaf {
+                        mine.insert(path);
+                    }
+                }
+            }
+            assert!(!mine.is_empty(), "{r} changes no field");
+            reached.extend(mine);
+        }
+        for path in all.keys() {
+            let expected = !is_excluded(path) && (inst == 0 || path != "input_trim_db");
+            assert_eq!(reached.contains(path), expected, "bank {inst}: {path}");
+        }
+    }
+}
+
+/// `apply_cv` on instance `n`'s bank reads that bank's front position only.
+#[test]
+fn cv_reads_the_bank_of_its_instance() {
+    let gain = pref("eq#2.band3.gain_db");
+    let mut banks = [MasterRackSettings::default(); MAX_COPIES];
+    banks[0].eq.bands[2].gain_db = -6.0;
+    banks[1].eq.bands[2].gain_db = 6.0;
+    let mut h = CvHold::default();
+    let b = usize::from(gain.inst());
+    // +6 dB plus a quarter of the 24 dB range: the top
+    assert_eq!(apply_cv(&banks[b], gain.id(), 1.0, 0.25, &mut h), 12.0);
+    assert_eq!(apply_cv(&banks[0], gain.id(), 1.0, 0.25, &mut h), 0.0);
+}

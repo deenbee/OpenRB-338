@@ -5,8 +5,10 @@
 use std::f64::consts::PI;
 
 use super::*;
+use crate::master_rack::params::ParamRef;
 use crate::master_rack::{
-    CvCable, KeySource, MasterRack, SWAP_FADE, SongTransport, process_interleaved_f32_keyed,
+    CvCable, CvOutput, CvSource, KeySource, LFO_BLOCK, LOOKAHEAD_SAMPLES, MasterRack, RackCvCable,
+    SWAP_FADE, SongTransport, process_interleaved_f32_keyed,
 };
 
 use ModuleKind as K;
@@ -321,7 +323,7 @@ pub(super) fn settings(patch: RackPatch, bank: MasterRackSettings) -> RackSettin
         active: true,
         banks: [bank; MAX_COPIES],
         patch,
-        cv: CvPatch::default(),
+        cv: RackCvPatch::default(),
     }
 }
 
@@ -961,4 +963,221 @@ fn a_duck_turned_around_has_no_step() {
         smooth(&format!("in, k {k}"), &[before, after].concat());
         assert_eq!(rack.plan(), &u0.plan);
     }
+}
+
+// ---- CV per instance (task-205, docs/modular_rack.md 7.3) -----------------------------------
+
+fn pref(key: &str) -> ParamRef {
+    ParamRef::from_key(key).unwrap_or_else(|| panic!("no control {key}"))
+}
+
+fn rack_cable(inst: u8, out: CvOutput, to: &str, trim: f32) -> RackCvCable {
+    RackCvCable {
+        from: CvSource::new(inst, out).unwrap(),
+        to: pref(to),
+        trim,
+    }
+}
+
+/// MASTER IN, ORB-LFO2000 #1 and #2 (the same default LFOs), ORB-EQ1 #1 and #2 in series,
+/// each EQ with band 3 at 900 Hz, Q 1, 0 dB.
+fn two_eq_settings() -> RackSettings {
+    let mut bank = quiet_bank();
+    bank.eq.enabled = true;
+    bank.eq.bands[2].enabled = true;
+    bank.eq.bands[2].freq = 900.0;
+    bank.eq.bands[2].q = 1.0;
+    settings(patch_of(&[K::Lfo, K::Lfo, K::Eq, K::Eq]), bank)
+}
+
+/// AC #2: CV cables from any ORB-LFO2000 instance into any instance's control; each applies to
+/// its instance's bank only (two ORB-EQ1).
+#[test]
+fn a_cable_drives_the_control_of_its_instance_only() {
+    let o = CvOutput::normal(0, 0);
+    let gain1 = pref("eq.band3.gain_db");
+    let gain2 = pref("eq#2.band3.gain_db");
+    let p = gain1.param();
+    // LFO #2 into EQ #2 alone: EQ #1 and the other banks stay the panel's
+    let mut s = two_eq_settings();
+    s.cv.plug(rack_cable(1, o, "eq#2.band3.gain_db", 0.5))
+        .unwrap();
+    let mut rack = MasterRack::with_settings(s).unwrap();
+    let (mut l, mut r) = ([0.0f32; LFO_BLOCK], [0.0f32; LFO_BLOCK]);
+    let mut gains = Vec::new();
+    for _ in 0..200 {
+        rack.process_stereo(&mut l, &mut r);
+        assert!(rack.eff_valid);
+        assert_eq!(rack.eff[0], s.banks[0]);
+        assert_eq!(rack.eff[2..], s.banks[2..]);
+        let g = rack.eff[1].eq.bands[2].gain_db;
+        let mut want = s.banks[1];
+        want.eq.bands[2].gain_db = g;
+        assert_eq!(rack.eff[1], want, "only the cabled control moves");
+        let lfo = &rack.meters.modules.lfo;
+        let m = lfo[1].cv[o.index()].expect("LFO #2's jack meters its cable");
+        assert_eq!((m.to, m.norm), (gain2, p.to_norm(g as f64) as f32));
+        assert!(lfo[0].cv.iter().all(Option::is_none), "LFO #1 has no cable");
+        gains.push(g);
+    }
+    let (lo, hi) = gains
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(a, b), &g| (a.min(g), b.max(g)));
+    assert!(lo == 0.0 && hi > 6.0, "EQ #2's gain swings ({lo} to {hi})");
+
+    // and LFO #1 into EQ #1 with the opposite trim: the same LFO output moves the two EQs
+    // opposite ways, each in its own bank
+    s.cv.plug(rack_cable(0, o, "eq.band3.gain_db", -0.5))
+        .unwrap();
+    let mut rack = MasterRack::with_settings(s).unwrap();
+    for (i, &g2) in gains.iter().enumerate() {
+        rack.process_stereo(&mut l, &mut r);
+        let (e1, e2) = (
+            rack.eff[0].eq.bands[2].gain_db,
+            rack.eff[1].eq.bands[2].gain_db,
+        );
+        assert_eq!(e2, g2, "block {i}: EQ #2 as with its cable alone");
+        assert!((e1 + e2).abs() < 1e-4, "block {i}: {e1} and {e2}");
+        let lfo = &rack.meters.modules.lfo;
+        assert_eq!(lfo[0].cv[o.index()].map(|m| m.to), Some(gain1));
+        assert_eq!(lfo[1].cv[o.index()].map(|m| m.to), Some(gain2));
+    }
+    // the legacy fields are the lowest instance's: LFO #1's
+    assert_eq!(rack.meters.cv[o.index()].map(|m| m.to), Some(gain1));
+
+    // the sound: EQ #2's cable changes it, a cable from an LFO not in the rack does not
+    let n = 20_000;
+    let plain = render(
+        &mut MasterRack::with_settings(two_eq_settings()).unwrap(),
+        n,
+        0,
+        333,
+    );
+    let mut one = two_eq_settings();
+    one.cv
+        .plug(rack_cable(1, o, "eq#2.band3.gain_db", 0.5))
+        .unwrap();
+    let moved = render(&mut MasterRack::with_settings(one).unwrap(), n, 0, 333);
+    assert_ne!(moved.0, plain.0);
+    let mut absent = two_eq_settings();
+    absent
+        .cv
+        .plug(rack_cable(2, o, "eq#2.band3.gain_db", 0.5))
+        .unwrap();
+    let mut rack = MasterRack::with_settings(absent).unwrap();
+    let dead = render(&mut rack, n, 0, 333);
+    same_bits("left", &dead.0, &plain.0);
+    same_bits("right", &dead.1, &plain.1);
+    assert!(!rack.eff_valid);
+    assert!(
+        rack.meters
+            .modules
+            .lfo
+            .iter()
+            .all(|m| m.cv.iter().all(Option::is_none))
+    );
+}
+
+/// Inserting ORB-LFO2000 #2 while #1 runs with cables leaves #1 alone (6.4): its outputs, its
+/// cables' input state and the bank it modulates go on as without the insert. LFO #1's cables
+/// drive its own rate (so a block on the panel's controls would move its phase for good), a
+/// switch (its toggle state) and EQ #1's gain.
+#[test]
+fn inserting_an_lfo_keeps_the_running_lfos_state() {
+    let mut bank = quiet_bank();
+    bank.eq.enabled = true;
+    bank.lfo.lfo[0].rate_hz = 2.0;
+    bank.lfo.lfo[1].rate_hz = 0.7;
+    let mut s = settings(patch_of(&[K::Lfo, K::Eq]), bank);
+    for c in [
+        rack_cable(0, CvOutput::normal(1, 0), "lfo.lfo1.rate_hz", 0.5),
+        rack_cable(0, CvOutput::normal(0, 0), "eq.band3.enabled", 1.0),
+        rack_cable(0, CvOutput::normal(0, 1), "eq.band3.gain_db", 0.5),
+    ] {
+        s.cv.plug(c).unwrap();
+    }
+    let mut with_lfo2 = s;
+    with_lfo2.insert(K::Lfo, 0).unwrap();
+    assert!(with_lfo2.patch.contains(m(K::Lfo, 1)));
+    let insert = RackUpdate::new(with_lfo2).unwrap();
+
+    let mut plain = MasterRack::with_settings(s).unwrap();
+    let mut grown = MasterRack::with_settings(s).unwrap();
+    let call = 100;
+    for i in 0..400 {
+        if i == 123 {
+            grown.update(&insert);
+        }
+        for rack in [&mut plain, &mut grown] {
+            rack.process_stereo(&mut [0.1f32; 100][..call], &mut [-0.1f32; 100][..call]);
+        }
+        let (a, b) = (&plain.meters.modules.lfo[0], &grown.meters.modules.lfo[0]);
+        assert_eq!(a, b, "call {i}: LFO #1's outputs and cables");
+        assert_eq!(
+            plain.eff[0], grown.eff[0],
+            "call {i}: the bank LFO #1 modulates"
+        );
+        assert_eq!(
+            plain.slots.lfo[0].cv_hold, grown.slots.lfo[0].cv_hold,
+            "call {i}"
+        );
+        assert_eq!(plain.ctl_left, grown.ctl_left, "call {i}: the control grid");
+    }
+    assert!(grown.plan().contains(m(K::Lfo, 1)), "the insert happened");
+}
+
+/// A cable on instance #2's ON switch keeps that instance in the path, as on #1 (5.3).
+#[test]
+fn a_cable_on_an_instances_on_switch_keeps_it_in_the_path() {
+    let s = settings(patch_of(&[K::Lfo, K::Limiter, K::Limiter]), quiet_bank());
+    assert_eq!(MasterRack::with_settings(s).unwrap().latency_samples(), 0);
+    let mut cabled = s;
+    cabled
+        .cv
+        .plug(rack_cable(0, CvOutput::SUM, "limiter#2.enabled", 1.0))
+        .unwrap();
+    let rack = MasterRack::with_settings(cabled).unwrap();
+    assert_eq!(rack.latency_samples(), LOOKAHEAD_SAMPLES);
+    // from an LFO that is not in the rack the cable does nothing
+    let mut dead = s;
+    dead.cv
+        .plug(rack_cable(1, CvOutput::SUM, "limiter#2.enabled", 1.0))
+        .unwrap();
+    assert_eq!(
+        MasterRack::with_settings(dead).unwrap().latency_samples(),
+        0
+    );
+}
+
+/// Removing an instance takes off the cables into its controls and, for ORB-LFO2000, out of
+/// its outputs; the cables of the other instances stay.
+#[test]
+fn remove_takes_the_cv_cables_of_that_instance_only() {
+    let mut s = two_eq_settings();
+    let o = |j| CvOutput::normal(0, j);
+    for c in [
+        rack_cable(0, o(0), "eq.band3.gain_db", 0.5),
+        rack_cable(0, o(1), "eq#2.band3.gain_db", 0.5),
+        rack_cable(1, o(0), "eq#2.band3.freq", 0.5),
+        rack_cable(1, o(1), "lfo.lfo1.rate_hz", 0.5),
+    ] {
+        s.cv.plug(c).unwrap();
+    }
+    let into = |s: &RackSettings| -> Vec<String> {
+        s.cv.cables()
+            .map(|c| format!("{}>{}", c.from, c.to))
+            .collect()
+    };
+    s.remove(m(K::Eq, 1)).unwrap();
+    assert_eq!(
+        into(&s),
+        [
+            "lfo1.out1>eq.band3.gain_db",
+            "lfo#2.lfo1.out2>lfo.lfo1.rate_hz"
+        ]
+    );
+    s.remove(m(K::Lfo, 1)).unwrap();
+    assert_eq!(into(&s), ["lfo1.out1>eq.band3.gain_db"]);
+    s.remove(m(K::Eq, 0)).unwrap();
+    assert!(s.cv.is_empty());
 }

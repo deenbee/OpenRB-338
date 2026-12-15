@@ -2,8 +2,10 @@
 //! (0.01 to 30 Hz free, or a tempo division with SYNC), WAVEFORM, LEVEL, PHASE, SHUFFLE and
 //! LAG, and one cross knob, LFO 2 to LFO 1 RATE. The unit makes no sound: its outputs are CV
 //! only, four normal and four inverted jacks per LFO and one LFO 1+2 sum ([`CvOutput`]),
-//! patched with cables ([`CvCable`], [`CvPatch`]) into the controls of the parameter registry
-//! ([`super::params`]).
+//! patched with cables into the controls of the parameter registry ([`super::params`]). The
+//! rack's cables ([`RackCvCable`], [`RackCvPatch`]) go from an output of any instance
+//! ([`CvSource`]) into a control of any instance; the panel's ([`CvCable`], [`CvPatch`], what
+//! orb-ui edits and the `.rbr` version 2 stores) are those of instance #1.
 //!
 //! The LFOs run at control rate: one value per block of [`LFO_BLOCK`] samples, on a grid that
 //! starts at the start of the render, so a render cut into other calls gives the same values.
@@ -12,8 +14,8 @@
 //! waveforms draw from an xorshift64* generator per LFO with a fixed seed ([`LFO_SEED`]),
 //! reset with the LFO: two renders of the same song are equal.
 
-use super::params::{CV_STEP_HYSTERESIS, ParamId};
-use super::{Rng, SAMPLE_RATE};
+use super::params::{CV_STEP_HYSTERESIS, ParamId, ParamRef, instance_number};
+use super::{MAX_COPIES, Rng, SAMPLE_RATE};
 
 /// The samples of one control block: the LFOs and the modulated controls move once per block.
 pub const LFO_BLOCK: usize = 32;
@@ -364,6 +366,214 @@ impl CvPatch {
 
     pub fn is_empty(&self) -> bool {
         self.cables.iter().all(Option::is_none)
+    }
+}
+
+/// An output jack of one ORB-LFO2000 instance (docs/modular_rack.md 7.3): the instance (0 is
+/// #1) and the jack. Keys: #1 keeps the jack's key (`lfo1.out1`, `sum`); #n is
+/// `lfo#n.<jack>` (`lfo#2.lfo1.out1`, `lfo#2.sum`); `lfo#1.<jack>` reads as `<jack>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CvSource {
+    inst: u8,
+    out: CvOutput,
+}
+
+impl CvSource {
+    /// Every output of every instance: [`MAX_COPIES`] × [`CvOutput::COUNT`] = 68.
+    pub const COUNT: usize = MAX_COPIES * CvOutput::COUNT;
+
+    /// Jack `out` of instance `inst`; `None` past [`MAX_COPIES`].
+    pub fn new(inst: u8, out: CvOutput) -> Option<CvSource> {
+        (usize::from(inst) < MAX_COPIES).then_some(CvSource { inst, out })
+    }
+
+    /// Jack `out` of ORB-LFO2000 #1.
+    pub const fn first(out: CvOutput) -> CvSource {
+        CvSource { inst: 0, out }
+    }
+
+    pub fn inst(self) -> u8 {
+        self.inst
+    }
+
+    pub fn out(self) -> CvOutput {
+        self.out
+    }
+
+    /// Its slot in a [`RackCvPatch`]: `inst * 17 + out`.
+    pub fn index(self) -> usize {
+        usize::from(self.inst) * CvOutput::COUNT + self.out.index()
+    }
+
+    pub fn from_index(i: usize) -> Option<CvSource> {
+        (i < Self::COUNT).then_some(CvSource {
+            inst: (i / CvOutput::COUNT) as u8,
+            out: CvOutput((i % CvOutput::COUNT) as u8),
+        })
+    }
+
+    /// Every output, in index order.
+    pub fn all() -> impl Iterator<Item = CvSource> {
+        (0..Self::COUNT).filter_map(Self::from_index)
+    }
+
+    /// The stable key.
+    pub fn key(self) -> String {
+        self.to_string()
+    }
+
+    pub fn from_key(key: &str) -> Option<CvSource> {
+        let Some(tail) = key.strip_prefix("lfo#") else {
+            return CvOutput::from_key(key).map(CvSource::first);
+        };
+        let (n, rest) = tail.split_once('.')?;
+        CvSource::new(instance_number(n)?, CvOutput::from_key(rest)?)
+    }
+}
+
+impl From<CvOutput> for CvSource {
+    /// ORB-LFO2000 #1's.
+    fn from(out: CvOutput) -> Self {
+        CvSource::first(out)
+    }
+}
+
+impl std::fmt::Display for CvSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.inst == 0 {
+            f.write_str(self.out.key())
+        } else {
+            write!(f, "lfo#{}.{}", self.inst + 1, self.out.key())
+        }
+    }
+}
+
+/// A cable of the modular rack (docs/modular_rack.md 7.3): from an output of any ORB-LFO2000
+/// instance into a control of any instance, with its trim (-1.0 to 1.0).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RackCvCable {
+    pub from: CvSource,
+    pub to: ParamRef,
+    pub trim: f32,
+}
+
+impl From<CvCable> for RackCvCable {
+    /// The panel's cable: from ORB-LFO2000 #1 into a control of instance #1.
+    fn from(c: CvCable) -> Self {
+        RackCvCable {
+            from: CvSource::first(c.from),
+            to: ParamRef::first(c.to),
+            trim: c.trim,
+        }
+    }
+}
+
+/// The CV cables of the modular rack (`RackSettings::cv`): one slot per output of each
+/// ORB-LFO2000 instance ([`CvSource::index`], 68), at most one cable per output and one per
+/// control input. Fixed and `Copy`, like [`CvPatch`], for the audio thread.
+///
+/// The panel's single-instance [`CvPatch`] (orb-ui, `.rbr` version 2, `ui.toml`) is its
+/// instance #1 part ([`RackCvPatch::from_panel`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RackCvPatch {
+    cables: [Option<RackCvCable>; CvSource::COUNT],
+}
+
+impl Default for RackCvPatch {
+    fn default() -> Self {
+        Self {
+            cables: [None; CvSource::COUNT],
+        }
+    }
+}
+
+impl RackCvPatch {
+    /// The panel's cables, all of instance #1.
+    pub fn from_panel(panel: &CvPatch) -> Self {
+        let mut patch = Self::default();
+        for c in panel.cables() {
+            let c = RackCvCable::from(*c);
+            patch.cables[c.from.index()] = Some(c);
+        }
+        patch
+    }
+
+    /// Plugs `cable` in, unless its output or its input already has one or its trim is out of
+    /// range.
+    pub fn plug(&mut self, cable: impl Into<RackCvCable>) -> Result<(), PatchError> {
+        let cable = cable.into();
+        if !(-1.0..=1.0).contains(&cable.trim) {
+            return Err(PatchError::BadTrim);
+        }
+        if self.cables[cable.from.index()].is_some() {
+            return Err(PatchError::OutputTaken);
+        }
+        if self.cable_into(cable.to).is_some() {
+            return Err(PatchError::InputTaken);
+        }
+        self.cables[cable.from.index()] = Some(cable);
+        Ok(())
+    }
+
+    /// Pulls the cable out of output `from`.
+    pub fn unplug_output(&mut self, from: CvSource) -> Option<RackCvCable> {
+        self.cables[from.index()].take()
+    }
+
+    /// Pulls the cable out of control `to`'s input.
+    pub fn unplug_input(&mut self, to: ParamRef) -> Option<RackCvCable> {
+        let slot = self
+            .cables
+            .iter()
+            .position(|c| c.is_some_and(|c| c.to == to))?;
+        self.cables[slot].take()
+    }
+
+    /// Sets the trim of the cable into `to` (clamped to -1..1; NaN is refused). False when
+    /// there is no such cable.
+    pub fn set_trim(&mut self, to: ParamRef, trim: f32) -> bool {
+        if trim.is_nan() {
+            return false;
+        }
+        match self.cables.iter_mut().flatten().find(|c| c.to == to) {
+            Some(c) => {
+                c.trim = trim.clamp(-1.0, 1.0);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The cable out of `from`.
+    pub fn cable_from(&self, from: CvSource) -> Option<RackCvCable> {
+        self.cables[from.index()]
+    }
+
+    /// The cable into `to`.
+    pub fn cable_into(&self, to: ParamRef) -> Option<RackCvCable> {
+        self.cables.iter().flatten().find(|c| c.to == to).copied()
+    }
+
+    /// The cables, by output ([`CvSource::index`]).
+    pub fn slots(&self) -> &[Option<RackCvCable>; CvSource::COUNT] {
+        &self.cables
+    }
+
+    pub fn cables(&self) -> impl Iterator<Item = &RackCvCable> {
+        self.cables.iter().flatten()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cables.iter().all(Option::is_none)
+    }
+
+    /// Keeps only the cables for which `keep` is true.
+    pub fn retain(&mut self, mut keep: impl FnMut(&RackCvCable) -> bool) {
+        for slot in &mut self.cables {
+            if slot.is_some_and(|c| !keep(&c)) {
+                *slot = None;
+            }
+        }
     }
 }
 

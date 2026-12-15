@@ -36,7 +36,7 @@
 //! # Modulation
 //!
 //! ORB-LFO2000 (`lfo.rs`, [`LfoUnitSettings`]) runs two LFOs whose CV outputs are patched
-//! with cables ([`CvPatch`] in [`RackSettings::cv`]) into the controls of the
+//! with cables ([`RackCvPatch`] in [`RackSettings::cv`]) into the controls of the
 //! registry. Per control block of [`LFO_BLOCK`] samples (a grid from the start of the
 //! render) the rack computes the LFOs, builds an effective copy of the settings with
 //! [`params::apply_cv`] on each patched control (the user's settings are never written), and
@@ -86,9 +86,10 @@ pub use classcomp::{
     CLASSCOMP_KEY_HZ, CLASSCOMP_RATIO_INF, CLASSCOMP_SOFT_KNEE_DB, ClassCompSettings, KeySource,
 };
 pub use lfo::{
-    CV_DEFAULT_TRIM, CvCable, CvOutput, CvPatch, LFO_BLOCK, LFO_LAG_MAX_S, LFO_RATE_MAX_HZ,
-    LFO_RATE_MIN_HZ, LFO_SEED, LFO_SHUFFLE_MAX, LfoSettings, LfoUnitSettings, PatchError,
-    SYNC_DIVISIONS, SYNC_QUARTER, SyncDivision, TICKS_PER_BAR, Waveform,
+    CV_DEFAULT_TRIM, CvCable, CvOutput, CvPatch, CvSource, LFO_BLOCK, LFO_LAG_MAX_S,
+    LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ, LFO_SEED, LFO_SHUFFLE_MAX, LfoSettings, LfoUnitSettings,
+    PatchError, RackCvCable, RackCvPatch, SYNC_DIVISIONS, SYNC_QUARTER, SyncDivision,
+    TICKS_PER_BAR, Waveform,
 };
 use modules::{
     BitcrushModule, ClassCompModule, CompressorModule, EqModule, LfoModule, LimiterModule,
@@ -96,7 +97,7 @@ use modules::{
     SILENCE, SLICE, SaturationModule, SliceCtx, SplitterModule, StereoBuf, StereoModule,
     SubCleanModule, VinylModule, run_module,
 };
-use params::{CvHold, ParamId};
+use params::{CvHold, ParamRef};
 pub use patch::{
     DEFAULT_PATCH, MASTER_IN_KEY808, MASTER_IN_KEY909, MASTER_IN_MIX, MAX_BUFS, MAX_COPIES,
     MAX_INPUTS, MAX_MODULES, MAX_OUTPUTS, MAX_STEPS, ModuleKind, ModuleRef, NODES, PortRef,
@@ -659,23 +660,32 @@ impl Default for MasterRackSettings {
 /// The ON switches whose units delay the audio (the vinyl unit, ORB-Rotary, the limiter).
 const DELAY_SWITCH_KEYS: [&str; 3] = ["vinyl.enabled", "rotary.enabled", "limiter.enabled"];
 
-/// Per kind, whether a CV cable of `cv` drives the ON switch of its instance #1 (the cables
-/// address bank 0, [`RackSettings::cv`]), for the kinds that delay the audio. Such a module
-/// stays in the path while the cable switches it off (its dry signal goes through the same
-/// delay), so a cable never moves the timeline: the rack's latency, the sidechain key's delay
-/// and the export's compensation stay put (docs/modular_rack.md 5.3).
-fn on_cabled(cv: &CvPatch) -> [bool; ModuleKind::COUNT] {
-    let mut cabled = [false; ModuleKind::COUNT];
+/// Per kind and instance, whether a CV cable of `cv` drives the instance's ON switch, for the
+/// kinds that delay the audio. Such a module stays in the path while the cable switches it
+/// off (its dry signal goes through the same delay), so a cable never moves the timeline: the
+/// rack's latency, the sidechain key's delay and the export's compensation stay put
+/// (docs/modular_rack.md 5.3).
+fn on_cabled(cv: &RackCvPatch) -> [[bool; MAX_COPIES]; ModuleKind::COUNT] {
+    let mut cabled = [[false; MAX_COPIES]; ModuleKind::COUNT];
     for c in cv.cables() {
-        let key = c.to.key();
+        let key = c.to.id().key();
         for (kind, k) in [ModuleKind::Vinyl, ModuleKind::Rotary, ModuleKind::Limiter]
             .into_iter()
             .zip(DELAY_SWITCH_KEYS)
         {
-            cabled[kind.index()] |= key == k;
+            cabled[kind.index()][c.to.inst() as usize] |= key == k;
         }
     }
     cabled
+}
+
+/// Per bank, whether a cable of `cv` goes into one of its controls.
+fn modulated_banks(cv: &RackCvPatch) -> [bool; MAX_COPIES] {
+    let mut modulated = [false; MAX_COPIES];
+    for c in cv.cables() {
+        modulated[c.to.inst() as usize] = true;
+    }
+    modulated
 }
 
 /// The timeline of a plan (docs/modular_rack.md 5.1 to 5.3): per step, whether its module is
@@ -692,7 +702,7 @@ struct Timeline {
 }
 
 impl Timeline {
-    fn new(plan: &RunPlan, banks: &[MasterRackSettings; MAX_COPIES], cv: &CvPatch) -> Self {
+    fn new(plan: &RunPlan, banks: &[MasterRackSettings; MAX_COPIES], cv: &RackCvPatch) -> Self {
         let cabled = on_cabled(cv);
         let mut t = Timeline {
             in_path: [false; MAX_STEPS],
@@ -712,7 +722,7 @@ impl Timeline {
             }
             let in_path = m.kind.in_path(
                 &banks[m.inst as usize],
-                m.inst == 0 && cabled[m.kind.index()],
+                cabled[m.kind.index()][m.inst as usize],
             );
             t.in_path[s] = in_path;
             t.at_input[s] = a;
@@ -822,8 +832,8 @@ impl Default for RotaryMeter {
     }
 }
 
-/// One ORB-LFO2000's outputs ([`MasterRackMeters::lfo`], `lfo_sum` and `cv`). Only #1 has
-/// cables in part 1 ([`RackSettings::cv`]).
+/// One ORB-LFO2000's outputs ([`MasterRackMeters::lfo`], `lfo_sum` and `cv`): `cv` by its own
+/// output jack ([`CvOutput::index`]), the cables out of this instance ([`RackSettings::cv`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LfoMeter {
     pub out: [f32; 2],
@@ -844,7 +854,8 @@ impl Default for LfoMeter {
 /// A modulated control in [`MasterRackMeters::cv`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CvMeter {
-    pub to: ParamId,
+    /// The control and its instance.
+    pub to: ParamRef,
     /// The effective value's position on the control's curve (0.0 to 1.0).
     pub norm: f32,
 }
@@ -1814,10 +1825,10 @@ pub struct MasterRack {
     /// The samples left in the current control block (0: a block starts with the next sample).
     ctl_left: usize,
     /// The effective banks of the current control block, when cables are plugged, and the
-    /// cables they were made with (which say what is in the path until the next block, as
-    /// the fixed chain's effective copy did).
+    /// live cables they were made with (which say what is in the path until the next block,
+    /// as the fixed chain's effective copy did).
     eff: [MasterRackSettings; MAX_COPIES],
-    eff_cv: CvPatch,
+    eff_cv: RackCvPatch,
     eff_valid: bool,
     /// Whether the transport played in the last call (play from the start resets the LFOs).
     was_playing: bool,
@@ -1847,7 +1858,7 @@ impl Default for MasterRack {
             song_ticks: 0.0,
             ctl_left: 0,
             eff: settings.banks,
-            eff_cv: settings.cv,
+            eff_cv: RackCvPatch::default(),
             eff_valid: false,
             was_playing: false,
             plan: RunPlan::default(),
@@ -1933,14 +1944,19 @@ impl MasterRack {
         }
     }
 
-    /// Takes new settings. Within a control block with cables, bank #1 keeps the block's
-    /// effective copy until the next block (at most [`LFO_BLOCK`] samples), as the fixed chain
-    /// always did for a settings change; the cables only modulate bank #1, so the effective
-    /// copies of the other banks are the new banks at once (a module coming in with a plan
-    /// change runs with its new bank from its first sample).
+    /// Takes new settings. Within a control block with cables, a bank a cable modulates keeps
+    /// the block's effective copy until the next block (at most [`LFO_BLOCK`] samples), as the
+    /// fixed chain always did for a settings change; the effective copies of the other banks
+    /// are the new banks at once (a module coming in with a plan change runs with its new bank
+    /// from its first sample).
     fn take_settings(&mut self, s: &RackSettings) {
         self.settings = *s;
-        self.eff[1..].copy_from_slice(&s.banks[1..]);
+        let modulated = modulated_banks(&self.eff_cv);
+        for (i, eff) in self.eff.iter_mut().enumerate() {
+            if !modulated[i] {
+                *eff = s.banks[i];
+            }
+        }
     }
 
     /// Whether a plan change waits for its duck.
@@ -1956,10 +1972,13 @@ impl MasterRack {
         self.take_settings(&u.settings);
         for m in self.plan.modules() {
             if entering & (1 << m.node()) != 0 {
+                // an ORB-LFO2000's reset forgets its cables' inputs too (`LfoModule::reset`);
+                // the LFOs that stay keep their state and their cables
                 self.slots.reset(m);
-                if m == ModuleRef::new(ModuleKind::Lfo, 0) {
-                    // its cables start over too
-                    self.eff_valid = false;
+                if m.kind == ModuleKind::Lfo {
+                    // it starts on the panel's controls of its bank
+                    let i = m.inst as usize;
+                    self.slots.lfo[i].settings = self.settings.banks[i].lfo;
                 }
             }
         }
@@ -1976,12 +1995,7 @@ impl MasterRack {
         if !s.active {
             return 0;
         }
-        let cv = if self.patched() {
-            s.cv
-        } else {
-            CvPatch::default()
-        };
-        Timeline::new(&self.plan, &s.banks, &cv).latency
+        Timeline::new(&self.plan, &s.banks, &self.live_cv()).latency
     }
 
     /// Reset all internal filter memories, delay lines, envelopes and meters (every module's
@@ -2031,10 +2045,22 @@ impl MasterRack {
         }
     }
 
-    /// Whether the CV cables run: there are some, and ORB-LFO2000 #1, whose outputs they leave,
-    /// is in the rack.
+    /// Whether a cable is live: the ORB-LFO2000 instance it leaves is in the rack.
+    fn is_live(&self, c: &RackCvCable) -> bool {
+        self.plan
+            .contains(ModuleRef::new(ModuleKind::Lfo, c.from.inst()))
+    }
+
+    /// Whether the CV cables run: some cable is live.
     fn patched(&self) -> bool {
-        !self.settings.cv.is_empty() && self.plan.lfos().first() == Some(&0)
+        self.settings.cv.cables().any(|c| self.is_live(c))
+    }
+
+    /// The live cables (docs/modular_rack.md 7.3).
+    fn live_cv(&self) -> RackCvPatch {
+        let mut cv = self.settings.cv;
+        cv.retain(|c| self.is_live(c));
+        cv
     }
 
     /// Starts a control block `offset` samples into the call: the LFOs' outputs, and with
@@ -2046,50 +2072,70 @@ impl MasterRack {
             let per_sample = self.song_tempo as f64 * crate::seq::TEMPO_STEP / 64.0;
             ticks += offset as f64 * per_sample;
         }
-        let mut out1 = [0.0; 2];
+        // the live cables, and the banks they modulate: an LFO whose bank a cable modulates
+        // runs on the last block's effective controls, the others on the panel's
+        let live = if patched {
+            self.live_cv()
+        } else {
+            RackCvPatch::default()
+        };
+        let modulated = modulated_banks(&live);
+        let mut outs = [[0.0; 2]; MAX_COPIES];
         for &inst in self.plan.lfos() {
             let i = inst as usize;
             let lfo = &mut self.slots.lfo[i];
-            if !(patched && i == 0) {
+            if !modulated[i] {
                 lfo.settings = self.settings.banks[i].lfo;
             }
             let out = lfo.step(ticks);
             let meter = &mut self.meters.modules.lfo[i];
             meter.out = out.map(|v| v as f32);
             meter.sum = CvOutput::SUM.value(out) as f32;
-            if i == 0 {
-                out1 = out;
-            }
+            meter.cv = [None; CvOutput::COUNT];
+            outs[i] = out;
         }
-        let cv_meters = &mut self.meters.modules.lfo[0].cv;
         if patched {
-            let base = self.settings.banks[0];
-            let mut eff = self.settings.banks;
-            let lfo = &mut self.slots.lfo[0];
-            for (i, slot) in self.settings.cv.slots().iter().enumerate() {
-                if lfo.cv_cables[i].map(|c| (c.from, c.to)) != slot.map(|c| (c.from, c.to)) {
-                    // a new cable (or none): its input starts fresh
-                    lfo.cv_hold[i].reset();
-                }
-                lfo.cv_cables[i] = *slot;
-                cv_meters[i] = slot.map(|c| {
-                    let cv = c.from.value(out1);
-                    let v = params::apply_cv(&base, c.to, cv, c.trim as f64, &mut lfo.cv_hold[i]);
-                    let p = c.to.param();
-                    p.set(&mut eff[0], v);
-                    CvMeter {
-                        to: c.to,
-                        norm: p.get_norm(&eff[0]) as f32,
+            // each cable from its LFO's outputs into its instance's bank (7.3), by the CV rule
+            // on the panel's position in that bank
+            let base = &self.settings.banks;
+            let mut eff = *base;
+            for &inst in self.plan.lfos() {
+                let i = inst as usize;
+                let lfo = &mut self.slots.lfo[i];
+                let cv_meters = &mut self.meters.modules.lfo[i].cv;
+                let slots = &live.slots()[i * CvOutput::COUNT..(i + 1) * CvOutput::COUNT];
+                for (j, slot) in slots.iter().enumerate() {
+                    if lfo.cv_cables[j].map(|c| (c.from, c.to)) != slot.map(|c| (c.from, c.to)) {
+                        // a new cable (or none): its input starts fresh
+                        lfo.cv_hold[j].reset();
                     }
-                });
+                    lfo.cv_cables[j] = *slot;
+                    cv_meters[j] = slot.map(|c| {
+                        let cv = c.from.out().value(outs[i]);
+                        let b = c.to.inst() as usize;
+                        let id = c.to.id();
+                        let v =
+                            params::apply_cv(&base[b], id, cv, c.trim as f64, &mut lfo.cv_hold[j]);
+                        let p = id.param();
+                        p.set(&mut eff[b], v);
+                        CvMeter {
+                            to: c.to,
+                            norm: p.get_norm(&eff[b]) as f32,
+                        }
+                    });
+                }
             }
             self.set_filters(&eff, false);
-            self.slots.lfo[0].settings = eff[0].lfo;
+            for &inst in self.plan.lfos() {
+                let i = inst as usize;
+                if modulated[i] {
+                    self.slots.lfo[i].settings = eff[i].lfo;
+                }
+            }
             self.eff = eff;
-            self.eff_cv = self.settings.cv;
+            self.eff_cv = live;
             self.eff_valid = true;
         } else {
-            *cv_meters = [None; CvOutput::COUNT];
             self.eff_valid = false;
         }
         self.ctl_left = LFO_BLOCK;
@@ -2199,10 +2245,12 @@ impl MasterRack {
                 // the cables were just plugged: a control block starts now, the LFOs with the
                 // panel's controls
                 self.ctl_left = 0;
-                let lfo = &mut self.slots.lfo[0];
-                lfo.settings = self.settings.banks[0].lfo;
-                // every cable is new: no switch or step state from an earlier patch
-                lfo.forget_cables();
+                for &inst in self.plan.lfos() {
+                    let lfo = &mut self.slots.lfo[inst as usize];
+                    lfo.settings = self.settings.banks[inst as usize].lfo;
+                    // every cable is new: no switch or step state from an earlier patch
+                    lfo.forget_cables();
+                }
             }
             let mut o = 0;
             while o < n {
@@ -2250,7 +2298,7 @@ impl MasterRack {
             ..
         } = self;
         // the panel's banks without cables running, else the control block's with its cables
-        let none = CvPatch::default();
+        let none = RackCvPatch::default();
         let (banks, cv) = if effective {
             (&*eff, &*eff_cv)
         } else {

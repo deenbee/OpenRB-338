@@ -688,15 +688,95 @@ instancia) no cuesta nada más que su tamaño (unos cientos de bytes por banco).
   (por control), `inst` elige el banco. `ParamRef::key` / `ParamRef::from_key` imprimen y leen
   la forma con `#n`.
 
+**Implementado (task-205,** `master_rack/params.rs`**).** Como arriba, con estas precisiones:
+
+- Los campos de `ParamRef` son privados (`id()`, `inst()`): `ParamRef::new(id, inst)` da
+  `None` fuera de `Unit::copies` (4, o 1 para `Unit::Input`), así un `ParamRef` nunca apunta a
+  un banco que no existe ni a `input#2.trim_db`. `ParamRef::first(id)` (y `From<ParamId>`) es
+  la instancia #1. `ParamRef::get`/`set` leen y escriben `banks[inst]`.
+- La clave se escribe con `Display` (`ParamRef::key` da un `String`, fuera del hilo de audio).
+  El número de `#n` es un solo dígito de 1 a 4; la unidad de la clave tiene que ser la del
+  control. `docs/master_rack.md` 3b tiene la lista de lo que se rechaza.
+- `params::refs()` y `params::refs_of(unit, inst)` recorren las instancias; el test de
+  cobertura (`every_control_of_every_instance_has_a_key_and_reaches_its_bank`) prueba cada
+  control de cada instancia: 549 claves únicas que se leen de vuelta, las 138 de #1 las de
+  `FROZEN_KEYS`, y que los controles de la instancia `n` escriben solo el banco `n` y alcanzan
+  todos sus campos (salvo `NOT_CV_TARGETS`, y `input_trim_db` fuera del banco 1, que no lee
+  nadie: MASTER IN lee el banco 1).
+
 ### 7.3 CV por instancia [D]
 
 - Salidas: `CvOutput` por instancia de `Lfo`. Claves: `lfo1.out1` (instancia 1, como hoy) y
   `lfo#2.lfo1.out1` para la #2.
-- `CvPatch` pasa a `[Option<CvCable>; MAX_COPIES * CvOutput::COUNT]` (68 huecos, uno por
-  salida), con `CvCable { from: (inst, CvOutput), to: ParamRef, trim }`; sigue siendo uno por
-  salida y uno por entrada, y `Copy`. Un `CvHold` por hueco.
+- ~~`CvPatch` pasa a `[Option<CvCable>; MAX_COPIES * CvOutput::COUNT]` (68 huecos, uno por
+  salida), con `CvCable { from: (inst, CvOutput), to: ParamRef, trim }`~~ **Reemplazado por
+  task-205** (ver "Implementado" abajo): el `CvPatch` del panel queda como está y el rack usa
+  un tipo nuevo, `RackCvPatch` de 68 huecos con `RackCvCable { from: CvSource, to: ParamRef,
+  trim }`. Lo demás vale: uno por salida y uno por entrada, `Copy`, un `CvHold` por hueco.
 - La copia efectiva de cada bloque de control copia los cuatro bancos (unos pocos KB) y aplica
   `apply_cv(&banks[inst], id, ...)` y `Param::set(&mut eff.banks[inst], v)` por cable.
+
+**Implementado (task-205,** `master_rack/lfo.rs`**,** `master_rack.rs`**).** Diferencias y
+precisiones:
+
+- **El `CvPatch` del panel no cambia; el rack tiene uno nuevo.** `CvPatch` y `CvCable` (17
+  huecos, salidas de ORB-LFO2000 #1 hacia controles #1) siguen siendo lo que edita orb-ui y
+  guardan el `.rbr` v2 y `ui.toml` (`MasterRackSettings::cables`). `RackSettings::cv` es un
+  `RackCvPatch`: `[Option<RackCvCable>; 68]`, con `RackCvCable { from: CvSource, to: ParamRef,
+  trim }` y `CvSource { inst, out: CvOutput }` (el hueco es `inst · 17 + out`). Sigue siendo
+  uno por salida y uno por entrada, y `Copy`; `plug`, `unplug_*`, `set_trim`, `cable_*` como
+  los del `CvPatch`, más `retain`. `RackSettings::from_panel` pasa los cables del panel con
+  instancia #1 (`RackCvPatch::from_panel`, `From<CvCable>`). Por qué: cambiar `CvCable` en el
+  lugar obliga a reescribir los jacks, los colores y los lectores de orb-ui y del `.rbr`, que
+  son de task-206/207; con dos tipos esas tareas pasan al de 68 cuando la UI y el archivo
+  tengan instancias.
+- **Claves de las salidas**: `CvSource::key`/`Display` y `CvSource::from_key`: `lfo1.out1` y
+  `sum` para la #1, `lfo#2.lfo1.out1` y `lfo#2.sum` para la #2; `lfo#1.sum` se lee como `sum`.
+- **Un cable corre mientras la instancia de ORB-LFO2000 de la que sale está en el rack**
+  (antes: todos los cables, mientras ORB-LFO2000 #1 estaba). Uno que sale de una instancia
+  ausente no hace nada (ni muestras, ni medidor, ni la línea de tiempo de 5.3), y vuelve a
+  correr cuando la instancia entra.
+- **El bloque de control**: cada ORB-LFO2000 del plan da sus dos salidas; después cada cable
+  vivo, por hueco, aplica `apply_cv(&banks[to.inst], to.id, ...)` y escribe
+  `eff[to.inst]`. El `CvHold` de cada cable está en el módulo de la instancia de la que sale
+  (`LfoModule::cv_hold`, uno por salida), así que un ORB-LFO2000 que entra empieza con sus
+  entradas frescas.
+- **Qué banco espera un bloque** (generaliza la regla de la parte 1, sección 11): un banco al
+  que entra algún cable vivo es "modulado". Un banco modulado conserva la copia efectiva del
+  bloque hasta el bloque siguiente cuando llegan ajustes nuevos (a lo sumo `LFO_BLOCK`
+  muestras), y su ORB-LFO2000 corre con los controles efectivos del bloque anterior (así un
+  cable de un LFO a sus propios controles actúa un bloque después, como siempre); los bancos
+  no modulados toman los ajustes nuevos en el acto. En la parte 1 todos los cables iban al
+  banco 1, así que la regla da lo mismo que antes: la equivalencia de la sección 9 sigue bit
+  a bit.
+- **Un ORB-LFO2000 que entra al rack** empieza solo: su hueco se resetea (las LFO, y el estado
+  de las entradas de sus cables) y toma los controles del panel de su banco; sus cables corren
+  desde el bloque de control siguiente. Los ORB-LFO2000 que siguen en el rack conservan su
+  estado, sus cables y la rejilla de bloques (6.4): insertar la #2 mientras la #1 modula no
+  cambia nada de la #1 (test `inserting_an_lfo_keeps_the_running_lfos_state`). La parte 1
+  hacía `eff_valid = false` cuando entraba la #1; con una sola fuente era lo mismo (sin la #1
+  no había cables vivos), pero con varias habría reseteado las que siguen.
+- **Cuando los cables empiezan** (`eff_valid` falso: recién enchufados después de un tramo sin
+  cables vivos, o al empezar a renderizar) todos los ORB-LFO2000 del plan toman los controles
+  del panel y olvidan el estado de sus entradas, como hacía la #1; ninguno tenía cables vivos
+  antes, así que no se pierde nada.
+- **La línea de tiempo** (5.3): un cable vivo sobre el ON de la instancia `n` de ORB-Vinyl,
+  ORB-Rotary u ORB-LIMAX deja **esa** instancia en el camino (`on_cabled` por tipo e
+  instancia).
+- **Quitar un módulo** (`RackSettings::remove`) quita los cables que entran a los controles de
+  **esa** instancia y, si es un ORB-LFO2000, los que salen de **esa** instancia; los de las
+  otras copias quedan.
+- **Medidores**: `ModuleMeters::lfo[i].cv` lleva, por salida de la instancia `i`, el control
+  de su cable (`CvMeter::to`, ahora un `ParamRef`) y su posición efectiva. Los campos de
+  siempre (`MasterRackMeters::cv`) son los de la instancia de número más bajo en el rack.
+  orb-ui dibuja el anillo solo para los controles de la instancia #1 (su panel es el banco 1).
+- Tests: `the_outputs_of_every_instance_and_their_keys`,
+  `the_rack_patch_takes_one_cable_per_output_and_input_of_every_instance`
+  (`master_rack/lfo/tests.rs`); `a_cable_drives_the_control_of_its_instance_only` (dos ORB-EQ1
+  y dos ORB-LFO2000: el cable de la #2 mueve solo `eff[1]`, con trims opuestos las dos
+  ganancias son opuestas, un cable de una instancia ausente da las mismas muestras que sin
+  cable), `a_cable_on_an_instances_on_switch_keeps_it_in_the_path` y
+  `remove_takes_the_cv_cables_of_that_instance_only` (`master_rack/patch/tests.rs`).
 
 ### 7.4 Migración [U que v1/v2 suenen igual (task-201 punto 1); D cómo]
 
@@ -919,11 +999,12 @@ nombradas):
   `RackSettings::from_panel` los pasa a `RackSettings::active` y `RackSettings::cv` (y deja
   los del banco 0 en `false` y vacío), y el motor no los lee de los bancos. Así orb-ui y el
   `.rbr` v2 no cambian aquí; salen con task-206/207 (3.1).
-- **CV solo para la instancia #1**: `cv` es el `CvPatch` de hoy, las salidas de ORB-LFO2000 #1
-  hacia controles del banco 1, y los cables solo actúan si ORB-LFO2000 #1 está en el rack.
-  El direccionamiento por instancia es de task-205 (7.3). Quitar un módulo #1 quita los cables
-  de CV que llegan a su unidad (y todos si es ORB-LFO2000 #1); quitar otra instancia no toca
-  cables (no los tiene todavía).
+- **CV solo para la instancia #1** (cerrado por task-205, 7.3): `cv` era el `CvPatch` de hoy,
+  las salidas de ORB-LFO2000 #1 hacia controles del banco 1, y los cables solo actuaban si
+  ORB-LFO2000 #1 estaba en el rack. Quitar un módulo #1 quitaba los cables de CV que llegaban
+  a su unidad (y todos si era ORB-LFO2000 #1); quitar otra instancia no tocaba cables. Desde
+  task-205 `cv` es un `RackCvPatch` por instancia y quitar cualquier instancia quita sus
+  cables.
 - **`ModuleKind` incluye `MasterIn` y `MasterOut`** (13 tipos, `ModuleKind::COUNT`), con
   instancia 0 y `is_fixed`; METERS no es un paso: lo mide MASTER OUT. `MAX_STEPS` = 26 (24 +
   MASTER IN + MASTER OUT) y `MAX_INPUTS` = 1 hasta que el Mixer traiga sus cuatro entradas
@@ -959,7 +1040,8 @@ nombradas):
   siempre la cadena fija con un cambio de ajustes; también con un cambio de plan, cuyo
   módulo nuevo #1 corre esas muestras dentro de la subida del *duck*. Los cables solo
   modulan el banco #1, así que las copias efectivas de los bancos #2 a #4 pasan a ser los
-  bancos nuevos en el acto (`MasterRack::take_settings`).
+  bancos nuevos en el acto (`MasterRack::take_settings`). task-205 lo generaliza a cualquier
+  banco al que entre un cable (7.3).
 - **El reset de un módulo que entra** corre en el hilo de audio. El de por defecto arma el
   módulo en la pila y lo mueve: a lo sumo 8960 bytes (ORB-Vinyl; ORB-Rotary 4440, ORB-LIMAX
   2520, los demás menos de 1,3 KiB), lo que la cadena fija ya arma ahí cuando se enciende un
@@ -974,7 +1056,8 @@ nombradas):
   resetea su banco (lo decide la UI, task-207).
 - **Medidores**: `MasterRackMeters::modules` (`ModuleMeters`) lleva por instancia la reducción
   de ganancia de los compresores y del limitador, el pico del F38-BCSH, el giro del vinilo,
-  el rotativo y las salidas de cada ORB-LFO2000 (los medidores de CV, en la #1). Los campos de
+  el rotativo y las salidas de cada ORB-LFO2000 (los medidores de CV, en la #1 hasta task-205;
+  desde entonces en cada instancia, 7.3). Los campos de
   siempre salen de la instancia de número más bajo que está en el rack, y de su valor por
   defecto si no hay ninguna.
 
@@ -1012,7 +1095,8 @@ lista congelada en `master_rack/params/tests.rs` y `no_alloc` de orb-player.
 - Registro: `Unit::Mixer` (clave `mixer`, placa `MIXER`) con `mixer.ch1.level_db` (−60 a +6
   dB, lineal), `mixer.ch1.pan` (−1 a 1, lineal), ... `mixer.ch4.pan`, etiquetas `1 LEVEL`,
   `1 PAN`, ...; agregadas al final de la tabla y de `FROZEN_KEYS`. Un cable de CV puede ir a
-  ellas como a cualquier control (banco 1, el Mixer #1, como el resto de la parte 1).
+  ellas como a cualquier control (banco 1, el Mixer #1, como el resto de la parte 1; desde
+  task-205 también a las de las otras copias, `mixer#2.ch1.pan`, 7.2).
 - **Compensación** (5.1): `Timeline` guarda por paso y por entrada `d = A − L_in` (0 sin
   cable) y se la pasa al módulo en `SliceCtx::in_delay`. Solo el Mixer la usa: un módulo de una
   entrada tiene siempre `d = 0`. La llave de ORB-ClassComp sigue esperando `A` (5.2), que con

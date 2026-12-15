@@ -203,7 +203,11 @@ macro_rules! meter_bits {
             match c {
                 None => v.push(u64::MAX),
                 Some(c) => {
-                    v.push(c.to.index() as u64);
+                    // the control by its key in today's table (the frozen copy's or a
+                    // `ParamRef`'s)
+                    let to = params::ParamRef::from_key(&c.to.key()).expect("a control");
+                    v.push(to.id().index() as u64);
+                    v.push(u64::from(to.inst()));
                     v.push(u64::from(c.norm.to_bits()));
                 }
             }

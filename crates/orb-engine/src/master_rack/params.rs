@@ -8,6 +8,11 @@
 //! table it never changes. A [`ParamId`] is only a runtime handle (an index into the table)
 //! and is never stored.
 //!
+//! With several copies of a module (task-205, docs/modular_rack.md 7), a control of one copy
+//! is a [`ParamRef`]: the row and the instance, whose bank (`RackSettings::banks[inst]`) it
+//! reads and writes. Instance #1 keeps the table's key; instance `n` > 1 is
+//! `<unit>#n.<control>` (`eq#2.band3.freq`).
+//!
 //! [`apply_cv`] is the CV input rule of task-191: a continuous control moves by
 //! `cv * trim` of its whole range, in its own curve, clamped; a switch toggles while
 //! `cv * trim` is above [`CV_SWITCH_ON`] and comes back below [`CV_SWITCH_OFF`]; a stepped
@@ -22,7 +27,7 @@
 use super::lfo::{LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ, LFO_SHUFFLE_MAX, SYNC_DIVISIONS, Waveform};
 use super::{
     AUTO_MAX_S, AUTO_MIN_S, CLASSCOMP_RATIO_INF, Cartridge, CrushMode, EqTarget, KeySource,
-    MIXER_MAX_DB, MIXER_OFF_DB, MasterRackSettings, RotorSpeed,
+    MAX_COPIES, MIXER_MAX_DB, MIXER_OFF_DB, MasterRackSettings, RotorSpeed,
 };
 
 /// The Master Rack's units, top to bottom.
@@ -98,6 +103,15 @@ impl Unit {
             Unit::ClassComp => "ORB-ClassComp",
             Unit::Limiter => "ORB-LIMAX",
             Unit::Mixer => "MIXER",
+        }
+    }
+
+    /// How many instances its controls have (docs/modular_rack.md 7.2): one for INPUT, whose
+    /// trim is MASTER IN's (task-212), [`MAX_COPIES`] for the units of the movable modules.
+    pub fn copies(self) -> usize {
+        match self {
+            Unit::Input => 1,
+            _ => MAX_COPIES,
         }
     }
 }
@@ -322,6 +336,117 @@ pub fn ids() -> impl Iterator<Item = ParamId> {
 /// The controls of `unit`, in the order of the table (the order of its jacks).
 pub fn ids_of(unit: Unit) -> impl Iterator<Item = ParamId> {
     ids().filter(move |id| id.param().unit == unit)
+}
+
+/// A control of one module instance (docs/modular_rack.md 7.1, 7.2): the row of the table
+/// ([`ParamId`]) and the instance (0 to [`MAX_COPIES`] - 1, `#1` to `#4`), which picks the
+/// bank (`RackSettings::banks[inst]`). Like a [`ParamId`] it is valid in this build only:
+/// store its [`key`](Self::key).
+///
+/// Keys: instance #1 keeps the control's key (`eq.band3.freq`, the frozen keys of `.rbr`
+/// versions 1 and 2 and `ui.toml`); instance `n` = 2 to 4 is `<unit>#n.<control>`
+/// (`eq#2.band3.freq`). `eq#1.band3.freq` reads as `eq.band3.freq` and is never written.
+/// `input.trim_db` has one instance (MASTER IN's, task-212).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ParamRef {
+    id: ParamId,
+    inst: u8,
+}
+
+impl ParamRef {
+    /// Control `id` of instance `inst` (0 is #1); `None` past the unit's
+    /// [`copies`](Unit::copies).
+    pub fn new(id: ParamId, inst: u8) -> Option<ParamRef> {
+        (usize::from(inst) < id.param().unit.copies()).then_some(ParamRef { id, inst })
+    }
+
+    /// Control `id` of instance #1: every control has one.
+    pub const fn first(id: ParamId) -> ParamRef {
+        ParamRef { id, inst: 0 }
+    }
+
+    pub fn id(self) -> ParamId {
+        self.id
+    }
+
+    /// The instance: 0 is #1.
+    pub fn inst(self) -> u8 {
+        self.inst
+    }
+
+    pub fn param(self) -> &'static Param {
+        self.id.param()
+    }
+
+    /// The control's value in its instance's bank of `banks`.
+    pub fn get(self, banks: &[Settings; MAX_COPIES]) -> f64 {
+        self.param().get(&banks[self.inst as usize])
+    }
+
+    /// Writes the control in its instance's bank of `banks` ([`Param::set`]).
+    pub fn set(self, banks: &mut [Settings; MAX_COPIES], value: f64) {
+        self.param().set(&mut banks[self.inst as usize], value);
+    }
+
+    /// The stable key: `eq.band3.freq` for #1, `eq#2.band3.freq` for #2.
+    pub fn key(self) -> String {
+        self.to_string()
+    }
+
+    /// The control with this key; `<unit>#1.<control>` is `<unit>.<control>`.
+    pub fn from_key(key: &str) -> Option<ParamRef> {
+        let Some((unit, tail)) = key.split_once('#') else {
+            return ParamId::from_key(key).map(ParamRef::first);
+        };
+        let (n, rest) = tail.split_once('.')?;
+        let inst = instance_number(n)?;
+        let i = PARAMS.iter().position(|p| {
+            p.unit.key() == unit
+                && p.key
+                    .strip_prefix(unit)
+                    .and_then(|r| r.strip_prefix('.'))
+                    .is_some_and(|r| r == rest)
+        })?;
+        ParamRef::new(ParamId(i as u16), inst)
+    }
+}
+
+impl From<ParamId> for ParamRef {
+    /// Instance #1.
+    fn from(id: ParamId) -> Self {
+        ParamRef::first(id)
+    }
+}
+
+impl std::fmt::Display for ParamRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let p = self.param();
+        if self.inst == 0 {
+            return f.write_str(p.key);
+        }
+        let unit = p.unit.key();
+        // the table's keys all start with `<unit>.` (the table test)
+        write!(f, "{unit}#{}{}", self.inst + 1, &p.key[unit.len()..])
+    }
+}
+
+/// The instance of the number `n` of a key's `#n` (one digit, 1 to [`MAX_COPIES`]): 0 for 1.
+pub(super) fn instance_number(n: &str) -> Option<u8> {
+    match n.as_bytes() {
+        &[d @ b'1'..=b'9'] if usize::from(d - b'0') <= MAX_COPIES => Some(d - b'1'),
+        _ => None,
+    }
+}
+
+/// Every control of every instance: instance by instance (#1 first), each in the order of
+/// [`params`].
+pub fn refs() -> impl Iterator<Item = ParamRef> {
+    (0..MAX_COPIES as u8).flat_map(|inst| ids().filter_map(move |id| ParamRef::new(id, inst)))
+}
+
+/// The controls of instance `inst` of `unit` (none past its [`copies`](Unit::copies)).
+pub fn refs_of(unit: Unit, inst: u8) -> impl Iterator<Item = ParamRef> {
+    ids_of(unit).filter_map(move |id| ParamRef::new(id, inst))
 }
 
 /// The state a CV input keeps between calls of [`apply_cv`]: whether its switch is toggled,

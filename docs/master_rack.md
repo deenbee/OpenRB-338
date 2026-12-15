@@ -334,6 +334,35 @@ es la posición del panel.
 
 El registro lo usan los cables de ORB-LFO2000 (sección 3c).
 
+**Claves por instancia** (task-205, `docs/modular_rack.md` 7). En el rack modular cada tipo
+de módulo puede tener hasta 4 copias (`MAX_COPIES`), y cada control de cada copia tiene su
+clave. La tabla no cambia (una fila por control, `ParamId`); un control de una copia es un
+`ParamRef` (la fila y la instancia, 0 a 3 para #1 a #4), que lee y escribe el banco de su
+instancia (`RackSettings::banks[inst]`, un `MasterRackSettings`; `ParamRef::get`/`set` sobre
+los cuatro bancos, `apply_cv` y `Param` sobre un banco, sin cambios).
+
+- **Instancia #1**: la clave de siempre (`eq.band3.freq`), la de `FROZEN_KEYS`, sin cambios:
+  los `.rbr` v1/v2, `ui.toml` y los cables guardados siguen valiendo.
+- **Instancia n = 2 a 4**: `<unidad>#n.<control>`: `eq#2.band3.freq`, `sub_clean#3.cutoff_hz`,
+  `lfo#2.lfo1.rate_hz`, `mixer#2.ch1.pan`, `limiter#4.ceiling_db`. `ParamRef::key` (y
+  `Display`) la escribe; `ParamRef::from_key` la lee.
+- Al leer, `eq#1.band3.freq` es `eq.band3.freq`; al escribir siempre sale `eq.band3.freq`.
+- El número es **un dígito**, de 1 a 4: `eq#0.x`, `eq#5.x`, `eq#02.x`, una unidad que no es la
+  del control (`vinyl#2.band3.freq`) o un control que no existe se rechazan (`None`).
+- `input.trim_db` es de MASTER IN (task-212, opción A) y tiene **una sola instancia**
+  (`Unit::copies` = 1): `input#2.trim_db` no existe, y el campo `input_trim_db` de los bancos
+  2 a 4 no lo usa nadie. Todas las demás unidades tienen 4 (`Unit::copies` = `MAX_COPIES`).
+- `params::refs()` da cada control de cada instancia (#1 primero, en el orden de la tabla:
+  4 × 138 − 3 = 549 claves) y `params::refs_of(unidad, inst)` los de una instancia.
+- Los tests (`master_rack/params/tests.rs`): `instance_keys_print_and_parse` (imprimir, leer,
+  `#1`, los rechazos) y `every_control_of_every_instance_has_a_key_and_reaches_its_bank`, el
+  test de cobertura extendido: cada clave de cada instancia es única y se lee de vuelta, las de
+  #1 son las congeladas, y los controles de la instancia `n` escriben solo el banco `n` y
+  alcanzan cada campo de ese banco salvo las exclusiones (y `input_trim_db` fuera del banco 1).
+
+Las salidas de CV también llevan instancia (`CvSource`, 3c y `docs/modular_rack.md` 7.3):
+`lfo1.out1` para ORB-LFO2000 #1, `lfo#2.lfo1.out1`, `lfo#2.sum` para la #2.
+
 ## 3c. ORB-LFO2000 y la modulación por CV (`master_rack/lfo.rs`, task-194)
 
 La unidad de la decisión task-191: arriba del rack, debajo de los medidores. **No procesa

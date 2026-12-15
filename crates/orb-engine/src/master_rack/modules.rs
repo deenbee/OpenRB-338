@@ -329,7 +329,7 @@ pub struct LfoModule {
     /// Per output jack: the state of its cable's CV input, and the cable it belongs to (a
     /// new cable starts from a fresh state).
     pub cv_hold: [CvHold; CvOutput::COUNT],
-    pub cv_cables: [Option<CvCable>; CvOutput::COUNT],
+    pub cv_cables: [Option<RackCvCable>; CvOutput::COUNT],
 }
 
 impl LfoModule {

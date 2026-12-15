@@ -8,7 +8,7 @@
 //! allocation.
 
 use super::MasterRackSettings;
-use super::lfo::{CvOutput, CvPatch, PatchError};
+use super::lfo::{CvPatch, PatchError, RackCvPatch};
 use super::params::Unit;
 
 /// Copies of one movable kind (task-201).
@@ -678,9 +678,9 @@ pub struct RackSettings {
     /// [`RackSettings::from_panel`]).
     pub banks: [MasterRackSettings; MAX_COPIES],
     pub patch: RackPatch,
-    /// The CV cables: part 1 keeps them as before, from ORB-LFO2000 #1's outputs into the
-    /// controls of the instances #1 (bank 0); per-instance addresses come with task-205.
-    pub cv: CvPatch,
+    /// The CV cables, from the outputs of any ORB-LFO2000 instance into the controls of any
+    /// instance (7.3). A cable runs while the instance it leaves is in the rack.
+    pub cv: RackCvPatch,
 }
 
 impl Default for RackSettings {
@@ -703,7 +703,7 @@ impl RackSettings {
             active: panel.active,
             banks,
             patch: RackPatch::default(),
-            cv: panel.cables,
+            cv: RackCvPatch::from_panel(&panel.cables),
         }
     }
 
@@ -722,23 +722,18 @@ impl RackSettings {
         self.patch.move_to(m, pos)
     }
 
-    /// [`RackPatch::remove`], and the CV cables of `m` come off: those into its controls and,
-    /// for ORB-LFO2000 #1, those out of its outputs (docs/modular_rack.md 4).
+    /// [`RackPatch::remove`], and the CV cables of `m` come off: those into the controls of
+    /// its instance and, for an ORB-LFO2000, those out of its outputs (docs/modular_rack.md
+    /// 4, 7.3). The cables of the other instances of its kind stay.
     pub fn remove(&mut self, m: ModuleRef) -> Result<(), PatchError> {
         self.patch.remove(m)?;
-        if m.inst == 0 {
-            let unit = m.kind.unit();
-            let lfo = m.kind == ModuleKind::Lfo;
-            for from in CvOutput::all() {
-                if self
-                    .cv
-                    .cable_from(from)
-                    .is_some_and(|c| lfo || Some(c.to.param().unit) == unit)
-                {
-                    self.cv.unplug_output(from);
-                }
-            }
-        }
+        let unit = m.kind.unit();
+        let lfo = m.kind == ModuleKind::Lfo;
+        self.cv.retain(|c| {
+            let from_it = lfo && c.from.inst() == m.inst;
+            let into_it = Some(c.to.param().unit) == unit && c.to.inst() == m.inst;
+            !(from_it || into_it)
+        });
         Ok(())
     }
 }
