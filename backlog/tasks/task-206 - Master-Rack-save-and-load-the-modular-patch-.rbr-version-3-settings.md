@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@agent-worker'
 created_date: '2026-12-12T22:41:51Z'
-updated_date: '2026-12-12T22:59:52Z'
+updated_date: '2026-12-15T00:38:11Z'
 labels:
   - ui
 milestone: m-9
@@ -54,4 +54,5 @@ The modular patch (task-204) with instance keys (task-205) must be saved and loa
 - [ ] #4 The factory presets are patches and load as before; bad entries are dropped or clamped and counted as in v2
 - [ ] #5 A version 3 file without the audio array loads with a series chain in the order of its rack array, and bad modules and audio cables are dropped and counted (test)
 - [ ] #6 docs/master_rack.md section 2 documents version 3
+- [ ] #7 The CV cables between module instances (task-205's 68-slot RackCvPatch in RackSettings::cv, keys like lfo#2.lfo1.out1 to eq#2.band3.freq) are saved and loaded in .rbr v3 and ui.toml; files with the panel's 17-slot CvPatch still load as instance #1 cables (docs/modular_rack.md 7.3)
 <!-- AC:END -->
