@@ -235,6 +235,58 @@ toca).
 ORB-Rotary encendido 40 más (`ROTARY_DELAY`). Con el rack en bypass
 es cero. `process_interleaved_i16` compensa la suma (`latency_samples`).
 
+### Los medidores master de ReBirth (task-211)
+
+Los LED master L/R del panel principal de ReBirth (`Snapshot::master_meters`, que la UI pasa a
+0..=10 LED con `meter_state` en `orb-ui/src/link.rs`) muestran lo que se oye:
+
+- **Rack en bypass:** son los del motor, byte a byte (`MixerState::master_meter`), como antes.
+- **Rack activo:** miden la salida del rack con la regla y el ritmo del original, en
+  `orb_engine::frame::MasterMeters` (el reproductor la lleva en `Audio::master_meters`):
+  - *la regla*, compartida con el motor (`update_master_meters`, `take_master_peak` en
+    `frame/mod.rs`): en cada bloque de 64 muestras el pico toma `|x|` (el bit de signo borrado)
+    de **una** muestra, la del índice de medidor del bloque (`(i + 23) & 63`, 0x10013960); cada
+    16 bloques, al empezar el bloque con `counter & 15 == 0` (la actualización del mezclador,
+    0x10013189..0x100131FD), un pico por encima de 1,0 (comparación entera de los bits) queda
+    en 1,0 y da `0x7F`, otro da `trunc(pico * 127)`, y luego el pico decae ×0,92;
+  - *el ritmo*: `Engine::meter_clock()` antes y después de cada llamada (contador de bloques,
+    índice de medidor, posición del bloque sobrante) dice qué bloques corrió el motor, dónde
+    empieza cada uno en la salida de la llamada y cuándo actualizó; `MasterMeters::follow`
+    repite esos pasos sobre la salida del rack, muestra por muestra en el mismo sitio (la de un
+    bloque parcial que cae en la llamada siguiente se toma al empezar esa llamada; un bloque que
+    termina en `Fault` no toma muestra). Con las llamadas de 1024 muestras del reproductor
+    (16 bloques enteros) no hay bloque sobrante, y la repetición sobre la misma señal da los
+    bytes del motor exactos.
+  - *el límite*: si tras un bloque parcial cuya muestra cae fuera de su llamada viene una
+    llamada de 0 muestras o una más corta que lo que queda del bloque sobrante, el motor tira
+    el resto de ese bloque (`leftover_pos` pasa a `rem <= 0`): esa muestra no sale nunca y no
+    hay nada que medir, pero el pico del motor ya la tomó del bus. `follow` lo avisa
+    (devuelve `true`) y desde ahí los medidores pueden quedar por debajo de los del motor; la
+    exactitud vale sólo sin ese caso. El reproductor no llega nunca a él (siempre llamadas de
+    1024 muestras).
+- **Escala.** El pico master del motor está en la escala del bus master en coma flotante, donde
+  1,0 es el fondo de escala int16: la salida es `trunc(clamp(x * 32768))` (`to_i16`,
+  0x10013C4E). El rack recibe `i16 / 32768` y su salida vuelve a int16 con
+  `round(clamp(y * 32768))`, así que su f32 está en la misma escala. Se mide la salida f32 del
+  rack **antes** de redondearla a int16, como el motor mide el bus antes de convertirlo: un
+  exceso por encima del fondo de escala da `0x7F` igual que en el original.
+- **Conmutar.** En bypass el estado se copia del motor después de cada llamada (y al cambiar
+  de canción), así que al encender el rack los medidores siguen desde los picos del motor y al
+  apagarlo vuelven a los del motor: no hay salto más allá del cambio de nivel que haga el rack.
+- **El sonido de previsualización** (el de arranque del mod, mensaje 58) se mezcla **después**
+  del rack y de sus medidores master (task-214, decidido el 2026-12-14), como el original lo
+  mezcla después de la canción (`SafeSoundCallback` paso 4, docs/export_state.md 8): las
+  unidades del rack no lo procesan y los medidores master no lo muestran nunca, con el rack
+  activo o en bypass (en bypass nada cambia).
+- Los medidores de canal del mezclador y los de los dispositivos siguen siendo los del motor.
+- Pruebas: `frame::tests::master_meters_follow_the_engines_timing` (la repetición sobre la propia
+  salida f32 del motor da sus bytes exactos en cada llamada, con llamadas de 1024, con tamaños
+  impares con bloque sobrante y con un `Fault`; y en el caso del límite, tras una llamada de 0
+  o de 7 muestras, `follow` avisa y queda en o por debajo del motor) y
+  `crates/orb-player/tests/master_meters.rs` (bypass = motor exacto; +6 dB de trim ≈ el doble
+  del motor y = la salida oída ±1; encender y apagar sin salto; con el rack activo el sonido de
+  previsualización no mueve los medidores y se oye tal cual sobre la salida del rack).
+
 ## 3b. Registro de parámetros y regla de CV (`master_rack/params.rs`, task-193)
 
 Cada perilla y cada interruptor de cada unidad tiene una entrada en una tabla estática

@@ -91,7 +91,7 @@ use std::sync::Arc;
 
 use orb_engine::frame::edit::PatternShape;
 use orb_engine::frame::export::REALTIME_FRAMES;
-use orb_engine::frame::{Devices, Engine, LoadRefused, MixerParams};
+use orb_engine::frame::{Devices, Engine, LoadRefused, MasterMeters, MixerParams};
 use orb_engine::master_rack::{
     MasterRack, MasterRackMeters, MasterRackSettings, RackSettings, RackUpdate,
 };
@@ -377,7 +377,9 @@ pub struct Snapshot {
     pub mixer: MixerParams,
     /// The channel meter bytes (0..127) of the last mixer update.
     pub channel_meters: [u8; 4],
-    /// The master meter bytes, left and right.
+    /// The master meter bytes, left and right: the engine's while the Master Rack is in bypass,
+    /// the rack's output by the same rule and timing while it is active
+    /// ([`orb_engine::frame::MasterMeters`]).
     pub master_meters: [u8; 2],
     /// The pattern each channel device plays (303 #1, 303 #2, 808, 909).
     pub patterns: [Option<u8>; 4],
@@ -460,6 +462,10 @@ pub struct Audio {
     /// The sidechain key of the call: the TR-808's and the TR-909's channel
     /// ([`Engine::render_keyed`]).
     key: [Box<[f32; CALL_FRAMES]>; 2],
+    /// ReBirth's master meters over what is heard: the Master Rack's output by the engine's
+    /// meter rule while the rack is active, the engine's own meters while it is in bypass
+    /// ([`Snapshot::master_meters`]).
+    master_meters: MasterMeters,
 }
 
 impl Player {
@@ -476,6 +482,7 @@ impl Player {
         let (gp, gc) = rtrb::RingBuffer::new(GARBAGE);
         let (si, so) = triple_buffer::triple_buffer(&Snapshot::default());
         let (ti, to) = triple_buffer::triple_buffer(&Tracks::default());
+        let master_meters = MasterMeters::of(&current.frame.state);
         let mut audio = Audio {
             current,
             pending: None,
@@ -496,6 +503,7 @@ impl Player {
             master_l: Box::new([0.0; CALL_FRAMES]),
             master_r: Box::new([0.0; CALL_FRAMES]),
             key: [Box::new([0.0; CALL_FRAMES]), Box::new([0.0; CALL_FRAMES])],
+            master_meters,
         };
         audio.publish();
         let player = Player {
@@ -712,6 +720,8 @@ impl Audio {
         // the song's tempo and position before this call renders, for ORB-LFO2000's sync
         let seq = &self.current.frame.seq;
         let (song_tempo, song_ticks) = (seq.globals.tempo, seq.pos);
+        // the master meters' block clock before the call, to measure the rack's output with it
+        let clock = self.current.meter_clock();
         let [k808, k909] = &mut self.key;
         self.current.render_keyed(
             &mut self.buf[..],
@@ -721,16 +731,6 @@ impl Audio {
         let faulted = self.faults() != faults;
         if faulted {
             self.buf.fill(0);
-        }
-        // the preview player, after the song (`SafeSoundCallback` step 4)
-        if self.preview_on
-            && let Some(p) = &self.preview
-        {
-            let audio = p.sample.audio();
-            self.preview_pos = mix_preview(&mut self.buf[..], audio, self.preview_pos);
-            if self.preview_pos == audio.len() {
-                self.preview_on = false;
-            }
         }
         // master rack post-master remastering: only when explicitly enabled
         if self.master_rack.settings.active {
@@ -751,6 +751,16 @@ impl Audio {
                 &mut self.master_r[..],
                 key,
             );
+            // ReBirth's master meters over the rack's output, before its int16 rounding as the
+            // engine's take the master bus before its conversion (so an over shows full scale);
+            // the 1024-frame calls leave no partial block, so no sample is ever dropped
+            let _ = self.master_meters.follow(
+                clock,
+                self.current.meter_clock(),
+                faulted,
+                &self.master_l[..],
+                &self.master_r[..],
+            );
             for i in 0..CALL_FRAMES {
                 let l = (self.master_l[i] * 32768.0)
                     .round()
@@ -760,6 +770,21 @@ impl Audio {
                     .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
                 self.buf[2 * i] = l;
                 self.buf[2 * i + 1] = r;
+            }
+        } else {
+            // in bypass the engine's own: a switch to the rack goes on from its peaks
+            self.master_meters = MasterMeters::of(&self.current.frame.state);
+        }
+        // the preview player, after the song (`SafeSoundCallback` step 4) and after the Master
+        // Rack and its master meters (task-214): the rack's units never process it and the
+        // meters never show it, as the original's meters never do
+        if self.preview_on
+            && let Some(p) = &self.preview
+        {
+            let audio = p.sample.audio();
+            self.preview_pos = mix_preview(&mut self.buf[..], audio, self.preview_pos);
+            if self.preview_pos == audio.len() {
+                self.preview_on = false;
             }
         }
         self.pos = 0;
@@ -943,6 +968,7 @@ impl Audio {
         // a plan change waiting for its duck is taken by the reset
         self.master_rack.reset();
         self.master_rack.settings.active = false;
+        self.master_meters = MasterMeters::of(&self.current.frame.state);
         self.generation += 1;
     }
 
@@ -968,7 +994,12 @@ impl Audio {
         for (m, ch) in s.channel_meters.iter_mut().zip(&f.state.channels) {
             *m = ch.meter;
         }
-        s.master_meters = f.state.master_meter;
+        // the rack's output while it is active, else the engine's (task-211)
+        s.master_meters = if self.master_rack.settings.active {
+            self.master_meters.meter
+        } else {
+            f.state.master_meter
+        };
         for (p, d) in s.patterns.iter_mut().zip(&f.devices.channels) {
             *p = d.playing_pattern();
         }

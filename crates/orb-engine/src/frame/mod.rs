@@ -837,6 +837,131 @@ fn meter_byte(x: f64, full: bool) -> u8 {
     }
 }
 
+/// The master meters of the mixer update (0x10013189..0x100131FD): per side, a peak above full
+/// scale (an integer compare of the float bits against 1.0) is clipped to 1.0 and gives `0x7F`,
+/// any other gives `trunc(peak * 127)`; then both peaks decay by 0.92.
+pub fn update_master_meters(peak: &mut [f32; 2], meter: &mut [u8; 2]) {
+    for k in 0..2 {
+        let pk = peak[k];
+        if pk.to_bits() as i32 > 1.0f32.to_bits() as i32 {
+            peak[k] = 1.0;
+            meter[k] = 0x7F;
+        } else {
+            meter[k] = meter_byte(pk as f64, false);
+        }
+    }
+    for p in peak.iter_mut() {
+        *p = st(*p as f64 * METER_DECAY as f64);
+    }
+}
+
+/// The master peak meters at the end of the mixer block (0x10013960): the block's sample at the
+/// meter index of each side, its sign cleared, replaces the peak when above it.
+pub fn take_master_peak(peak: &mut [f32; 2], l: f32, r: f32) {
+    for (p, x) in peak.iter_mut().zip([l, r]) {
+        let v = abs_bits(x);
+        if v > *p {
+            *p = v;
+        }
+    }
+}
+
+/// The engine's block clock as a render call finds or leaves it ([`Engine::meter_clock`]): what
+/// [`MasterMeters::follow`] needs to measure another signal with the master meters' timing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeterClock {
+    /// [`MixerState::counter`].
+    pub counter: u32,
+    /// [`MixerState::meter_index`].
+    pub meter_index: u16,
+    /// [`OutputState::leftover_pos`].
+    pub leftover_pos: i32,
+}
+
+/// Not in the original: the master meters' rule ([`update_master_meters`],
+/// [`take_master_peak`]) applied, with the engine's block timing, to a signal that follows the
+/// engine frame for frame, in the master bus's scale (1.0 is int16 full scale): the player's
+/// Master Rack output (docs/master_rack.md, "Los medidores master de ReBirth"). The engine's
+/// own meters stay in [`MixerState`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MasterMeters {
+    /// As [`MixerState::master_peak`].
+    pub peak: [f32; 2],
+    /// As [`MixerState::master_meter`].
+    pub meter: [u8; 2],
+    /// The meter index of the last call's partial block, whose sample lies past that call's
+    /// frames: it is taken at the start of the next call, before any later block.
+    pending: Option<u16>,
+}
+
+impl MasterMeters {
+    /// The engine's master meters as they stand, nothing pending.
+    pub fn of(state: &MixerState) -> Self {
+        MasterMeters {
+            peak: state.master_peak,
+            meter: state.master_meter,
+            pending: None,
+        }
+    }
+
+    /// Follows one render call of `l.len()` frames: `before` and `after` are the engine's clock
+    /// around the call, `faulted` says its last block ended in a [`Fault`] (no master stage),
+    /// and `l`, `r` are the call's frames of the measured signal. Each block the call ran
+    /// updates the meters when the engine's did (`counter & 15 == 0`, at the block's start)
+    /// and takes the signal at the frame where the engine took the master bus (the block's
+    /// start plus its meter index).
+    ///
+    /// Returns `true` when the last call's partial block had its sample past that call's frames
+    /// and this call does not output that frame either: a 0-frame call, or one shorter than
+    /// what is left of the leftover block. The engine drops the rest of the leftover block
+    /// then (`leftover_pos` goes to `rem <= 0`), so the sample is never output and there is
+    /// nothing to measure; the engine's own peak took it from the master bus all the same, so
+    /// from there the replay may differ from the engine's meters. The player's calls (1024
+    /// frames, 16 whole blocks) leave no partial block and never get here.
+    pub fn follow(
+        &mut self,
+        before: MeterClock,
+        after: MeterClock,
+        faulted: bool,
+        l: &[f32],
+        r: &[f32],
+    ) -> bool {
+        let n = l.len().min(r.len());
+        let lp = before.leftover_pos.max(0) as usize;
+        // the last call's partial block: the leftover's sample i is this call's frame i - lp
+        // (`mi >= lp`, as the last call ended at `lp`). A faulted call takes it like any other
+        // call; only the faulted call's own last block adds no sample, and so leaves nothing
+        // pending (a partial block is always a call's last)
+        let mut dropped = false;
+        if let Some(mi) = self.pending.take() {
+            match (mi as usize).checked_sub(lp) {
+                Some(f) if lp > 0 && f < n => take_master_peak(&mut self.peak, l[f], r[f]),
+                _ => dropped = true,
+            }
+        }
+        let blocks = after.counter.wrapping_sub(before.counter);
+        let mut pos = if lp > 0 { BLOCK - lp } else { 0 };
+        let mut mi = before.meter_index;
+        for b in 0..blocks {
+            if before.counter.wrapping_add(b) & (UPDATE_PERIOD - 1) == 0 {
+                update_master_meters(&mut self.peak, &mut self.meter);
+            }
+            mi = (mi + METER_STEP) & 63;
+            if faulted && b + 1 == blocks {
+                break;
+            }
+            let f = pos + mi as usize;
+            if f < n {
+                take_master_peak(&mut self.peak, l[f], r[f]);
+            } else {
+                self.pending = Some(mi);
+            }
+            pos += BLOCK;
+        }
+        dropped
+    }
+}
+
 impl Frame {
     pub fn new(tables: Arc<Tables>, devices: Devices) -> Self {
         Frame {
@@ -902,19 +1027,7 @@ impl Frame {
         self.state.master_target =
             st(MASTER_SCALE as f64 * t[p.master as usize] as f64 + OFFSET as f64);
         self.state.master_comp = p.comp_id == 1;
-        // 0x10013189..0x100131FD: the master meters (an integer compare of the float bits)
-        for k in 0..2 {
-            let pk = self.state.master_peak[k];
-            if pk.to_bits() as i32 > 1.0f32.to_bits() as i32 {
-                self.state.master_peak[k] = 1.0;
-                self.state.master_meter[k] = 0x7F;
-            } else {
-                self.state.master_meter[k] = meter_byte(pk as f64, false);
-            }
-        }
-        for k in 0..2 {
-            self.state.master_peak[k] = st(self.state.master_peak[k] as f64 * METER_DECAY as f64);
-        }
+        update_master_meters(&mut self.state.master_peak, &mut self.state.master_meter);
     }
 
     /// The mixer block `sub_10013444`: one block into the master buses `l` and `r`. A
@@ -1019,13 +1132,7 @@ impl Frame {
         for x in l.iter_mut().chain(r.iter_mut()) {
             *x = st(*x as f64 * m);
         }
-        // 0x10013960: the master peak meters
-        for (k, buf) in [&*l, &*r].into_iter().enumerate() {
-            let v = abs_bits(buf[mi]);
-            if v > self.state.master_peak[k] {
-                self.state.master_peak[k] = v;
-            }
-        }
+        take_master_peak(&mut self.state.master_peak, l[mi], r[mi]);
         Ok(())
     }
 }
@@ -1121,6 +1228,16 @@ impl Engine {
             key_leftover: [[0.0; BLOCK]; 2],
             fault: None,
             refused: None,
+        }
+    }
+
+    /// The block clock of the master meters as it stands between render calls (not in the
+    /// original; [`MasterMeters::follow`]).
+    pub fn meter_clock(&self) -> MeterClock {
+        MeterClock {
+            counter: self.frame.state.counter,
+            meter_index: self.frame.state.meter_index,
+            leftover_pos: self.output.leftover_pos,
         }
     }
 

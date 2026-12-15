@@ -1,6 +1,6 @@
 use std::sync::{Arc, OnceLock};
 
-use super::export::{CHUNK_FRAMES, ExportRange, chunk_sizes, frame_count};
+use super::export::{CHUNK_FRAMES, ExportRange, REALTIME_FRAMES, chunk_sizes, frame_count};
 use super::*;
 use crate::test_cell::{Rc, RefCell};
 
@@ -1299,4 +1299,114 @@ fn the_saved_blocks_are_the_live_ones_in_pattern_mode_and_the_copies_in_song_mod
     assert_eq!((m.master, m.channels[1].enabled), (7, 0));
     // a placeholder has no block
     assert!(d.channels[2].saved_block(true).is_empty());
+}
+
+/// A source of `±(k * 7 % 13) / 4` in block k, the sign alternating per sample.
+struct Over(u32);
+impl SongDevice for Over {}
+impl ChannelDevice for Over {
+    fn process(&mut self, bus: &mut Block, _ctx: &BlockContext) {
+        let a = (self.0 * 7 % 13) as f32 / 4.0;
+        for (i, x) in bus.iter_mut().enumerate() {
+            *x = if i % 2 == 0 { a } else { -a };
+        }
+        self.0 += 1;
+    }
+}
+
+/// Replays [`MasterMeters`] over the engine's own float output, call by call. Until a call
+/// drops a partial block's sample ([`MasterMeters::follow`] returns `true`) the meter bytes
+/// equal the engine's after every call, and the peaks too whenever no such sample waits for
+/// the next call; from a drop on they are at most the engine's (the engine's peak took one
+/// sample more). Returns the meters after each call and the calls that dropped a sample.
+fn follow_own_output(e: &mut Engine, sizes: &[usize]) -> (Vec<[u8; 2]>, Vec<usize>) {
+    let mut m = MasterMeters::of(&e.frame.state);
+    let mut buf = vec![0i16; 2 * MAX_FRAMES];
+    let mut seen = Vec::new();
+    let mut drops = Vec::new();
+    for (i, &n) in sizes.iter().enumerate() {
+        // the master level moves, so the meters rise and fall
+        e.frame.devices.mixer.live.master = [127, 90, 40, 0, 70, 110][i / 3 % 6];
+        let before = e.meter_clock();
+        let faults = e.fault().map_or(0, |f| f.calls);
+        e.render(&mut buf, n);
+        let faulted = e.fault().map_or(0, |f| f.calls) != faults;
+        let [l, r] = &e.out;
+        if m.follow(before, e.meter_clock(), faulted, &l[..n], &r[..n]) {
+            drops.push(i);
+        }
+        let (ms, es) = (&m, &e.frame.state);
+        if drops.is_empty() {
+            assert_eq!(ms.meter, es.master_meter, "call {i} ({n} frames)");
+            if ms.pending.is_none() {
+                assert_eq!(ms.peak, es.master_peak, "call {i} ({n} frames)");
+            }
+        } else {
+            for k in 0..2 {
+                assert!(ms.meter[k] <= es.master_meter[k], "call {i} ({n} frames)");
+                assert!(ms.peak[k] <= es.master_peak[k], "call {i} ({n} frames)");
+            }
+        }
+        seen.push(m.meter);
+    }
+    (seen, drops)
+}
+
+#[test]
+fn master_meters_follow_the_engines_timing() {
+    // the player's calls: 16 whole blocks each
+    let mut e = loud_engine();
+    let (seen, drops) = follow_own_output(&mut e, &[REALTIME_FRAMES; 60]);
+    assert!(seen.iter().any(|m| (1..0x7F).contains(&m[0])));
+    assert!(drops.is_empty());
+    // over full scale: a block-wise alternating source up to 3.0 on channel 2
+    let mut e = loud_engine();
+    e.frame.devices.channels[1] = Box::new(Over(0));
+    let (seen, drops) = follow_own_output(&mut e, &[REALTIME_FRAMES; 60]);
+    assert!(seen.iter().any(|m| m[0] == 0x7F));
+    assert!(seen.iter().any(|m| (1..0x7F).contains(&m[0])));
+    assert!(drops.is_empty());
+    // odd sizes with partial blocks, each call after one long enough to output the rest of the
+    // leftover block: exact, the partial blocks' samples taken in the next call
+    let mut e = loud_engine();
+    let sizes = [
+        100, 28, 100, 300, 1024, 63, 65, 64, 1000, 129, 5000, 640, 77, 200,
+    ];
+    let sizes: Vec<usize> = sizes.iter().cycle().take(90).copied().collect();
+    let (_, drops) = follow_own_output(&mut e, &sizes);
+    assert!(drops.is_empty());
+    assert!(e.output.leftover_pos > 0, "the sizes leave partial blocks");
+    // a 0-frame call, or one shorter than the rest of the leftover block, after a partial block
+    // whose sample lies past its call: the engine drops the rest of the leftover block, whose
+    // sample its peak took but no call outputs; the replay says so and stays at or under the
+    // engine's meters (not exact from there)
+    for short in [0, 7] {
+        // k whole calls, then 100 frames (one whole block, then a partial block from frame 64
+        // with 36 frames out, leftover_pos 36), then the short call: k is the first whose
+        // partial block's meter index puts its sample past what the short call outputs
+        let (k, mi) = (0..8)
+            .map(|k| {
+                let mi = (0..k * 16 + 2).fold(0u16, |mi, _| (mi + METER_STEP) & 63);
+                (k, mi as usize)
+            })
+            .find(|&(_, mi)| mi >= 36 + short)
+            .unwrap();
+        let mut sizes = vec![REALTIME_FRAMES; k];
+        sizes.extend([100, short]);
+        sizes.extend([REALTIME_FRAMES; 40]);
+        let mut e = loud_engine();
+        let (_, drops) = follow_own_output(&mut e, &sizes);
+        assert_eq!(drops, [k + 1], "{short}-frame call, meter index {mi}");
+    }
+    // a call that faults: the meters update in its blocks, its faulting block takes no sample
+    let mut e = loud_engine();
+    let log: Log = Rc::default();
+    e.frame.devices.pcf = Box::new(Faulty {
+        log,
+        calls: 0,
+        from: 200,
+    });
+    e.frame.devices.mixer.live.pcf_id = 1;
+    follow_own_output(&mut e, &[REALTIME_FRAMES; 30]);
+    assert!(e.fault().is_some());
 }

@@ -511,12 +511,14 @@ Details (task-074, read in the disassembly) [C]:
 
 orb (task-074): `orb_player::Command::Preview` (built by `Player::startup_sound`, the slot-46
 sample of a `SampleSet`) and `Command::PreviewStop` (msg 57's clear); the callback mixes it into
-each 1024-frame call's int16 output after the song (`orb_player::mix_preview`) and keeps the
-sample's box until a new preview replaces it, which goes back through the garbage queue, so the
-callback frees nothing. orb's offline renders (`orb render`, the export) send no msg 58, as the
-capture protocol's renders have the startup sound off. Tests: the unit tests of `mix_preview`
-(every int16 value against the add/adc/sar sequence, the saturation of L and R), the player's
-`preview.rs` (over the empty and a playing song, the end, a restart, the stop), `no_alloc.rs`.
+each 1024-frame call's int16 output after the song, and after the Master Rack and its master
+meters when the rack is active (task-214, docs/master_rack.md 3) (`orb_player::mix_preview`),
+and keeps the sample's box until a new preview replaces it, which goes back through the
+garbage queue, so the callback frees nothing. orb's offline renders (`orb render`, the export)
+send no msg 58, as the capture protocol's renders have the startup sound off. Tests: the unit
+tests of `mix_preview` (every int16 value against the add/adc/sar sequence, the saturation of L
+and R), the player's `preview.rs` (over the empty and a playing song, the end, a restart, the
+stop), `no_alloc.rs`.
 
 ## 9. Proposed capture protocol
 
