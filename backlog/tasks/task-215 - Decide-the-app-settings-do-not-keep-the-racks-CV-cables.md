@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@pingw33n'
 created_date: '2026-12-16T01:22:46Z'
-updated_date: '2026-12-16T01:24:55Z'
+updated_date: '2026-12-16T01:56:37Z'
 labels:
   - decision
   - ui
@@ -40,5 +40,5 @@ B. Keep restoring the last session (as today).
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Decided by @pingw33n on 2026-12-15: option A, for the whole rack. At start the app loads no knob and no setting of the rack (CV cables, trims, LFO controls, modules, audio cables, unit controls); only the visual preferences are restored, such as the chosen skin (rack_texture; also rack_zoom and rack_cable_anim). The rack's state is kept only with a saved song (NAME.rbr) or a .rbr saved by hand. Applied by task-206.
+Decided by @pingw33n on 2026-12-15: option A, for the whole rack. At start the app loads no knob and no setting of the rack (CV cables, trims, LFO controls, modules, audio cables, unit controls); only the visual preferences are restored, such as the chosen skin (rack_texture; also rack_zoom and rack_cable_anim). The rack's state is kept only with a saved song (NAME.rbr) or a .rbr saved by hand. The same day the user extended it to changing songs: File > New, and opening a song without its .rbr, return the rack to its default state instead of keeping the previous song's. Applied by task-206.
 <!-- SECTION:FINAL_SUMMARY:END -->
