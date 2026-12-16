@@ -234,107 +234,34 @@ fn orb_ui_config_names_the_settings_file() {
     }
 }
 
-/// ORB-LFO2000's controls and the CV cables are `rack_lfo` and `rack_cv` (the layout of the
-/// `.rbr` file's `lfo` and `cv`); a cable that cannot be plugged is dropped on reading.
+/// The settings file stores nothing of the rack's patch (task-215): the keys of an older file
+/// (`rack_lfo`, `rack_cv`, `rack_cv_trim`) are ignored and are gone after the next write; the
+/// window preferences stay.
 #[test]
-fn the_lfo_and_the_cables_round_trip_and_bad_cables_are_dropped() {
-    use orb_engine::master_rack::params::ParamId;
-    use orb_engine::master_rack::{CvCable, CvOutput, Waveform};
-
+fn an_older_files_rack_patch_keys_are_ignored_and_dropped_at_the_next_write() {
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join("ui.toml");
-    let mut s = Settings::load_from(&file);
-    // without the table both LFOs are off, and there are no cables
-    assert!(s.rack_cables.is_empty() && s.rack_lfo.lfo.iter().all(|l| !l.on));
-    s.rack_lfo.lfo[0].on = true;
-    s.rack_lfo.cross = 0.5;
-    s.rack_lfo.lfo[0].waveform = Waveform::Square;
-    s.rack_lfo.lfo[0].rate_hz = 4.5;
-    s.rack_lfo.lfo[1].sync = true;
-    s.rack_lfo.lfo[1].division = 9;
-    for (from, to, trim) in [
-        (CvOutput::normal(0, 1), "eq.band3.freq", 0.25),
-        (CvOutput::inverted(0, 0), "saturation.drive", -1.0),
-        (CvOutput::SUM, "lfo.lfo2.rate_hz", 0.5),
-    ] {
-        let to = ParamId::from_key(to).unwrap();
-        s.rack_cables.plug(CvCable { from, to, trim }).unwrap();
-    }
-    s.save().unwrap();
-    let t: toml::Table = fs::read_to_string(&file).unwrap().parse().unwrap();
-    assert_eq!(t["rack_lfo"]["lfo1"]["waveform"].as_str(), Some("square"));
-    let cv = t["rack_cv"].as_array().unwrap();
-    assert_eq!(cv.len(), 3);
-    assert_eq!(cv[0]["from"].as_str(), Some("lfo1.out2"));
-    // a cable's trim is its input's: the inputs come back with the cables' trims (task-196)
-    s.rack_cv_trims = s.rack_cv_trims.clone().with_cables(&s.rack_cables);
-    assert_eq!(Settings::load_from(&file), s);
-
-    // an unknown key, a duplicate jack and a duplicate control are dropped, a trim clamped
     fs::write(
         &file,
-        "[[rack_cv]]\nfrom = \"lfo1.out1\"\nto = \"eq.band3.freq\"\ntrim = 9\n\
-         [[rack_cv]]\nfrom = \"nope\"\nto = \"eq.band3.q\"\n\
-         [[rack_cv]]\nfrom = \"lfo1.out1\"\nto = \"eq.band4.q\"\n\
-         [[rack_cv]]\nfrom = \"lfo1.out2\"\nto = \"eq.band3.freq\"\n",
+        "rack_zoom = 1.25\nrack_cable_anim = false\n\
+         [rack_lfo]\ncross = 0.5\n[rack_lfo.lfo1]\non = true\n\
+         [[rack_cv]]\nfrom = \"lfo1.out1\"\nto = \"eq.band3.freq\"\ntrim = 0.1\n\
+         [rack_cv_trim]\n\"eq.band3.freq\" = 0.9\n",
     )
     .unwrap();
-    let r = Settings::load_from(&file);
-    assert_eq!(r.rack_cables.cables().count(), 1);
-    let c = r.rack_cables.cables().next().unwrap();
-    assert_eq!(
-        (c.from.key(), c.to.key(), c.trim),
-        ("lfo1.out1", "eq.band3.freq", 1.0)
+    let s = Settings::load_from(&file);
+    assert_eq!(s.rack_zoom, 1.25);
+    assert!(!s.rack_cable_anim);
+    s.save().unwrap();
+    let t: toml::Table = fs::read_to_string(&file).unwrap().parse().unwrap();
+    assert_eq!(t["rack_zoom"].as_float(), Some(1.25));
+    assert!(
+        t.keys().all(|k| !k.starts_with("rack_")
+            || k.starts_with("rack_texture")
+            || k == "rack_zoom"
+            || k == "rack_cable_anim"),
+        "{:?}",
+        t.keys().collect::<Vec<_>>()
     );
-    // no table at all: the defaults
-    fs::write(&file, "startup_sound = false\n").unwrap();
-    let r = Settings::load_from(&file);
-    assert_eq!(r.rack_lfo, Settings::default().rack_lfo);
-    assert!(r.rack_cables.is_empty());
-    assert_eq!(r.rack_cv_trims, Settings::default().rack_cv_trims);
-}
-
-/// The CV inputs' trims are `rack_cv_trim` (the `.rbr` file's `cv_trim`): the trims off 50 %
-/// by registry key, an unplugged input's included; a plugged cable's trim is its input's; bad
-/// entries are dropped.
-#[test]
-fn the_cv_inputs_trims_round_trip() {
-    use orb_engine::master_rack::params::ParamId;
-    use orb_engine::master_rack::{CV_DEFAULT_TRIM, CvCable, CvOutput};
-
-    let id = |k: &str| ParamId::from_key(k).unwrap();
-    let d = tempfile::tempdir().unwrap();
-    let file = d.path().join("ui.toml");
-    let mut s = Settings::load_from(&file);
-    assert_eq!(s.rack_cv_trims.get(id("eq.band3.freq")), CV_DEFAULT_TRIM);
-    // an unplugged input's knob, and a cable with its own trim
-    s.rack_cv_trims.set(id("eq.band3.freq"), -0.25);
-    s.rack_cables
-        .plug(CvCable {
-            from: CvOutput::SUM,
-            to: id("limiter.ceiling_db"),
-            trim: 0.75,
-        })
-        .unwrap();
-    s.rack_cv_trims.set(id("limiter.ceiling_db"), 0.75);
-    s.save().unwrap();
-    let t: toml::Table = fs::read_to_string(&file).unwrap().parse().unwrap();
-    let ct = t["rack_cv_trim"].as_table().unwrap();
-    assert_eq!(ct.len(), 2, "only the trims off 50 %: {ct:?}");
-    assert_eq!(ct["eq.band3.freq"].as_float(), Some(-0.25));
-    let r = Settings::load_from(&file);
-    assert_eq!(r, s);
-    assert_eq!(r.rack_cv_trims.get(id("eq.band3.freq")), -0.25);
-    // a cable's trim wins over the table's; an unknown key or a word is dropped
-    fs::write(
-        &file,
-        "[[rack_cv]]\nfrom = \"lfo1.out1\"\nto = \"eq.band3.freq\"\ntrim = 0.1\n\
-         [rack_cv_trim]\n\"eq.band3.freq\" = 0.9\n\"nope\" = 0.3\n\"eq.band4.q\" = \"x\"\n\
-         \"eq.band5.q\" = -4\n",
-    )
-    .unwrap();
-    let r = Settings::load_from(&file);
-    assert_eq!(r.rack_cv_trims.get(id("eq.band3.freq")), 0.1);
-    assert_eq!(r.rack_cv_trims.get(id("eq.band4.q")), CV_DEFAULT_TRIM);
-    assert_eq!(r.rack_cv_trims.get(id("eq.band5.q")), -1.0);
+    assert_eq!(Settings::load_from(&file), s);
 }

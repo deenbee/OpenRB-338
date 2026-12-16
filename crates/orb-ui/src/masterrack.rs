@@ -3461,7 +3461,7 @@ mod tests {
     }
 
     /// The trim knob of an input without a cable keeps its value through a save and a
-    /// restore (the `.rbr` text and ui.toml's restore path, `set_cv_trims`), and the next
+    /// restore (the `.rbr` text and its restore path, `set_cv_trims`), and the next
     /// cable plugged there takes it.
     #[test]
     fn an_unplugged_inputs_trim_survives_save_and_restore() {

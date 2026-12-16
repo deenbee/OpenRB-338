@@ -256,6 +256,10 @@ pub struct App {
     pub(crate) drum_editor_serial: [u32; 2],
     /// The visual prototype of the stereo output mastering rack.
     pub(crate) master_rack: crate::masterrack::MasterRack,
+    /// The `.rbr` the rack was loaded from when its patch is more than the single-bank panel
+    /// holds (copies, audio cables, cables between copies): saving never overwrites that
+    /// file with the panel's patch. Goes away with the panel (task-207/208).
+    pub(crate) rack_kept: Option<PathBuf>,
     /// ORB-TKR, the tracker-style editor of the song.
     pub(crate) tracker: crate::tracker::Tracker,
     /// What the info window drew last (`App::info_shown`).
@@ -284,6 +288,11 @@ impl App {
         } else {
             Settings::load()
         };
+        Self::with_settings(panel, shot, settings)
+    }
+
+    /// [`App::new`] with the app settings given (what the settings file held at start).
+    pub fn with_settings(panel: Panel, shot: Option<Shot>, settings: Settings) -> Self {
         let ctls = layout::controls_for(settings.ui_variant);
         let mut this = Self {
             panel,
@@ -342,6 +351,7 @@ impl App {
             drum_editor: [None, None],
             drum_editor_serial: [0, 0],
             master_rack: crate::masterrack::MasterRack::default(),
+            rack_kept: None,
             tracker: crate::tracker::Tracker::default(),
             info_shown: None,
             events_seen: 0,
@@ -364,10 +374,8 @@ impl App {
         this.master_rack.texture = this.settings.rack_texture;
         this.master_rack.zoom = this.settings.rack_zoom;
         this.master_rack.cable_anim = this.settings.rack_cable_anim;
-        this.master_rack.settings.lfo = this.settings.rack_lfo;
-        this.master_rack.settings.cables = this.settings.rack_cables;
-        this.master_rack
-            .set_cv_trims(this.settings.rack_cv_trims.clone());
+        // the rack starts in its default state, as for a new song (task-215)
+        this.reset_rack();
         this
     }
 
@@ -1503,14 +1511,7 @@ impl App {
         if rack.texture != self.settings.rack_texture
             || rack.cable_anim != self.settings.rack_cable_anim
             || (rack.zoom != self.settings.rack_zoom && !ctx.input(|i| i.pointer.any_down()))
-            || ((rack.settings.lfo != self.settings.rack_lfo
-                || rack.settings.cables != self.settings.rack_cables
-                || *rack.cv_trims() != self.settings.rack_cv_trims)
-                && !ctx.input(|i| i.pointer.any_down()))
         {
-            self.settings.rack_lfo = rack.settings.lfo;
-            self.settings.rack_cables = rack.settings.cables;
-            self.settings.rack_cv_trims = rack.cv_trims().clone();
             self.settings.rack_texture = rack.texture;
             self.settings.rack_cable_anim = rack.cable_anim;
             self.settings.rack_zoom = rack.zoom;

@@ -339,6 +339,27 @@ impl RackPatch {
         Ok(self.auto_route(m))
     }
 
+    /// Puts the movable module `m` (the instance it has, not the lowest free one) at the bottom
+    /// of the rack with no audio cable: how a file or the app settings rebuild a patch. A
+    /// module already in the rack is left as it is (`Ok`). Refused for a fixed module, an
+    /// instance past [`MAX_COPIES`] and a full rack.
+    pub fn place_unrouted(&mut self, m: ModuleRef) -> Result<(), PatchError> {
+        if m.kind.is_fixed() {
+            return Err(PatchError::Fixed);
+        }
+        if m.inst as usize >= MAX_COPIES {
+            return Err(PatchError::KindFull);
+        }
+        if self.contains(m) {
+            return Ok(());
+        }
+        if self.len() >= MAX_MODULES {
+            return Err(PatchError::RackFull);
+        }
+        self.place(m, self.len());
+        Ok(())
+    }
+
     /// Moves `m` to position `pos` from the top (its index after the move, clamped): its audio
     /// cables come off with the gap healed, as on remove, and it is cabled at the new place by
     /// the insert rules. Its instance, settings, state and CV cables stay.

@@ -1181,3 +1181,53 @@ fn remove_takes_the_cv_cables_of_that_instance_only() {
     s.remove(m(K::Eq, 0)).unwrap();
     assert!(s.cv.is_empty());
 }
+
+/// `place_unrouted` (task-206): a module with its own instance and no cable; the limits.
+#[test]
+fn place_unrouted_keeps_the_instance_adds_no_cable_and_keeps_the_limits() {
+    let mut p = RackPatch::empty();
+    // the instance it has, at the bottom, without a cable
+    p.place_unrouted(m(K::Eq, 2)).unwrap();
+    p.place_unrouted(m(K::Splitter, 0)).unwrap();
+    assert_eq!(kinds(&p), [(K::Eq, 2), (K::Splitter, 0)]);
+    assert_eq!(p.cables().count(), 0);
+    // a module that is there is left as it is
+    let before = p;
+    p.place_unrouted(m(K::Eq, 2)).unwrap();
+    assert_eq!(p, before);
+    // a fixed module and an instance past the limit are refused
+    assert_eq!(
+        p.place_unrouted(ModuleRef::MASTER_IN),
+        Err(PatchError::Fixed)
+    );
+    assert_eq!(
+        p.place_unrouted(ModuleRef::MASTER_OUT),
+        Err(PatchError::Fixed)
+    );
+    assert_eq!(p.place_unrouted(m(K::Eq, 4)), Err(PatchError::KindFull));
+    assert_eq!(p, before);
+    // the 24th fits, the 25th is refused
+    let mut full = RackPatch::empty();
+    let kinds = [
+        K::Eq,
+        K::Vinyl,
+        K::Bitcrush,
+        K::Rotary,
+        K::Saturation,
+        K::Compressor,
+    ];
+    for k in kinds {
+        for inst in 0..MAX_COPIES as u8 {
+            full.place_unrouted(m(k, inst)).unwrap();
+        }
+    }
+    assert_eq!(full.len(), MAX_MODULES);
+    assert_eq!(
+        full.place_unrouted(m(K::Limiter, 0)),
+        Err(PatchError::RackFull)
+    );
+    // a patch built this way takes cables like any other
+    p.connect(m(K::Eq, 2).output(0), m(K::Splitter, 0).input(0))
+        .unwrap();
+    assert_eq!(p.cables().count(), 1);
+}

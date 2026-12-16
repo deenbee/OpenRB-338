@@ -16,7 +16,8 @@
 //! The trim knob belongs to the input (task-191: the input's setting, 50 % by default): the
 //! engine keeps the trim in the cable (`CvCable::trim`), so a cable plugged into an input takes
 //! its knob's trim, turning the knob turns both, and an input without a cable keeps its value
-//! (`PatchUi::trims`), saved in the `.rbr` file and ui.toml (`rack_file::CvTrims`).
+//! (`PatchUi::trims`), saved in the `.rbr` file only (`rack_file::CvTrims`; ui.toml keeps none,
+//! task-215).
 
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind,
@@ -71,8 +72,8 @@ const CV_CABLE_SCALE: f32 = 0.6;
 pub(super) const LIT: Color32 = Color32::from_rgb(0x7c, 0xf0, 0x9c);
 
 /// The patching state of the window. The cables are the settings'; the inputs' trims are
-/// saved with them (`MasterRack::cv_trims`, the `.rbr` file's `cv_trim`, ui.toml's
-/// `rack_cv_trim`); the rest is the window's only.
+/// saved with them in the `.rbr` file only (`MasterRack::cv_trims`, its `cv_trim`); the rest
+/// is the window's only.
 #[derive(Clone, Debug)]
 pub(crate) struct PatchUi {
     /// The trim knob of each control's input (a plugged cable's trim is its input's).

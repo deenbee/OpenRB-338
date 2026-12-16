@@ -35,8 +35,8 @@ Nombres de código que existen hoy (main `e4fcb4f`): `crates/orb-engine/src/mast
 `crates/orb-player/src/lib.rs` (`Command::MasterRack`, `Garbage::MasterRack`, `Audio::call`,
 `Audio::apply`, `Player::set_master_rack`); `crates/orb-ui/src/menu.rs` (`send_rack`),
 `masterrack.rs`, `masterrack/back.rs` (`UNITS`, `DEFAULT_HEIGHTS`, `NAMES`, `CABLES`),
-`masterrack/patch.rs` (`LFO_PLATE`), `rack_file.rs` (`VERSION = 2`), `settings.rs`
-(`rack_lfo`, `rack_cv`, `rack_cv_trim`).
+`masterrack/patch.rs` (`LFO_PLATE`), `rack_file.rs` (`VERSION = 3` desde task-206).
+`settings.rs` ya no guarda nada del rack salvo sus preferencias de ventana (task-215).
 
 ## 1. El modelo de módulo
 
@@ -678,7 +678,7 @@ instancia) no cuesta nada más que su tamaño (unos cientos de bytes por banco).
 
 ### 7.2 Las claves [U el formato; D los detalles]
 
-- Instancia 1: la clave de hoy, sin cambios (`eq.band3.freq`): los `.rbr` v1/v2, `ui.toml` y
+- Instancia 1: la clave de hoy, sin cambios (`eq.band3.freq`): los `.rbr` v1/v2 y
   la lista congelada del test `keys_never_change` siguen valiendo.
 - Instancia `n` = 2..4: `<unidad>#n.<control>`: `eq#2.band3.freq`, `sub_clean#3.cutoff_hz`,
   `lfo#2.lfo1.rate_hz`, `mixer#2.ch1.pan`.
@@ -721,7 +721,7 @@ precisiones:
 
 - **El `CvPatch` del panel no cambia; el rack tiene uno nuevo.** `CvPatch` y `CvCable` (17
   huecos, salidas de ORB-LFO2000 #1 hacia controles #1) siguen siendo lo que edita orb-ui y
-  guardan el `.rbr` v2 y `ui.toml` (`MasterRackSettings::cables`). `RackSettings::cv` es un
+  guardaba el `.rbr` v2 (`MasterRackSettings::cables`; `ui.toml` ya no guarda cables, task-215). `RackSettings::cv` es un
   `RackCvPatch`: `[Option<RackCvCable>; 68]`, con `RackCvCable { from: CvSource, to: ParamRef,
   trim }` y `CvSource { inst, out: CvOutput }` (el hueco es `inst · 17 + out`). Sigue siendo
   uno por salida y uno por entrada, y `Copy`; `plug`, `unplug_*`, `set_trim`, `cable_*` como
@@ -781,7 +781,8 @@ precisiones:
 ### 7.4 Migración [U que v1/v2 suenen igual (task-201 punto 1); D cómo]
 
 Nada que reescribir: todo lo guardado antes de m-9 usa claves de la instancia 1, que van al
-banco 1 (los `.rbr` v1/v2, `ui.toml` con `rack_lfo`, `rack_cv` y `rack_cv_trim`).
+banco 1 (los `.rbr` v1/v2). Un `ui.toml` de antes con `rack_lfo`, `rack_cv` o `rack_cv_trim`
+ya no se lee (8.3).
 
 ## 8. `.rbr` versión 3 y `ui.toml`
 
@@ -889,22 +890,32 @@ trim = 0.5
   que cierre un ciclo se descarta y se cuenta, en el orden del archivo (vale el primero).
 - Los números se limitan a su rango y los `NaN` se ignoran, como en la versión 2. Una versión
   mayor que 3 se rechaza.
+- **Implementado (task-206).** Un cable de CV (`[[cv]]`) cuyo ORB-LFO2000 de origen o cuyo
+  módulo de destino no está en el *patch* se descarta y se cuenta (`CableReport::dropped`),
+  como lo hace `RackSettings::remove`; las claves de `cv_trim` valen para cualquier instancia
+  y no se descartan por no estar en el rack. Una instancia sin tabla toma los valores por
+  defecto de su tipo (ORB-LFO2000 sin tabla, apagado, como en la versión 2). La barra de
+  estado dice `N modules dropped` y `N audio cables dropped` (`CableReport::modules_dropped`,
+  `audio_dropped`). Un `rack` que no es un arreglo es el *patch* por defecto; un `audio` que no
+  es un arreglo cuenta como un cable descartado y deja el *patch* sin cables de audio. Una
+  versión 1 o 2, o un archivo sin `rack`, da exactamente `RackSettings::from_panel` del panel
+  que leía antes (test `older_files_and_the_factory_presets_load_as_the_default_patch`).
 - El escritor siempre escribe `version = 3`, `rack`, todas las tablas de las instancias de
   `rack` y todos los cables.
 
 ### 8.3 `ui.toml` [D]
 
-Hoy guarda solo el LFO, los cables de CV y los trims (`rack_lfo`, `rack_cv`, `rack_cv_trim`),
-no el resto del rack (`docs/master_rack.md` sección 2). Se sigue esa regla y se agrega el
-*patch*:
-
-- `rack_patch`: una tabla con `rack` y `audio` (las mismas formas que en el `.rbr`).
-- `rack_lfo` sigue siendo el LFO #1; los demás van en `rack_lfos` (tabla por clave de
-  instancia: `rack_lfos."lfo#2"`).
-- `rack_cv` y `rack_cv_trim` con claves de instancia.
-- Los ajustes de los demás módulos **no** se guardan (como hoy): una copia restaurada arranca
-  con los valores por defecto de su tipo. Un `.rbr` cargado reemplaza todo.
-- Un `ui.toml` sin `rack_patch` (de antes de m-9) da el *patch* por defecto.
+**Reemplazada por task-215** (decisión del usuario, 2026-12-15; la regla [D] anterior guardaba
+`rack_patch`, `rack_lfos`, `rack_cv` y `rack_cv_trim`). `ui.toml` **no guarda nada del
+rack**: ni módulos, ni cables de audio ni de CV, ni trims, ni los controles de ninguna unidad
+ni del LFO. Solo quedan las preferencias de ventana: `rack_texture`, `rack_zoom` y
+`rack_cable_anim`. El rack arranca (y vuelve, con File > New o una canción sin `.rbr`,
+task-215) al estado por defecto de una instalación nueva, `rack_file::default_panel`: el
+*patch* por defecto, sin CV y con los dos LFO
+apagados; el cableado se conserva solo en el `NOMBRE.rbr` que se escribe junto a una canción
+guardada con el rack activo o en un `.rbr` guardado a mano (8.1). Las claves `rack_lfo`,
+`rack_cv` y `rack_cv_trim` de un `ui.toml` de antes se ignoran al leer y desaparecen en la
+siguiente escritura de los ajustes.
 
 ### 8.4 Presets de fábrica [D]
 
@@ -959,8 +970,11 @@ lista está en las notas de task-202):
   (3.1), una salida da un cable (3.3), MASTER OUT sin cable da silencio (2.2), las claves del
   Mixer en el registro (1.5), el *duck* de 6.3, la reserva de memoria de 6.5.
 - **task-205**: `ParamRef` sobre bancos (7.1 a 7.3); las claves del Mixer ya las agrega task-204.
-- **task-206**: el esquema y las reglas de 8 (`rack`, `[[audio]]`, `audio` ausente, `ui.toml`
-  con `rack_patch` y sin los ajustes de los demás módulos).
+- **task-206**: el esquema y las reglas de 8 (`rack`, `[[audio]]`, `audio` ausente; `ui.toml` no
+  guarda nada del rack por task-215, 8.3). Implementado en `rack_file.rs` (`to_text_rack`,
+  `from_text_rack`, `RackCvTrims`) y `RackPatch::place_unrouted` (el motor); `docs/master_rack.md`
+  sección 2 tiene el formato. La UI sigue con el panel de un banco hasta task-207/208: lee y
+  escribe el banco #1 y los cables entre instancias #1 (`from_text_full`, `to_text`).
 - **task-204**, además: los saltos de cable por ciclo del auto-ruteo (4, regla 4) y la regla
   "cada comando reemplaza a `next`" (6.3), cada uno con un test.
 - **task-207**: SUB CLEAN y STEREO en placas propias y el trim en MASTER IN (task-212,

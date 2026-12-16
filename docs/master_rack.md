@@ -30,6 +30,28 @@ Reglas:
 - Al **abrir** una canción, el rack arranca en bypass; si junto a la canción hay un `NOMBRE.rbr`
   válido, se carga y el rack queda activo. Un `.rbr` roto no impide abrir la canción: suena en
   bypass y la barra de estado explica el motivo.
+- **Cuando cambia la canción y no hay rack guardado para ella** (File > New, abrir una canción
+  sin `NOMBRE.rbr`, o con uno roto) el rack vuelve a su **estado por defecto** (task-215, el
+  usuario, 2026-12-15), no conserva el de la canción anterior, sin preguntar aunque tuviera
+  cambios sin guardar. El estado por defecto es uno solo (`rack_file::default_panel`,
+  `App::reset_rack`, el mismo del arranque de la app): bypass, todos los controles en su valor
+  por defecto, sin cables ni módulos extra (el *patch* por defecto), trims en 50 % y **los dos
+  LFO apagados** (el estado de una instalación nueva; el valor por defecto de
+  `MasterRackSettings` y el preset de fábrica "Default" los tienen encendidos, pero no son el
+  del arranque). Se conservan las preferencias de ventana (textura, zoom, animación de cables)
+  y los presets de la sesión ("Keep in list"). Después se manda al reproductor.
+- **Límite del panel de un solo banco (hasta task-207/208).** La UI todavía no guarda un
+  `RackSettings`: un `.rbr` versión 3 con copias de módulos, cables de audio distintos de los
+  del *patch* por defecto o cables de CV entre copias se lee solo con el banco #1 y los cables
+  entre instancias #1, y las entradas de `cv_trim` de otras instancias se cuentan también. La
+  barra de estado lo dice (`N patch items this panel cannot show, kept
+  in the file`, `CableReport::panel_unsupported`) y la app **no sobrescribe** ese archivo: ni
+  `Save .rbr…` sobre él ni el `NOMBRE.rbr` junto a la canción (`App::rack_kept`; guardar a otro
+  nombre sí escribe el *patch* del panel). La protección sigue aunque después se elija un preset
+  de fábrica o de la sesión, o se cambien controles: el rack que se ve ya no es el del archivo
+  y la barra de estado no dice nada en ese momento, pero no sobrescribir es el lado seguro; la
+  marca solo la quitan File > New, abrir otra canción o cargar otro `.rbr`. Se quita con el
+  panel.
 - Un error al escribir el `.rbr` no impide guardar la canción (solo se avisa en la barra de
   estado).
 - Los mismos archivos sirven de **presets manuales**: en la ventana del rack, `Load .rbr…` y
@@ -52,7 +74,7 @@ app se rechaza con un mensaje. Código: `crates/orb-ui/src/rack_file.rs` (con te
 
 ### Formato `.rbr`, versión 2 (ORB-LFO2000 y cables CV, task-197)
 
-La versión actual es `version = 2`: añade la tabla `lfo` y el arreglo de tablas `[[cv]]`.
+La versión 2 (la actual es la 3, abajo) añade la tabla `lfo` y el arreglo de tablas `[[cv]]`.
 
 ```toml
 format = "OpenRB-F38 Master Rack"
@@ -89,7 +111,9 @@ trim = 0.5               # -1 a 1
 - **Versión 1**: un archivo sin la tabla `lfo` ni cables carga con **los dos LFO apagados** (`on
   = false`) y sin cables, así que suena igual que antes. Un archivo de versión 2 sin tabla `lfo`
   también los deja apagados (como cualquier unidad sin su tabla); con la tabla, una clave que
-  falta conserva el valor por defecto (`on = true`). Una versión mayor que 2 se rechaza.
+  falta conserva el valor por defecto (`on = true`). Un orb anterior (que lee hasta la versión 2)
+  rechaza un archivo de versión 3 con el error `the preset is version 3; this app reads up to
+  2`; la versión actual lee hasta la 3 y rechaza una mayor o menor que 1.
 - **Cables que no se pueden enchufar** se descartan al leer: una clave `from` o `to` desconocida,
   un `trim` que no es un número, una salida o un control que ya tiene cable (vale el primero del
   archivo). Un `trim` fuera de −1..1 se limita y el cable se queda. Un `trim` que falta vale
@@ -105,15 +129,68 @@ trim = 0.5               # -1 a 1
   descarta y se cuenta (`CableReport::trims_dropped`: `3 CV trims dropped` en la barra de
   estado). El trim de un cable es el de su entrada: al escribir, el de cada cable va también a
   `cv_trim`, y al leer, si el cable y la tabla difieren, gana el del cable.
-- **Los ajustes de la app** (`ui.toml`, `settings.rs`) guardan lo mismo: la tabla `rack_lfo`
-  (el `lfo` del `.rbr`), el arreglo `rack_cv` (el `cv`) y la tabla `rack_cv_trim` (el
-  `cv_trim`), con las mismas reglas al leer (los cables y los trims malos se descartan en
-  silencio; sin la tabla `rack_lfo` los dos LFO quedan apagados, sin `rack_cv_trim` todas las
-  entradas en 50 %). **Solo** se restauran el LFO, los cables y los trims, no el resto del
-  rack, así que los cables
-  restaurados actúan sobre las unidades que el rack tenga en ese momento. Son el estado con que terminó la última sesión: el
-  rack arranca con ese LFO y esos cables; un `.rbr` cargado los reemplaza, y se guardan al
-  soltar el ratón tras un cambio.
+- **Los ajustes de la app** (`ui.toml`, `settings.rs`) **no guardan nada del rack** salvo sus
+  preferencias de ventana (`rack_texture`, `rack_zoom`, `rack_cable_anim`). Desde task-215
+  (decisión del usuario) el rack arranca como el *patch* por defecto, sin cables de CV, con
+  los trims en 50 % y los dos LFO apagados; el cableado solo se conserva en el `.rbr` de una
+  canción guardada con el rack activo o en uno guardado a mano. Un `ui.toml` de antes con
+  `rack_lfo`, `rack_cv` o `rack_cv_trim` se lee sin error, esas claves se ignoran y
+  desaparecen en la siguiente escritura.
+
+### Formato `.rbr`, versión 3 (el *patch* modular, task-206)
+
+La versión actual es `version = 3` y el escritor siempre la escribe. Añade el *patch*
+(`docs/modular_rack.md` 3 y 8):
+
+```toml
+format = "OpenRB-F38 Master Rack"
+version = 3
+input_trim_db = 0.0                # MASTER IN
+rack = ["lfo", "sub_clean", "eq", "splitter", "vinyl", "eq#2", "mixer", "limiter"]
+
+[eq]                               # instancia #1: la tabla de la versión 2
+enabled = true
+["eq#2"]                           # instancia #2: las mismas claves
+output_db = -2.0
+[mixer]                            # ch1..ch4 con level_db (-60 a 6) y pan (-1 a 1)
+ch1 = { level_db = 0.0, pan = 0.0 }
+# ...una tabla por instancia de `rack` (el Splitter no tiene), [lfo], ["lfo#2"]...
+
+[[audio]]                          # un cable por tabla: <instancia>.<puerto>
+from = "master_in.mix"
+to = "sub_clean.in"
+# puertos: master_in.mix|key808|key909, master_out.in, <m>.in, <m>.out,
+#          splitter.out_a|out_b, mixer.in1..in4
+
+[[cv]]                             # claves con instancia en from y to
+from = "lfo#2.lfo1.out1"
+to = "eq#2.band3.freq"
+trim = 0.5
+[cv_trim]
+"eq#2.band3.freq" = 0.5
+```
+
+- **`rack`** lista los módulos movibles de arriba abajo por clave de instancia (`eq`, `eq#2`,
+  `splitter`, `mixer#3`; `eq#1` se lee como `eq`, se escribe `eq`). Una entrada desconocida,
+  repetida, de un módulo fijo, con instancia mayor que 4 o pasada la 24 se descarta y se
+  cuenta (`modules_dropped`); una tabla de una instancia que no está en `rack` se ignora y se
+  cuenta igual.
+- **`audio` ausente**: cadena en serie en el orden de `rack` de `master_in.mix` a
+  `master_out.in`, saltando ORB-LFO2000. **Presente** (aunque vacío): exactamente esos cables;
+  uno con puerto desconocido, módulo que no está, puerto ya ocupado o que cierra un ciclo se
+  descarta y se cuenta (`audio_dropped`; vale el primero del archivo).
+- **Versión 1 o 2 o sin `rack`**: el *patch* por defecto con las tablas como los ajustes de la
+  instancia #1: suena igual que antes de m-9 (test
+  `older_files_and_the_factory_presets_load_as_the_default_patch`, que incluye los presets de
+  fábrica: son el *patch* por defecto con los ajustes del banco 1, y se guardan con el
+  escritor de la versión 3).
+- Los números se limitan a su rango, un `NaN` se ignora, una versión mayor que 3 se rechaza;
+  los cables de CV cuyo ORB-LFO2000 o cuyo destino no está en el *patch* se descartan. Los
+  cables de CV entre instancias van en la memoria de 68 huecos de `RackSettings::cv`
+  (docs/modular_rack.md 7.3); el panel de un solo banco de la UI solo ve el banco #1 y los
+  cables entre instancias #1 hasta task-207/208 (`from_text_full`).
+- Código: `rack_file.rs` (`to_text_rack`, `from_text_rack`, `read_rack`, `write_rack`,
+  `RackCvTrims`), tests en el mismo archivo.
 
 ## 3. Cadena de señal (`crates/orb-engine/src/master_rack.rs`)
 
@@ -342,7 +419,7 @@ instancia (`RackSettings::banks[inst]`, un `MasterRackSettings`; `ParamRef::get`
 los cuatro bancos, `apply_cv` y `Param` sobre un banco, sin cambios).
 
 - **Instancia #1**: la clave de siempre (`eq.band3.freq`), la de `FROZEN_KEYS`, sin cambios:
-  los `.rbr` v1/v2, `ui.toml` y los cables guardados siguen valiendo.
+  los `.rbr` v1/v2 y los cables guardados siguen valiendo.
 - **Instancia n = 2 a 4**: `<unidad>#n.<control>`: `eq#2.band3.freq`, `sub_clean#3.cutoff_hz`,
   `lfo#2.lfo1.rate_hz`, `mixer#2.ch1.pan`, `limiter#4.ceiling_db`. `ParamRef::key` (y
   `Display`) la escribe; `ParamRef::from_key` la lee.
@@ -509,8 +586,8 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   entrada; girar la perilla con un cable cambia los dos; sin cable la perilla guarda su valor.
   Mover la punta de salida conserva el trim, mover la punta de entrada toma el de la nueva
   entrada, y al desenchufar la perilla se queda con el trim del cable. Los trims se guardan:
-  en el `.rbr` (tabla `cv_trim`) y en `ui.toml` (`rack_cv_trim`), solo los que no están en
-  50 % (sección 2); `MasterRack::cv_trims` / `set_cv_trims` los dan y los ponen (al poner,
+  en el `.rbr` (tabla `cv_trim`), solo los que no están en 50 % (sección 2; `ui.toml` no
+  guarda nada del rack desde task-215); `MasterRack::cv_trims` / `set_cv_trims` los dan y los ponen (al poner,
   gana el trim de cada cable enchufado). Arrastrar arriba/abajo (Shift fino), rueda, doble
   clic = +50 %. Trim negativo invierte la modulación (3b).
 - **Colores.** Los cables de CV tienen su propia paleta de ocho colores (rosa, cian, lima,
@@ -526,8 +603,8 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   rate`).
 - **Al reproductor y a disco.** Cada cambio (conectar, mover, quitar, girar un trim con cable)
   cambia `MasterRackSettings::cables`: `back_ui` lo devuelve como cualquier perilla, `show` →
-  `send_rack` lo manda al reproductor en ese mismo cuadro, y la app guarda los cables y los
-  trims en `ui.toml` al soltar el ratón y en el `.rbr` (sección 2, task-197). Girar el trim de
+  `send_rack` lo manda al reproductor en ese mismo cuadro; los cables y los trims se guardan
+  solo en el `.rbr` (sección 2, task-197; no en `ui.toml`, task-215). Girar el trim de
   una entrada sin cable no cambia el sonido, pero se guarda igual.
 - **TEXTURE y zoom.** Las placas traseras siguen TEXTURE: OFF lisa (`BACK_PLATE`), 1 la veta
   del panel y 2 la textura del escritorio, las dos oscurecidas (la parte de atrás es más oscura
@@ -706,7 +783,7 @@ El DSP es Rust puro y determinista (sin dependencias de plataforma).
   la perilla de trim girada con el puntero y el motor moviendo el control con el
   trim (+25 % y −25 % dan el mismo rango invertido, 12,5 % la mitad, 0 nada); el trim de
   una entrada sin cable sobrevive a guardar y restaurar y lo toma el próximo cable; la tabla
-  `cv_trim` del `.rbr` y `rack_cv_trim` de `ui.toml` van y vuelven (con entradas malas
+  `cv_trim` del `.rbr` va y vuelve (con entradas malas
   descartadas o limitadas y el cable ganando a la tabla); las alturas del frente y
   de atrás iguales y suficientes, y un jack por control más las 17 salidas, en TEXTURE OFF, 1 y
   2 a 0,75x, 1x y 1,5x.

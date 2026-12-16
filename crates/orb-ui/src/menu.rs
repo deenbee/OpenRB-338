@@ -608,14 +608,15 @@ impl App {
             mod_name,
             kit,
         };
-        // Every song starts in bypass (classic ReBirth) unless it has its own rack preset.
-        self.master_rack.bypass = true;
-        self.master_rack.settings.active = false;
+        // A song without a saved rack gets the rack's default state (bypass, no cables:
+        // task-215), not the previous song's; one with a `NAME.rbr` gets that rack.
+        self.reset_rack();
         if let Some(file) = rack_file.filter(|f| f.is_file()) {
             match rack_file::read_full(&file) {
                 Ok((settings, trims, report)) => {
                     self.master_rack.apply(settings);
                     self.master_rack.set_cv_trims(trims);
+                    self.rack_kept = (report.panel_unsupported > 0).then_some(file.clone());
                     self.status = Some(rack_file::loaded_message(&file, &report));
                 }
                 // a broken preset never blocks the song: it plays in bypass
@@ -773,6 +774,15 @@ impl App {
             return;
         }
         let file = rack_file::sibling_path(song);
+        if self.rack_kept.as_ref() == Some(&file) {
+            self.status = Some(format!(
+                "Saved {}; the rack preset {} was left as it is: its patch is more than this \
+                 panel can hold",
+                song.display(),
+                file.display()
+            ));
+            return;
+        }
         let rack = &self.master_rack;
         self.status = Some(
             match rack_file::write_with_trims(&file, &rack.settings, rack.cv_trims()) {
@@ -803,6 +813,7 @@ impl App {
             Ok((settings, trims, report)) => {
                 self.master_rack.apply(settings);
                 self.master_rack.set_cv_trims(trims);
+                self.rack_kept = (report.panel_unsupported > 0).then_some(path.to_path_buf());
                 self.send_rack();
                 self.status = Some(rack_file::loaded_message(path, &report));
             }
@@ -810,8 +821,26 @@ impl App {
         }
     }
 
+    /// The rack's default state, for File > New, a song without a saved rack and the app's
+    /// start (task-215): bypass, every control at its default, no cable, default trims, both
+    /// LFOs off ([`rack_file::default_panel`]). The window preferences (skin, zoom, cable
+    /// animation) and the session's presets stay. The caller sends it to the player.
+    pub(crate) fn reset_rack(&mut self) {
+        self.master_rack.apply(rack_file::default_panel());
+        self.master_rack.set_cv_trims(rack_file::CvTrims::default());
+        self.rack_kept = None;
+    }
+
     /// Saves the rack as the `.rbr` preset file at `path`.
     pub fn save_rack_file(&mut self, path: &Path) {
+        if self.rack_kept.as_deref() == Some(path) {
+            self.status = Some(format!(
+                "The rack preset {} was left as it is: its patch is more than this panel \
+                 can hold",
+                path.display()
+            ));
+            return;
+        }
         let rack = &self.master_rack;
         match rack_file::write_with_trims(path, &rack.settings, rack.cv_trims()) {
             Ok(()) => self.status = Some(format!("Master Rack preset saved: {}", path.display())),
@@ -1907,5 +1936,183 @@ mod tests {
         );
         // no Unicode folding: a non-ASCII letter is above every ASCII one
         assert_eq!(sorted(&["\u{e9}a", "za"]), ["za", "\u{e9}a"]);
+    }
+}
+
+/// The rack when the song changes (task-215) and the files the panel cannot hold (task-206).
+#[cfg(test)]
+mod rack_tests {
+    use std::path::Path;
+
+    use orb_cli::mods::{Kit, STANDARD};
+    use orb_engine::master_rack::params::ParamId;
+    use orb_engine::master_rack::{CvCable, CvOutput, ModuleKind, RackSettings};
+
+    use crate::app::App;
+    use crate::model::Panel;
+    use crate::rack_file::{self, CvTrims, RackCvTrims};
+    use crate::settings::Settings;
+
+    fn app() -> App {
+        App::with_settings(Panel::new(), None, Settings::default())
+    }
+
+    /// Changes everything the rack keeps: knobs, an LFO, a cable, a trim, the power.
+    fn dirty(app: &mut App) {
+        let mut s = rack_file::default_panel();
+        s.active = true;
+        s.eq.output_db = 3.0;
+        s.saturation.drive = 6.0;
+        s.compressor.ratio = 8.0;
+        s.lfo.lfo[0].on = true;
+        s.lfo.lfo[0].rate_hz = 5.0;
+        let to = ParamId::from_key("eq.band3.freq").unwrap();
+        let cable = CvCable {
+            from: CvOutput::normal(0, 0),
+            to,
+            trim: 0.75,
+        };
+        s.cables.plug(cable).unwrap();
+        app.master_rack.apply(s);
+        let mut trims = CvTrims::default();
+        trims.set(ParamId::from_key("limiter.ceiling_db").unwrap(), -0.5);
+        app.master_rack.set_cv_trims(trims);
+        app.master_rack.zoom = 1.25;
+        if app.master_rack.user_presets.is_empty() {
+            let preset = ("mine".into(), rack_file::default_panel());
+            app.master_rack.user_presets.push(preset);
+        }
+    }
+
+    fn assert_default(app: &App, fresh: &App) {
+        let (r, f) = (&app.master_rack, &fresh.master_rack);
+        assert_eq!(r.settings, f.settings);
+        assert!(r.settings.cables.is_empty() && !r.settings.active);
+        // the expected values, not only "the same as a fresh app": bypass, both LFOs off,
+        // no cable, the unit controls at their defaults, trims at 50 %
+        assert!(r.bypass && r.settings.lfo.lfo.iter().all(|l| !l.on));
+        assert_eq!(r.settings.eq.output_db, 0.0);
+        assert_eq!(r.settings.saturation, rack_file::default_panel().saturation);
+        assert_ne!(r.settings.compressor.ratio, 8.0);
+        assert_eq!(r.settings.lfo, rack_file::lfo_off());
+        let id = ParamId::from_key("limiter.ceiling_db").unwrap();
+        assert_eq!(
+            r.cv_trims().get(id),
+            orb_engine::master_rack::CV_DEFAULT_TRIM
+        );
+        assert_eq!(r.cv_trims(), f.cv_trims());
+        assert_eq!(*r.cv_trims(), CvTrims::default());
+        assert_eq!((r.bypass, r.selected_preset), (f.bypass, f.selected_preset));
+        // the window preferences and the session's presets stay
+        assert_eq!(r.zoom, 1.25);
+        assert_eq!(r.user_presets.len(), 1);
+        assert!(app.rack_kept.is_none());
+    }
+
+    fn song(app: &mut App, path: Option<&Path>) {
+        let (path, kit) = (path.map(Path::to_path_buf), Kit::Standard);
+        app.settle(path, rbs::Song::empty(), None, STANDARD.into(), kit);
+    }
+
+    #[test]
+    fn the_rack_returns_to_its_default_state_when_the_song_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = app();
+        let mut app = app();
+        // File > New
+        dirty(&mut app);
+        assert_ne!(app.master_rack.settings, fresh.master_rack.settings);
+        app.new_now();
+        assert_default(&app, &fresh);
+        // a song without a NAME.rbr
+        dirty(&mut app);
+        song(&mut app, Some(&dir.path().join("plain.rbs")));
+        assert_default(&app, &fresh);
+        // a song with a broken NAME.rbr
+        dirty(&mut app);
+        let broken = dir.path().join("broken.rbs");
+        std::fs::write(rack_file::sibling_path(&broken), "this is [ not toml").unwrap();
+        song(&mut app, Some(&broken));
+        assert_default(&app, &fresh);
+        assert!(app.status.as_deref().unwrap().contains("not loaded"));
+        // a song with a NAME.rbr gets that rack
+        let mut saved = rack_file::default_panel();
+        saved.active = true;
+        saved.eq.output_db = -2.0;
+        saved.lfo.lfo[1].on = true;
+        let to = ParamId::from_key("saturation.drive").unwrap();
+        let from = CvOutput::inverted(1, 2);
+        saved
+            .cables
+            .plug(CvCable {
+                from,
+                to,
+                trim: -0.25,
+            })
+            .unwrap();
+        let mut trims = CvTrims::default();
+        trims.set(ParamId::from_key("limiter.ceiling_db").unwrap(), 0.125);
+        let kept = dir.path().join("kept.rbs");
+        let text = rack_file::to_text_with_trims(&saved, &trims);
+        std::fs::write(rack_file::sibling_path(&kept), text).unwrap();
+        dirty(&mut app);
+        song(&mut app, Some(&kept));
+        assert_eq!(app.master_rack.settings, saved);
+        assert!(!app.master_rack.bypass);
+        let want = trims.with_cables(&saved.cables);
+        assert_eq!(*app.master_rack.cv_trims(), want);
+        // and the next song without one is back to the default
+        song(&mut app, Some(&dir.path().join("plain.rbs")));
+        assert_default(&app, &fresh);
+    }
+
+    fn modular_text() -> String {
+        let mut s = RackSettings::from_panel(&rack_file::default_panel());
+        s.active = true;
+        let pos = s.patch.len();
+        s.insert(ModuleKind::Eq, pos).unwrap();
+        s.banks[1].eq.output_db = -4.0;
+        rack_file::to_text_rack(&s, &RackCvTrims::default())
+    }
+
+    #[test]
+    fn a_file_the_panel_cannot_hold_is_reported_and_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app();
+        let tune = dir.path().join("tune.rbs");
+        let file = rack_file::sibling_path(&tune);
+        let text = modular_text();
+        std::fs::write(&file, &text).unwrap();
+        song(&mut app, Some(&tune));
+        let status = app.status.clone().unwrap();
+        assert!(status.contains("cannot show"), "{status}");
+        assert!(app.master_rack.settings.active);
+        // saving the song leaves the file as it is and says so
+        app.save_rack_beside(&tune);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        assert!(app.status.as_deref().unwrap().contains("left as it is"));
+        // so does a save by hand to the same file; another file is written
+        app.save_rack_file(&file);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        let other = dir.path().join("other.rbr");
+        app.save_rack_file(&other);
+        assert!(other.is_file());
+        // a file the panel holds is written as before
+        let plain = dir.path().join("plain.rbs");
+        let plain_file = rack_file::sibling_path(&plain);
+        let mut s = rack_file::default_panel();
+        s.active = true;
+        std::fs::write(&plain_file, rack_file::to_text(&s)).unwrap();
+        song(&mut app, Some(&plain));
+        assert!(app.rack_kept.is_none());
+        app.master_rack.settings.eq.output_db = 5.0;
+        app.save_rack_beside(&plain);
+        let back = rack_file::read(&plain_file).unwrap();
+        assert_eq!(back.eq.output_db, 5.0);
+        // loading the big file by hand marks it too, and New forgets it
+        app.load_rack_file(&file);
+        assert_eq!(app.rack_kept.as_deref(), Some(file.as_path()));
+        app.new_now();
+        assert!(app.rack_kept.is_none());
     }
 }

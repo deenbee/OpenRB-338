@@ -344,7 +344,7 @@ pub fn ids_of(unit: Unit) -> impl Iterator<Item = ParamId> {
 /// store its [`key`](Self::key).
 ///
 /// Keys: instance #1 keeps the control's key (`eq.band3.freq`, the frozen keys of `.rbr`
-/// versions 1 and 2 and `ui.toml`); instance `n` = 2 to 4 is `<unit>#n.<control>`
+/// versions 1 and 2); instance `n` = 2 to 4 is `<unit>#n.<control>`
 /// (`eq#2.band3.freq`). `eq#1.band3.freq` reads as `eq.band3.freq` and is never written.
 /// `input.trim_db` has one instance (MASTER IN's, task-212).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

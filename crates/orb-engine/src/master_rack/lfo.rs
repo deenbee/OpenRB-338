@@ -472,7 +472,7 @@ impl From<CvCable> for RackCvCable {
 /// ORB-LFO2000 instance ([`CvSource::index`], 68), at most one cable per output and one per
 /// control input. Fixed and `Copy`, like [`CvPatch`], for the audio thread.
 ///
-/// The panel's single-instance [`CvPatch`] (orb-ui, `.rbr` version 2, `ui.toml`) is its
+/// The panel's single-instance [`CvPatch`] (orb-ui, `.rbr` version 2) is its
 /// instance #1 part ([`RackCvPatch::from_panel`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RackCvPatch {

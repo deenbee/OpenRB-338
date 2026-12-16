@@ -18,14 +18,26 @@
 //! [`CableReport`] counts both so the status bar can say so. An optional `cv_trim` table keeps
 //! the trim knobs of the CV inputs that are not at the default 50 % (`"eq.band3.freq" =
 //! 0.25`, by registry key; [`CvTrims`]): without it every input is at 50 %.
+//!
+//! Version 3 (task-206, docs/modular_rack.md 8, docs/master_rack.md 2) is the modular patch: a
+//! `rack` array of the movable modules by instance key (`"eq"`, `"eq#2"`, `"splitter"`), one
+//! table per instance in the layout of version 2 (`["eq#2"]`), the `[[audio]]` cables
+//! (`from`, `to` as `<instance>.<port>`) and instance keys in `[[cv]]` and `[cv_trim]`. A file
+//! without `rack` (versions 1 and 2) is the default patch with its tables as the settings of
+//! instance #1. The writer always writes version 3. The whole patch is [`RackSettings`]
+//! ([`to_text_rack`], [`from_text_rack`]); the single-bank panel of orb-ui keeps its
+//! [`MasterRackSettings`] entry points ([`to_text`], [`from_text_full`]), which read and write
+//! the default patch's instance #1 until the UI edits the patch.
 
 use std::path::{Path, PathBuf};
 
 use orb_engine::master_rack::{
-    CLASSCOMP_RATIO_INF, CV_DEFAULT_TRIM, Cartridge, CrushMode, CvCable, CvOutput, CvPatch,
+    CLASSCOMP_RATIO_INF, CV_DEFAULT_TRIM, Cartridge, CrushMode, CvCable, CvPatch, CvSource,
     EQ_BANDS, EqTarget, KeySource, LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ, LFO_SHUFFLE_MAX,
-    LfoUnitSettings, MasterRackSettings, RotorSpeed, SYNC_DIVISIONS, Waveform,
-    params::{self, ParamId},
+    LfoUnitSettings, MAX_COPIES, MIXER_MAX_DB, MIXER_OFF_DB, MasterRackSettings, ModuleKind,
+    ModuleRef, PortRef, RackCvCable, RackCvPatch, RackPatch, RackSettings, RotorSpeed,
+    SYNC_DIVISIONS, Waveform,
+    params::{self, ParamId, ParamRef, Unit},
 };
 use toml::{Table, Value};
 
@@ -34,7 +46,7 @@ pub const EXTENSION: &str = "rbr";
 /// The format name in the file's `format` key.
 const FORMAT: &str = "OpenRB-F38 Master Rack";
 /// The version of the layout of the file.
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 /// The `.rbr` file that belongs to the song file `song`: the same folder and name.
 pub fn sibling_path(song: &Path) -> PathBuf {
@@ -50,11 +62,16 @@ pub fn to_text(settings: &MasterRackSettings) -> String {
 /// The text of the preset file for `settings` and the CV inputs' `trims` (the plugged
 /// cables' trims are their inputs').
 pub fn to_text_with_trims(settings: &MasterRackSettings, trims: &CvTrims) -> String {
-    let mut root = Table::new();
-    root.insert("format".into(), Value::String(FORMAT.into()));
-    root.insert("version".into(), Value::Integer(VERSION));
-    let mut w = Writer(root);
-    w.num("input_trim_db", settings.input_trim_db);
+    to_text_rack(
+        &RackSettings::from_panel(settings),
+        &RackCvTrims::from_panel(trims),
+    )
+}
+
+/// The tables of one instance's settings (`sub_clean`, `eq`, ..., `mixer`, `lfo`), by unit
+/// key, as the version 2 file lays them out.
+fn bank_tables(settings: &MasterRackSettings) -> Table {
+    let mut w = Writer(Table::new());
 
     let sc = &settings.sub_clean;
     w.table("sub_clean", |w| {
@@ -204,15 +221,45 @@ pub fn to_text_with_trims(settings: &MasterRackSettings, trims: &CvTrims) -> Str
         w.num("soft_clip_amount", l.soft_clip_amount);
     });
 
+    w.table("mixer", |w| {
+        for (i, ch) in settings.mixer.ch.iter().enumerate() {
+            w.table(&format!("ch{}", i + 1), |w| {
+                w.num("level_db", ch.level_db);
+                w.num("pan", ch.pan);
+            });
+        }
+    });
     w.0.insert("lfo".into(), Value::Table(lfo_to_table(&settings.lfo)));
-    if let Some(cv) = cables_to_value(&settings.cables) {
+    w.0
+}
+
+/// The text of the preset file for the whole rack: the patch, the settings of each module
+/// instance in it, the CV cables and the CV inputs' `trims` (the cables' trims are their
+/// inputs'). Version 3.
+pub fn to_text_rack(settings: &RackSettings, trims: &RackCvTrims) -> String {
+    let mut root = Table::new();
+    root.insert("format".into(), Value::String(FORMAT.into()));
+    root.insert("version".into(), Value::Integer(VERSION));
+    let mut w = Writer(root);
+    w.num("input_trim_db", settings.banks[0].input_trim_db);
+    let (rack, audio) = patch_to_values(&settings.patch);
+    w.0.insert("rack".into(), rack);
+    w.0.insert("audio".into(), audio);
+    for &m in settings.patch.modules() {
+        if let Some(unit) = m.kind.unit() {
+            let mut tables = bank_tables(&settings.banks[m.inst as usize]);
+            if let Some(t) = tables.remove(unit.key()) {
+                w.0.insert(module_key(m), t);
+            }
+        }
+    }
+    if let Some(cv) = cables_to_value(&settings.cv) {
         w.0.insert("cv".into(), cv);
     }
-    let trims = trims.clone().with_cables(&settings.cables);
+    let trims = trims.clone().with_cables(&settings.cv);
     if let Some(t) = cv_trims_to_value(&trims) {
         w.0.insert("cv_trim".into(), t);
     }
-
     let body = toml::to_string(&w.0).unwrap_or_default();
     format!("# OpenRB-F38 Master Rack preset (.rbr). Edit with care: values are clamped.\n{body}")
 }
@@ -231,6 +278,78 @@ pub fn from_text_report(text: &str) -> Result<(MasterRackSettings, CableReport),
 /// [`from_text_report`] with the CV inputs' trims (the `cv_trim` table; a plugged cable's trim
 /// is its input's, so it wins over the table's).
 pub fn from_text_full(text: &str) -> Result<(MasterRackSettings, CvTrims, CableReport), String> {
+    let (rack, trims, mut report) = from_text_rack(text)?;
+    report.panel_unsupported = panel_unsupported(&rack, &trims);
+    let (panel, trims) = panel_of(&rack, &trims);
+    Ok((panel, trims, report))
+}
+
+/// How many things of the file's patch the single-bank panel cannot hold: the modules that are
+/// not the default patch's (or are missing from it, or in another order), the audio cables
+/// that are not the default patch's, the CV cables that are not between instances #1 and the
+/// CV inputs' trims (`cv_trim`) of the other instances.
+/// Zero when the panel shows the whole patch. This goes away with the panel (task-207/208).
+pub fn panel_unsupported(rack: &RackSettings, trims: &RackCvTrims) -> usize {
+    let default = RackPatch::default();
+    let (have, want) = (rack.patch.modules(), default.modules());
+    let mut n = have.iter().filter(|m| !want.contains(m)).count()
+        + want.iter().filter(|m| !have.contains(m)).count();
+    if n == 0 && have != want {
+        n = 1;
+    }
+    let cables: Vec<_> = rack.patch.cables().collect();
+    let default_cables: Vec<_> = default.cables().collect();
+    n += cables
+        .iter()
+        .filter(|c| !default_cables.contains(c))
+        .count()
+        + default_cables
+            .iter()
+            .filter(|c| !cables.contains(c))
+            .count();
+    n += rack
+        .cv
+        .cables()
+        .filter(|c| c.from.inst() != 0 || c.to.inst() != 0)
+        .count();
+    // the CV inputs' trims of the other instances
+    n + params::refs()
+        .filter(|r| r.inst() != 0 && trims.get(*r) != CV_DEFAULT_TRIM)
+        .count()
+}
+
+/// The panel's state when the rack is new (File > New, a song without a rack preset, the
+/// app's start): every control at its default, the cables and trims gone and both LFOs off, as
+/// a fresh install's rack. The one meaning of "default" for the app (task-215).
+pub fn default_panel() -> MasterRackSettings {
+    MasterRackSettings {
+        lfo: lfo_off(),
+        ..Default::default()
+    }
+}
+
+/// The single-bank panel's view of the rack: instance #1's bank with the rack on, and the CV
+/// cables and trims between the instances #1.
+fn panel_of(rack: &RackSettings, trims: &RackCvTrims) -> (MasterRackSettings, CvTrims) {
+    let mut panel = rack.banks[0];
+    panel.active = true;
+    panel.cables = CvPatch::default();
+    for c in rack.cv.cables() {
+        if c.from.inst() == 0 && c.to.inst() == 0 {
+            let _ = panel.cables.plug(CvCable {
+                from: c.from.out(),
+                to: c.to.id(),
+                trim: c.trim,
+            });
+        }
+    }
+    (panel, trims.panel())
+}
+
+/// The whole rack of a preset file (versions 1 to 3), with the rack on, the CV inputs' trims
+/// (a plugged cable's trim is its input's, so it wins over the table's) and the count of what
+/// was dropped or clamped.
+pub fn from_text_rack(text: &str) -> Result<(RackSettings, RackCvTrims, CableReport), String> {
     let root: Table = text
         .parse()
         .map_err(|e| format!("not a rack preset (invalid TOML): {e}"))?;
@@ -238,6 +357,7 @@ pub fn from_text_full(text: &str) -> Result<(MasterRackSettings, CvTrims, CableR
         return Err("not a rack preset (it is not an OpenRB-F38 Master Rack file)".into());
     }
     let version = match root.get("version").and_then(Value::as_integer) {
+        Some(v) if v < 1 => return Err(format!("not a rack preset (version {v})")),
         Some(v) if v > VERSION => {
             return Err(format!(
                 "the preset is version {v}; this app reads up to {VERSION}"
@@ -246,11 +366,72 @@ pub fn from_text_full(text: &str) -> Result<(MasterRackSettings, CvTrims, CableR
         Some(v) => v,
         None => return Err("not a rack preset (no version)".into()),
     };
+    let mut report = CableReport::default();
+    // without `rack` the file is the default patch (versions 1 and 2, or a version 3 by hand)
+    let has_rack = matches!(root.get("rack"), Some(Value::Array(_)));
+    if root.contains_key("rack") && !has_rack {
+        // a `rack` that is not an array is one dropped entry, and the default patch
+        report.modules_dropped += 1;
+    }
+    let patch = if has_rack {
+        patch_from_values(root.get("rack"), root.get("audio"), &mut report)
+    } else {
+        RackPatch::default()
+    };
+    if has_rack {
+        // a table of an instance that is not in `rack` is ignored and counted
+        for key in root.keys() {
+            if let Some(m) = module_from_key(key)
+                && m.kind.unit().is_some()
+                && !patch.contains(m)
+            {
+                report.modules_dropped += 1;
+            }
+        }
+    }
+    let mut rack = RackSettings::from_panel(&MasterRackSettings::default());
+    rack.active = true;
+    rack.patch = patch;
+    for inst in 0..MAX_COPIES {
+        // the file's tables of this instance, under the unit keys the bank reader knows
+        let mut src = Table::new();
+        if inst == 0
+            && let Some(v) = root.get("input_trim_db")
+        {
+            src.insert("input_trim_db".into(), v.clone());
+        }
+        for kind in ModuleKind::MOVABLE {
+            let m = ModuleRef::new(kind, inst as u8);
+            let (Some(unit), true) = (kind.unit(), patch.contains(m)) else {
+                continue;
+            };
+            if let Some(t) = root.get(&module_key(m)) {
+                src.insert(unit.key().into(), t.clone());
+            }
+        }
+        // a bank no module uses keeps the defaults
+        if inst == 0 || patch.modules().iter().any(|m| m.inst as usize == inst) {
+            rack.banks[inst] = read_bank(&src, version)?;
+        }
+    }
+    let mut trims = RackCvTrims::default();
+    if version >= 2 {
+        let cv;
+        (cv, report) = cables_from_value(root.get("cv"), &patch, report);
+        rack.cv = cv;
+        trims = cv_trims_from_value(root.get("cv_trim"), &mut report).with_cables(&rack.cv);
+    }
+    Ok((rack, trims, report))
+}
+
+/// One instance's settings from its tables (`src` holds them by unit key; `input_trim_db` for
+/// instance #1), over the defaults.
+fn read_bank(root: &Table, version: i64) -> Result<MasterRackSettings, String> {
     let mut s = MasterRackSettings {
-        active: true,
+        active: false,
         ..Default::default()
     };
-    let r = Reader(Some(&root));
+    let r = Reader(Some(root));
     r.num("input_trim_db", &mut s.input_trim_db, -12.0, 12.0);
 
     let sc = r.sub("sub_clean");
@@ -409,18 +590,21 @@ pub fn from_text_full(text: &str) -> Result<(MasterRackSettings, CvTrims, CableR
         1.0,
     );
 
-    let mut report = CableReport::default();
-    let mut trims = CvTrims::default();
+    let mx = r.sub("mixer");
+    for (i, ch) in s.mixer.ch.iter_mut().enumerate() {
+        let c = mx.sub(&format!("ch{}", i + 1));
+        c.num("level_db", &mut ch.level_db, MIXER_OFF_DB, MIXER_MAX_DB);
+        c.num("pan", &mut ch.pan, -1.0, 1.0);
+    }
+
     // a version 1 file, or one without the `lfo` table, knows no LFO: both stay off
     s.lfo = lfo_off();
-    if version >= 2 {
-        if let Some(t) = r.sub("lfo").0 {
-            s.lfo = lfo_from_table(Some(t), MasterRackSettings::default().lfo)?;
-        }
-        (s.cables, report) = cables_from_value(root.get("cv"));
-        trims = cv_trims_from_value(root.get("cv_trim"), &mut report).with_cables(&s.cables);
+    if version >= 2
+        && let Some(t) = r.sub("lfo").0
+    {
+        s.lfo = lfo_from_table(Some(t), MasterRackSettings::default().lfo)?;
     }
-    Ok((s, trims, report))
+    Ok(s)
 }
 
 /// ORB-LFO2000 with both LFOs off (the state of a file or settings without an `lfo` table).
@@ -444,6 +628,16 @@ pub struct CableReport {
     /// The entries of the `cv_trim` table dropped: a key that is no control, or a value that
     /// is not a number.
     pub trims_dropped: usize,
+    /// The `rack` entries dropped (an unknown, repeated, fixed or past-the-limit module) and
+    /// the tables of instances that are not in `rack`, ignored.
+    pub modules_dropped: usize,
+    /// The `[[audio]]` cables dropped: an unknown port, a port that already has a cable, a
+    /// cycle, a module that is not in the rack.
+    pub audio_dropped: usize,
+    /// Set by the panel's readers ([`from_text_full`]): the things of the file's patch the
+    /// single-bank panel cannot hold ([`panel_unsupported`]). The app then leaves the file as
+    /// it is instead of writing the panel's patch over it.
+    pub panel_unsupported: usize,
 }
 
 impl CableReport {
@@ -451,6 +645,21 @@ impl CableReport {
     pub fn note(&self) -> String {
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         let mut parts = Vec::new();
+        let u = self.panel_unsupported;
+        if u > 0 {
+            parts.push(format!(
+                "{u} patch item{} this panel cannot show, kept in the file",
+                plural(u)
+            ));
+        }
+        let m = self.modules_dropped;
+        if m > 0 {
+            parts.push(format!("{m} module{} dropped", plural(m)));
+        }
+        let a = self.audio_dropped;
+        if a > 0 {
+            parts.push(format!("{a} audio cable{} dropped", plural(a)));
+        }
         let d = self.dropped;
         if d > 0 {
             parts.push(format!("{d} CV cable{} dropped", plural(d)));
@@ -492,7 +701,7 @@ fn waveform_key(w: Waveform) -> &'static str {
     }
 }
 
-/// The `lfo` table of ORB-LFO2000's controls (also the app settings' `rack_lfo`).
+/// The `lfo` table of ORB-LFO2000's controls.
 pub fn lfo_to_table(unit: &LfoUnitSettings) -> Table {
     let mut w = Writer(Table::new());
     w.num("cross", unit.cross);
@@ -545,13 +754,13 @@ pub fn lfo_from_table(t: Option<&Table>, base: LfoUnitSettings) -> Result<LfoUni
 }
 
 /// The `[[cv]]` array of the cables, or none when there are none.
-pub fn cables_to_value(patch: &CvPatch) -> Option<Value> {
+pub fn cables_to_value(patch: &RackCvPatch) -> Option<Value> {
     let cables: Vec<Value> = patch
         .cables()
         .map(|c| {
             let mut w = Writer(Table::new());
-            w.0.insert("from".into(), Value::String(c.from.key().into()));
-            w.0.insert("to".into(), Value::String(c.to.key().into()));
+            w.0.insert("from".into(), Value::String(c.from.key()));
+            w.0.insert("to".into(), Value::String(c.to.key()));
             w.num("trim", c.trim);
             Value::Table(w.0)
         })
@@ -559,19 +768,27 @@ pub fn cables_to_value(patch: &CvPatch) -> Option<Value> {
     (!cables.is_empty()).then_some(Value::Array(cables))
 }
 
-/// The cables of a `cv` array (a missing or wrong-typed array is no cables). A cable with an
-/// unknown key, a trim that is not a number, or a jack that is taken is dropped; a missing trim
-/// is the default 50 %, one out of range is clamped. [`CableReport`] counts both.
-pub fn cables_from_value(value: Option<&Value>) -> (CvPatch, CableReport) {
-    let mut patch = CvPatch::default();
-    let mut report = CableReport::default();
+/// The cables of a `cv` array (a missing or wrong-typed array is no cables), added to
+/// `report`. A cable with an unknown key, a trim that is not a number, a jack that is taken
+/// or an end whose module is not in `patch` is dropped; a missing trim is the default 50 %,
+/// one out of range is clamped. [`CableReport`] counts both.
+pub fn cables_from_value(
+    value: Option<&Value>,
+    rack: &RackPatch,
+    mut report: CableReport,
+) -> (RackCvPatch, CableReport) {
+    let mut patch = RackCvPatch::default();
     let Some(Value::Array(items)) = value else {
         return (patch, report);
     };
     for item in items {
         let key = |k: &str| item.get(k).and_then(Value::as_str);
-        let from = key("from").and_then(CvOutput::from_key);
-        let to = key("to").and_then(ParamId::from_key);
+        let from = key("from")
+            .and_then(CvSource::from_key)
+            .filter(|f| rack.contains(ModuleRef::new(ModuleKind::Lfo, f.inst())));
+        let to = key("to")
+            .and_then(ParamRef::from_key)
+            .filter(|t| rack.contains(module_of(*t)));
         let trim = match item.get("trim") {
             None => Some(CV_DEFAULT_TRIM),
             Some(Value::Float(f)) => Some(*f as f32),
@@ -583,7 +800,7 @@ pub fn cables_from_value(value: Option<&Value>) -> (CvPatch, CableReport) {
             continue;
         };
         let clamped = trim.clamp(-1.0, 1.0);
-        let cable = CvCable {
+        let cable = RackCvCable {
             from,
             to,
             trim: clamped,
@@ -634,22 +851,77 @@ impl CvTrims {
 
 /// The `cv_trim` table: the inputs whose trim is not the default 50 %, by registry key, or
 /// none when every trim is the default.
-pub fn cv_trims_to_value(trims: &CvTrims) -> Option<Value> {
+pub fn cv_trims_to_value(trims: &RackCvTrims) -> Option<Value> {
     let mut w = Writer(Table::new());
-    for id in params::ids() {
-        let t = trims.get(id);
+    for r in params::refs() {
+        let t = trims.get(r);
         if t != CV_DEFAULT_TRIM {
-            w.num(id.key(), t);
+            w.num(&r.key(), t);
         }
     }
     (!w.0.is_empty()).then_some(Value::Table(w.0))
 }
 
+/// The trim knobs of the CV inputs of every module instance (`CvTrims` for the panel's
+/// instance #1): one per control of the registry and instance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RackCvTrims(Vec<f32>);
+
+impl Default for RackCvTrims {
+    fn default() -> Self {
+        Self(vec![CV_DEFAULT_TRIM; params::params().len() * MAX_COPIES])
+    }
+}
+
+impl RackCvTrims {
+    fn slot(r: ParamRef) -> usize {
+        r.inst() as usize * params::params().len() + r.id().index()
+    }
+
+    /// The trim of `r`'s input.
+    pub fn get(&self, r: ParamRef) -> f32 {
+        self.0[Self::slot(r)]
+    }
+
+    /// Sets the trim of `r`'s input, clamped to -1..1 (NaN is ignored).
+    pub fn set(&mut self, r: ParamRef, trim: f32) {
+        if !trim.is_nan() {
+            self.0[Self::slot(r)] = trim.clamp(-1.0, 1.0);
+        }
+    }
+
+    /// The trims with each plugged cable's trim on its input: a cable's trim is its input's.
+    pub fn with_cables(mut self, patch: &RackCvPatch) -> Self {
+        for c in patch.cables() {
+            self.set(c.to, c.trim);
+        }
+        self
+    }
+
+    /// The panel's trims: those of instance #1.
+    pub fn panel(&self) -> CvTrims {
+        let mut t = CvTrims::default();
+        for id in params::ids() {
+            t.set(id, self.get(ParamRef::first(id)));
+        }
+        t
+    }
+
+    /// The trims of the panel as the instance #1's, the others at 50 %.
+    pub fn from_panel(panel: &CvTrims) -> Self {
+        let mut t = Self::default();
+        for id in params::ids() {
+            t.set(ParamRef::first(id), panel.get(id));
+        }
+        t
+    }
+}
+
 /// The trims of a `cv_trim` table (a missing or wrong-typed table: every trim 50 %). A key
 /// that is no control or `active`, or a value that is not a number, is dropped and counted in
 /// `report.trims_dropped`; a value out of range is clamped and counted in `report.clamped`.
-pub fn cv_trims_from_value(value: Option<&Value>, report: &mut CableReport) -> CvTrims {
-    let mut trims = CvTrims::default();
+pub fn cv_trims_from_value(value: Option<&Value>, report: &mut CableReport) -> RackCvTrims {
+    let mut trims = RackCvTrims::default();
     let Some(Value::Table(t)) = value else {
         return trims;
     };
@@ -659,7 +931,7 @@ pub fn cv_trims_from_value(value: Option<&Value>, report: &mut CableReport) -> C
             Value::Integer(i) => Some(*i as f32),
             _ => None,
         };
-        let (Some(id), Some(trim)) = (ParamId::from_key(key), trim.filter(|t| !t.is_nan())) else {
+        let (Some(r), Some(trim)) = (ParamRef::from_key(key), trim.filter(|t| !t.is_nan())) else {
             report.trims_dropped += 1;
             continue;
         };
@@ -667,9 +939,163 @@ pub fn cv_trims_from_value(value: Option<&Value>, report: &mut CableReport) -> C
         if clamped != trim {
             report.clamped += 1;
         }
-        trims.set(id, clamped);
+        trims.set(r, clamped);
     }
     trims
+}
+
+/// The control's module: the kind whose unit it belongs to, and its instance.
+fn module_of(r: ParamRef) -> ModuleRef {
+    let unit = r.param().unit;
+    let kind = if unit == Unit::Input {
+        ModuleKind::MasterIn
+    } else {
+        ModuleKind::MOVABLE
+            .into_iter()
+            .find(|k| k.unit() == Some(unit))
+            .unwrap_or(ModuleKind::MasterIn)
+    };
+    ModuleRef::new(kind, r.inst())
+}
+
+/// The key of a kind of module in the file (`eq`, `splitter`, `master_in`).
+fn kind_key(kind: ModuleKind) -> &'static str {
+    match kind {
+        ModuleKind::MasterIn => "master_in",
+        ModuleKind::MasterOut => "master_out",
+        ModuleKind::Splitter => "splitter",
+        k => k.unit().map_or("", Unit::key),
+    }
+}
+
+/// The key of a module instance: `eq` for #1, `eq#2` for #2.
+pub fn module_key(m: ModuleRef) -> String {
+    match m.inst {
+        0 => kind_key(m.kind).into(),
+        n => format!("{}#{}", kind_key(m.kind), n + 1),
+    }
+}
+
+/// The movable module with this key (`eq#1` reads as `eq`); none for an unknown kind, an
+/// instance outside #1 to #4 or a fixed module.
+pub fn module_from_key(key: &str) -> Option<ModuleRef> {
+    let (name, inst) = match key.split_once('#') {
+        None => (key, 0),
+        Some((name, n)) => match n.as_bytes() {
+            &[d @ b'1'..=b'9'] if usize::from(d - b'0') <= MAX_COPIES => (name, d - b'1'),
+            _ => return None,
+        },
+    };
+    ModuleKind::MOVABLE
+        .into_iter()
+        .find(|k| kind_key(*k) == name)
+        .map(|k| ModuleRef::new(k, inst))
+}
+
+/// The names of the ports of a kind, input or output ports by index.
+fn port_names(kind: ModuleKind, output: bool) -> &'static [&'static str] {
+    match (kind, output) {
+        (ModuleKind::MasterIn, true) => &["mix", "key808", "key909"],
+        (ModuleKind::Splitter, true) => &["out_a", "out_b"],
+        (ModuleKind::Mixer, false) => &["in1", "in2", "in3", "in4"],
+        (k, true) if k.outputs() == 1 => &["out"],
+        (k, false) if k.inputs() == 1 => &["in"],
+        _ => &[],
+    }
+}
+
+fn port_key(p: PortRef, output: bool) -> String {
+    let name = port_names(p.module.kind, output)
+        .get(p.port as usize)
+        .copied()
+        .unwrap_or("");
+    format!("{}.{name}", module_key(p.module))
+}
+
+/// The port of a `<instance>.<port>` key; MASTER IN and MASTER OUT included.
+fn port_from_key(key: &str, output: bool) -> Option<PortRef> {
+    let (module, port) = key.split_once('.')?;
+    let m = match module {
+        "master_in" => ModuleRef::MASTER_IN,
+        "master_out" => ModuleRef::MASTER_OUT,
+        _ => module_from_key(module)?,
+    };
+    let port = port_names(m.kind, output).iter().position(|n| *n == port)?;
+    Some(PortRef {
+        module: m,
+        port: port as u8,
+    })
+}
+
+/// The `rack` array (the movable modules' keys, top to bottom) and the `audio` array (a
+/// `from`/`to` table per cable) of a patch.
+pub fn patch_to_values(patch: &RackPatch) -> (Value, Value) {
+    let rack = patch
+        .modules()
+        .iter()
+        .map(|&m| Value::String(module_key(m)))
+        .collect();
+    let audio = patch
+        .cables()
+        .map(|(from, to)| {
+            let mut t = Table::new();
+            t.insert("from".into(), Value::String(port_key(from, true)));
+            t.insert("to".into(), Value::String(port_key(to, false)));
+            Value::Table(t)
+        })
+        .collect();
+    (Value::Array(rack), Value::Array(audio))
+}
+
+/// The patch of a `rack` array and an `audio` array. An entry of `rack` that is not a known
+/// movable module, repeats one or passes the limit of 24 is dropped; an `audio` cable that
+/// cannot be plugged is dropped (the first of two for a port wins); both are counted in
+/// `report`. Without `audio` the modules are cabled in series in the order of the rack,
+/// from MASTER IN to MASTER OUT, skipping ORB-LFO2000 (which has no audio).
+pub fn patch_from_values(
+    rack: Option<&Value>,
+    audio: Option<&Value>,
+    report: &mut CableReport,
+) -> RackPatch {
+    let mut patch = RackPatch::empty();
+    let Some(Value::Array(items)) = rack else {
+        return RackPatch::default();
+    };
+    for item in items {
+        let m = item.as_str().and_then(module_from_key);
+        match m {
+            Some(m) if !patch.contains(m) && patch.place_unrouted(m).is_ok() => {}
+            _ => report.modules_dropped += 1,
+        }
+    }
+    match audio {
+        None => {
+            let mut prev = ModuleRef::MASTER_IN.output(0);
+            for m in patch.modules().to_vec() {
+                if m.kind.inputs() > 0 && m.kind.outputs() > 0 {
+                    let _ = patch.connect(prev, m.input(0));
+                    prev = m.output(0);
+                }
+            }
+            let _ = patch.connect(prev, ModuleRef::MASTER_OUT.input(0));
+        }
+        Some(Value::Array(cables)) => {
+            for c in cables {
+                let key = |k: &str| c.get(k).and_then(Value::as_str);
+                let from = key("from").and_then(|k| port_from_key(k, true));
+                let to = key("to").and_then(|k| port_from_key(k, false));
+                let ok = match (from, to) {
+                    (Some(f), Some(t)) => patch.connect(f, t).is_ok(),
+                    _ => false,
+                };
+                if !ok {
+                    report.audio_dropped += 1;
+                }
+            }
+        }
+        Some(_) => report.audio_dropped += 1,
+    }
+    patch
 }
 
 /// Reads the preset file at `path`.
@@ -688,6 +1114,20 @@ pub fn read_full(path: &Path) -> Result<(MasterRackSettings, CvTrims, CableRepor
     let text = String::from_utf8(bytes)
         .map_err(|_| format!("{}: not a rack preset (not UTF-8 text)", path.display()))?;
     from_text_full(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Reads the preset file at `path` as the whole rack (see [`from_text_rack`]).
+pub fn read_rack(path: &Path) -> Result<(RackSettings, RackCvTrims, CableReport), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| format!("{}: not a rack preset (not UTF-8 text)", path.display()))?;
+    from_text_rack(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Writes the whole rack as the preset file at `path` (see [`to_text_rack`]).
+pub fn write_rack(path: &Path, settings: &RackSettings, trims: &RackCvTrims) -> Result<(), String> {
+    std::fs::write(path, to_text_rack(settings, trims))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Writes the preset file at `path` (every input's trim at 50 % but the plugged cables').
@@ -754,6 +1194,8 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests {
+    use orb_engine::master_rack::CvOutput;
+
     use super::*;
 
     fn busy() -> MasterRackSettings {
@@ -828,7 +1270,7 @@ mod tests {
     #[test]
     fn lfo_settings_and_cables_are_written_in_the_version_2_layout() {
         let t: Table = to_text(&busy()).parse().unwrap();
-        assert_eq!(t["version"].as_integer(), Some(2));
+        assert_eq!(t["version"].as_integer(), Some(3));
         assert_eq!(t["lfo"]["cross"].as_float(), Some(-0.25));
         assert_eq!(t["lfo"]["lfo2"]["waveform"].as_str(), Some("saw_down"));
         assert_eq!(t["lfo"]["lfo2"]["division"].as_integer(), Some(7));
@@ -919,7 +1361,8 @@ mod tests {
             CableReport {
                 dropped: 6,
                 clamped: 2,
-                trims_dropped: 0
+                trims_dropped: 0,
+                ..Default::default()
             }
         );
         let get = |from: &str, key: &str| {
@@ -949,7 +1392,8 @@ mod tests {
             CableReport {
                 dropped: 1,
                 clamped: 2,
-                trims_dropped: 3
+                trims_dropped: 3,
+                ..Default::default()
             }
             .note(),
             "1 CV cable dropped, 3 CV trims dropped, 2 trims clamped"
@@ -1000,7 +1444,8 @@ mod tests {
             CableReport {
                 dropped: 0,
                 clamped: 1,
-                trims_dropped: 3
+                trims_dropped: 3,
+                ..Default::default()
             }
         );
         assert_eq!(read.get(id("eq.band3.freq")), 1.0);
@@ -1055,7 +1500,7 @@ mod tests {
             text.contains("format = \"OpenRB-F38 Master Rack\""),
             "{text}"
         );
-        assert!(text.contains("version = 2"));
+        assert!(text.contains("version = 3"));
         assert!(!text.contains("active"));
     }
 
@@ -1141,6 +1586,438 @@ mod tests {
         write(&path, &busy()).unwrap();
         assert_eq!(read(&path).unwrap(), busy());
         assert!(read(&dir.join("missing.rbr")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn unit_tables(s: &RackSettings, m: ModuleRef) -> Value {
+        bank_tables(&s.banks[m.inst as usize])[m.kind.unit().unwrap().key()].clone()
+    }
+
+    fn rbr(body: &str) -> String {
+        format!("format = \"OpenRB-F38 Master Rack\"\nversion = 3\n{body}")
+    }
+
+    /// A patch with copies, a splitter, a mixer, extra cables, CV cables between instances
+    /// and trims.
+    fn modular() -> (RackSettings, RackCvTrims) {
+        let mut s = RackSettings::from_panel(&busy());
+        let at = |s: &RackSettings, k| s.patch.position(ModuleRef::new(k, 0)).unwrap();
+        let eq_pos = at(&s, ModuleKind::Eq) + 1;
+        s.insert(ModuleKind::Eq, eq_pos).unwrap();
+        s.insert(ModuleKind::Lfo, 0).unwrap();
+        let end = s.patch.len();
+        s.insert(ModuleKind::Splitter, end).unwrap();
+        let end = s.patch.len();
+        s.insert(ModuleKind::Mixer, end).unwrap();
+        let split = ModuleRef::new(ModuleKind::Splitter, 0);
+        let mixer = ModuleRef::new(ModuleKind::Mixer, 0);
+        s.patch.connect(split.output(1), mixer.input(1)).unwrap();
+        s.banks[1].eq.output_db = -2.0;
+        s.banks[1].eq.bands[2].freq = 440.0;
+        s.banks[1].lfo.lfo[0].rate_hz = 3.0;
+        s.banks[0].mixer.ch[1].level_db = -6.0;
+        s.banks[0].mixer.ch[1].pan = 0.5;
+        let key = |k: &str| ParamRef::from_key(k).unwrap();
+        for (from, to, trim) in [
+            ("lfo#2.lfo1.out1", "eq#2.band3.freq", 0.5),
+            ("lfo1.inv2", "eq#2.output_db", -0.25),
+            ("lfo#2.sum", "mixer.ch2.pan", 1.0),
+        ] {
+            let from = CvSource::from_key(from).unwrap();
+            let to = key(to);
+            s.cv.plug(RackCvCable { from, to, trim }).unwrap();
+        }
+        let mut trims = RackCvTrims::default();
+        trims.set(key("eq#2.band2.q"), -0.75);
+        trims.set(key("eq.band2.q"), 0.125);
+        (s, trims)
+    }
+
+    #[test]
+    fn a_version_3_file_round_trips_a_modular_patch() {
+        let (s, trims) = modular();
+        assert_eq!(s.patch.count(ModuleKind::Eq), 2);
+        let text = to_text_rack(&s, &trims);
+        let t: Table = text.parse().unwrap();
+        assert_eq!(t["version"].as_integer(), Some(3));
+        let rack: Vec<_> = t["rack"].as_array().unwrap().iter().collect();
+        assert!(rack.contains(&&Value::String("eq#2".into())));
+        assert!(t["eq#2"]["output_db"].as_float() == Some(-2.0));
+        assert!(t.contains_key("mixer") && !t.contains_key("vinyl#2"));
+        // the panel's three cables and the three between instances
+        let cv = t["cv"].as_array().unwrap();
+        assert_eq!(cv.len(), 6);
+        assert!(
+            cv.iter()
+                .any(|c| c["to"].as_str() == Some("eq#2.band3.freq"))
+        );
+        assert!(cv.iter().any(|c| c["from"].as_str() == Some("lfo#2.sum")));
+        let (back, read, report) = from_text_rack(&text).unwrap();
+        assert_eq!(report, CableReport::default(), "{text}");
+        assert!(back.active);
+        assert_eq!(back.patch, s.patch);
+        assert_eq!(back.cv, s.cv);
+        assert_eq!(read, trims.clone().with_cables(&s.cv));
+        for &m in s.patch.modules() {
+            if m.kind.unit().is_some() {
+                assert_eq!(unit_tables(&back, m), unit_tables(&s, m), "{m:?}");
+            }
+        }
+        assert_eq!(back.banks[0].input_trim_db, s.banks[0].input_trim_db);
+        // writing what was read gives the same text
+        assert_eq!(to_text_rack(&back, &read), text);
+        // the panel's view of the file: instance #1 and the cables between the instances #1
+        let (panel, panel_trims, _) = from_text_full(&text).unwrap();
+        assert_eq!(panel.eq, s.banks[0].eq);
+        assert_eq!(panel.cables, busy().cables);
+        assert_eq!(
+            panel_trims.get(ParamId::from_key("eq.band2.q").unwrap()),
+            0.125
+        );
+    }
+
+    /// Files of versions 1 and 2 are the default patch with their tables in bank #1.
+    #[test]
+    fn older_files_and_the_factory_presets_load_as_the_default_patch() {
+        let mut all: Vec<MasterRackSettings> = vec![busy(), MasterRackSettings::default()];
+        all.extend(
+            crate::masterrack::factory_presets()
+                .into_iter()
+                .map(|p| p.settings),
+        );
+        for mut panel in all {
+            panel.active = true;
+            let want = RackSettings::from_panel(&panel);
+            // a version 2 file of the panel
+            let v2 = to_text(&panel).replace("version = 3", "version = 2");
+            let v2 = v2
+                .lines()
+                .filter(|l| !l.starts_with("rack") && !l.starts_with("audio"));
+            let v2: String = v2.map(|l| format!("{l}\n")).collect();
+            let v2 = v2.replace("audio = []", "");
+            let (got, _, report) = from_text_rack(&v2).unwrap();
+            assert_eq!(report, CableReport::default());
+            assert_eq!(got.patch, RackPatch::default());
+            assert_eq!(got.banks[0], want.banks[0]);
+            assert_eq!(got, want);
+            // and the version 3 writer's file
+            assert_eq!(from_text_rack(&to_text(&panel)).unwrap().0, want);
+        }
+        // a hand-written version 1 file
+        let v1 = "format = \"OpenRB-F38 Master Rack\"\nversion = 1\n[saturation]\ndrive = 7\n";
+        let (got, _, _) = from_text_rack(v1).unwrap();
+        assert_eq!(got.patch, RackPatch::default());
+        assert_eq!(got.banks[0].saturation.drive, 7.0);
+        assert!(got.cv.is_empty());
+    }
+
+    #[test]
+    fn without_audio_the_modules_are_cabled_in_series_in_the_order_of_rack() {
+        let text = rbr(
+            "rack = [\"lfo\", \"sub_clean\", \"splitter\", \"eq#2\", \"eq\", \"eq\", \"bogus\", \
+             \"master_in\", \"eq#5\", \"mixer#1\", 4]\n[\"eq#2\"]\noutput_db = 3\n\
+             [\"vinyl#3\"]\nenabled = true\n[vinyl]\nenabled = true\n",
+        );
+        let (s, _, report) = from_text_rack(&text).unwrap();
+        // dropped: the repeated eq, bogus, master_in, eq#5, the number 4 and the 3 tables
+        // of instances that are not in the rack (vinyl#3, vinyl)
+        assert_eq!(report.modules_dropped, 5 + 2, "{report:?}");
+        assert_eq!(report.audio_dropped, 0);
+        let keys: Vec<_> = s.patch.modules().iter().map(|&m| module_key(m)).collect();
+        assert_eq!(
+            keys,
+            ["lfo", "sub_clean", "splitter", "eq#2", "eq", "mixer"]
+        );
+        let cables: Vec<_> = s
+            .patch
+            .cables()
+            .map(|(f, t)| (port_key(f, true), port_key(t, false)))
+            .collect();
+        let want = [
+            ("master_in.mix", "sub_clean.in"),
+            ("sub_clean.out", "splitter.in"),
+            ("splitter.out_a", "eq#2.in"),
+            ("eq#2.out", "eq.in"),
+            ("eq.out", "mixer.in1"),
+            ("mixer.out", "master_out.in"),
+        ];
+        assert_eq!(cables.len(), want.len(), "{cables:?}");
+        for (f, t) in want {
+            assert!(
+                cables.contains(&(f.to_string(), t.to_string())),
+                "{f} {cables:?}"
+            );
+        }
+        assert_eq!(s.banks[1].eq.output_db, 3.0);
+        assert_eq!(report.note(), "7 modules dropped");
+    }
+
+    #[test]
+    fn modules_past_the_limits_and_bad_audio_cables_are_dropped_and_counted() {
+        let kinds = [
+            "eq",
+            "vinyl",
+            "bitcrush",
+            "rotary",
+            "saturation",
+            "compressor",
+        ];
+        let mut rack: Vec<String> = Vec::new();
+        for k in kinds {
+            rack.push(format!("\"{k}\""));
+            for n in 2..=4 {
+                rack.push(format!("\"{k}#{n}\""));
+            }
+        }
+        rack.push("\"limiter\"".into()); // the 25th
+        let audio = "[[audio]]\nfrom = \"master_in.mix\"\nto = \"eq.in\"\n\
+             [[audio]]\nfrom = \"master_in.mix\"\nto = \"eq#2.in\"\n\
+             [[audio]]\nfrom = \"eq#2.out\"\nto = \"eq.in\"\n\
+             [[audio]]\nfrom = \"eq.out\"\nto = \"eq#2.in\"\n\
+             [[audio]]\nfrom = \"eq#2.out\"\nto = \"eq.in\"\n\
+             [[audio]]\nfrom = \"eq#2.out\"\nto = \"eq#3.in\"\n\
+             [[audio]]\nfrom = \"eq#3.out\"\nto = \"eq#2.in\"\n\
+             [[audio]]\nfrom = \"limiter.out\"\nto = \"master_out.in\"\n\
+             [[audio]]\nfrom = \"eq.nope\"\nto = \"master_out.in\"\n\
+             [[audio]]\nfrom = \"mixer.out\"\nto = \"master_out.in\"\n\
+             [[audio]]\nfrom = 3\n\
+             [[audio]]\nfrom = \"eq#4.out\"\nto = \"master_out.in\"\n";
+        let text = rbr(&format!("rack = [{}]\n{audio}", rack.join(", ")));
+        let (s, _, report) = from_text_rack(&text).unwrap();
+        assert_eq!(s.patch.len(), 24);
+        assert_eq!(report.modules_dropped, 1);
+        let cables = s.patch.cables().count();
+        // 12 entries: the repeated source, the cycle, the module not in the rack, the unknown
+        // port and the entry without `to` are dropped (the first cable of a port wins)
+        assert_eq!(cables + report.audio_dropped, 12, "{report:?}");
+        assert!(report.audio_dropped >= 7, "{report:?}");
+        // an empty audio array is no cables, not a series chain
+        let (s, _, report) = from_text_rack(&rbr("rack = [\"eq\"]\naudio = []\n")).unwrap();
+        assert_eq!(s.patch.cables().count(), 0);
+        assert_eq!(report, CableReport::default());
+    }
+
+    /// What the one-bank panel cannot hold is counted: copies, audio cables, CV cables between
+    /// copies and the `cv_trim` entries of other instances.
+    #[test]
+    fn the_panel_counts_what_it_cannot_hold() {
+        let panel = |text: &str| from_text_full(text).unwrap().2.panel_unsupported;
+        let plain = to_text(&busy());
+        assert_eq!(panel(&plain), 0);
+        // a trim of another instance, on its own
+        assert_eq!(panel(&rbr("[cv_trim]\n\"eq#2.band3.q\" = 0.1\n")), 1);
+        // a trim of instance #1 is the panel's
+        let own = rbr("[cv_trim]\n\"eq.band3.q\" = 0.1\n");
+        assert_eq!(panel(&own), 0);
+        // a copy of a module, and a cable of a copy
+        let (s, trims) = modular();
+        assert!(panel(&to_text_rack(&s, &trims)) >= 4);
+    }
+
+    #[test]
+    fn cv_cables_to_modules_that_are_not_in_the_rack_are_dropped() {
+        let text = rbr("rack = [\"lfo#2\", \"eq\"]\n\
+             [[cv]]\nfrom = \"lfo#2.lfo1.out1\"\nto = \"eq.band3.freq\"\n\
+             [[cv]]\nfrom = \"lfo1.out1\"\nto = \"eq.band3.q\"\n\
+             [[cv]]\nfrom = \"lfo#2.lfo1.out2\"\nto = \"eq#2.band3.q\"\n\
+             [[cv]]\nfrom = \"lfo#2.lfo1.out3\"\nto = \"input.trim_db\"\ntrim = 0.5\n");
+        let (s, _, report) = from_text_rack(&text).unwrap();
+        assert_eq!(s.cv.cables().count(), 2);
+        assert_eq!(report.dropped, 2);
+    }
+
+    #[test]
+    fn hostile_files_do_not_panic() {
+        for body in [
+            "rack = [1, [], {}]\naudio = 5\ncv = \"x\"\ncv_trim = [1]\n",
+            "rack = \"eq\"\naudio = [1, [], {}]\n",
+            "rack = [\"eq#\", \"#2\", \"eq#0\", \"eq#10\", \"\", \"eq.in\"]\naudio = [{}]\n",
+            "eq = 3\n\"eq#2\" = [1]\nrack = [\"eq#2\"]\n",
+            "rack = [\"eq\"]\n[eq]\nbands = [1, 2, { freq = \"x\" }]\n",
+        ] {
+            let _ = from_text_rack(&rbr(body));
+        }
+        assert!(from_text_rack("version = 3").is_err());
+        // a rack that is not an array is counted
+        let (s, _, r) = from_text_rack(&rbr("rack = \"eq\"\n")).unwrap();
+        assert_eq!((s.patch, r.modules_dropped), (RackPatch::default(), 1));
+        // versions below 1 are refused
+        for v in ["0", "-3"] {
+            let text = format!("format = \"OpenRB-F38 Master Rack\"\nversion = {v}\n");
+            assert!(from_text_rack(&text).unwrap_err().contains("version"));
+        }
+    }
+
+    /// NaN, infinity and a huge array neither panic nor leave the limits.
+    #[test]
+    fn nan_infinity_and_huge_arrays_stay_within_the_limits() {
+        let body = "input_trim_db = nan\n[eq]\noutput_db = inf\n[[eq.bands]]\nfreq = -inf\n\
+                    gain_db = nan\n[sub_clean]\ncutoff_hz = nan\n[mixer.ch1]\npan = inf\n\
+                    level_db = -inf\n[lfo]\ncross = nan\n[lfo.lfo1]\nrate_hz = inf\n\
+                    [cv_trim]\n\"eq.band3.q\" = nan\n\"eq.band3.freq\" = inf\n\
+                    [[cv]]\nfrom = \"lfo1.out1\"\nto = \"eq.band3.q\"\ntrim = nan\n\
+                    [[cv]]\nfrom = \"lfo1.out2\"\nto = \"eq.band3.gain_db\"\ntrim = inf\n";
+        let (s, trims, report) = from_text_rack(&rbr(body)).unwrap();
+        assert_eq!(s.banks[0].input_trim_db, 0.0);
+        // a value that is not finite is ignored: the default stays
+        assert_eq!(
+            s.banks[0].eq.output_db,
+            MasterRackSettings::default().eq.output_db
+        );
+        assert_eq!(
+            s.banks[0].sub_clean.cutoff_hz,
+            MasterRackSettings::default().sub_clean.cutoff_hz
+        );
+        assert_eq!(
+            s.banks[0].mixer.ch[0].level_db,
+            MasterRackSettings::default().mixer.ch[0].level_db
+        );
+        assert_eq!(trims.get(ParamRef::from_key("eq.band3.freq").unwrap()), 1.0);
+        assert_eq!(report.dropped, 1);
+        assert_eq!(s.cv.cables().next().unwrap().trim, 1.0);
+        // 50 000 entries of each array: nothing past the limits is kept
+        let rack = "\"eq\", ".repeat(50_000);
+        let audio = "{ from = \"eq.out\", to = \"eq.in\" }, ".repeat(50_000);
+        let text = rbr(&format!("rack = [{rack}]\naudio = [{audio}]\n"));
+        let (s, _, report) = from_text_rack(&text).unwrap();
+        assert_eq!(s.patch.len(), 1);
+        assert_eq!(report.modules_dropped, 49_999);
+        assert_eq!(s.patch.cables().count(), 0);
+        assert_eq!(report.audio_dropped, 50_000);
+    }
+
+    /// A version 1 and a version 2 file written literally render the same samples, bit for
+    /// bit, as the rack of the settings they hold, built directly (the chain's own
+    /// sample-equality with the frozen original is `orb-engine`'s `equivalence.rs`).
+    #[test]
+    fn version_1_and_2_files_render_the_same_samples_as_the_settings_they_hold() {
+        use orb_engine::master_rack::process_interleaved_f32;
+
+        let v1 = "format = \"OpenRB-F38 Master Rack\"\nversion = 1\ninput_trim_db = -2\n\
+                  [eq]\nenabled = true\noutput_db = 1.5\n[[eq.bands]]\nenabled = true\n\
+                  freq = 900\ngain_db = 4\nq = 1.2\n[saturation]\nenabled = true\ndrive = 7\n\
+                  mix = 0.8\n[compressor]\nenabled = true\nthreshold_db = -20\nratio = 4\n";
+        let v2 = format!(
+            "{}[lfo]\ncross = 0.25\n[lfo.lfo1]\non = true\nrate_hz = 3\n\
+             [[cv]]\nfrom = \"lfo1.out1\"\nto = \"saturation.drive\"\ntrim = 0.5\n\
+             [[cv]]\nfrom = \"lfo1.inv2\"\nto = \"eq.output_db\"\ntrim = -0.25\n",
+            v1.replace("version = 1", "version = 2")
+        );
+        let mut base = MasterRackSettings {
+            active: true,
+            input_trim_db: -2.0,
+            ..Default::default()
+        };
+        base.lfo = lfo_off();
+        base.eq.enabled = true;
+        base.eq.output_db = 1.5;
+        base.eq.bands[0].enabled = true;
+        base.eq.bands[0].freq = 900.0;
+        base.eq.bands[0].gain_db = 4.0;
+        base.eq.bands[0].q = 1.2;
+        base.saturation.enabled = true;
+        base.saturation.drive = 7.0;
+        base.saturation.mix = 0.8;
+        base.compressor.enabled = true;
+        base.compressor.threshold_db = -20.0;
+        base.compressor.ratio = 4.0;
+        let mut with_cv = base;
+        with_cv.lfo = LfoUnitSettings::default();
+        with_cv.lfo.cross = 0.25;
+        with_cv.lfo.lfo[0].on = true;
+        with_cv.lfo.lfo[0].rate_hz = 3.0;
+        // the version 2 file leaves the second LFO at the default (on)
+        let cable = |from, to: &str, trim| CvCable {
+            from,
+            to: ParamId::from_key(to).unwrap(),
+            trim,
+        };
+        let out1 = CvOutput::from_key("lfo1.out1").unwrap();
+        let inv2 = CvOutput::from_key("lfo1.inv2").unwrap();
+        with_cv
+            .cables
+            .plug(cable(out1, "saturation.drive", 0.5))
+            .unwrap();
+        with_cv
+            .cables
+            .plug(cable(inv2, "eq.output_db", -0.25))
+            .unwrap();
+        // a loud, busy stereo signal, two seconds
+        let mut x = 12_345u32;
+        let signal: Vec<i16> = (0..2 * 88_200)
+            .map(|i| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (x >> 17) as i16 as f64 / 32_768.0;
+                let tone = (i as f64 * 0.05).sin();
+                ((0.5 * tone + 0.3 * noise) * 24_000.0) as i16
+            })
+            .collect();
+        for (text, want) in [(v1.to_string(), base), (v2, with_cv)] {
+            let (got, _, report) = from_text_rack(&text).unwrap();
+            assert_eq!(report, CableReport::default());
+            let want = RackSettings::from_panel(&want);
+            let a = process_interleaved_f32(&got, &signal);
+            let b = process_interleaved_f32(&want, &signal);
+            assert_eq!(a.len(), b.len());
+            assert!(a.iter().zip(&b).all(|(p, q)| p.to_bits() == q.to_bits()));
+            // the rack is doing something: the output is not the input
+            let dry = process_interleaved_f32(&RackSettings::default(), &signal);
+            assert!(a.iter().zip(&dry).any(|(p, q)| p.to_bits() != q.to_bits()));
+        }
+    }
+
+    /// The files API (`write_rack`, `read_rack`) on the song's sibling path keeps the whole
+    /// patch; the app's song path is the panel's (menu.rs tests `rack_tests`).
+    #[test]
+    fn the_sibling_rbr_keeps_the_whole_modular_patch_through_the_files_api() {
+        let (s, trims) = modular();
+        let dir = std::env::temp_dir().join(format!("orb_rbr_song_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = sibling_path(&dir.join("Tune.rbs"));
+        write_rack(&file, &s, &trims).unwrap();
+        let (back, read, report) = read_rack(&file).unwrap();
+        assert_eq!(report, CableReport::default());
+        assert_eq!((back.patch, back.cv), (s.patch, s.cv));
+        assert_eq!(read, trims.clone().with_cables(&s.cv));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The app starts as a fresh default rack whatever the settings file held (task-215).
+    #[test]
+    fn the_app_starts_with_the_default_rack_whatever_the_settings_file_held() {
+        let dir = std::env::temp_dir().join(format!("orb_rbr_start_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ui.toml");
+        std::fs::write(
+            &file,
+            "rack_zoom = 1.25\nrack_cable_anim = false\n\
+             [rack_lfo]\ncross = 0.5\n[rack_lfo.lfo1]\non = true\nrate_hz = 9\n\
+             [[rack_cv]]\nfrom = \"lfo1.out1\"\nto = \"eq.band3.freq\"\ntrim = 0.1\n\
+             [rack_cv_trim]\n\"eq.band3.freq\" = 0.9\n",
+        )
+        .unwrap();
+        let settings = crate::settings::Settings::load_from(&file);
+        let app = crate::app::App::with_settings(crate::model::Panel::new(), None, settings);
+        // the state of an app started from the defaults (a fresh install)
+        let fresh = crate::app::App::with_settings(
+            crate::model::Panel::new(),
+            None,
+            crate::settings::Settings::default(),
+        );
+        let (rack, fresh) = (&app.master_rack, &fresh.master_rack);
+        assert_eq!(rack.settings, fresh.settings);
+        assert_eq!(rack.settings, default_panel());
+        assert!(rack.settings.cables.is_empty());
+        assert_eq!(rack.cv_trims(), fresh.cv_trims());
+        assert_eq!(*rack.cv_trims(), CvTrims::default());
+        assert_eq!(rack.bypass, fresh.bypass);
+        assert!(rack.bypass && !rack.settings.active);
+        assert!(rack.settings.lfo.lfo.iter().all(|l| !l.on));
+        assert_eq!(rack.settings.eq.output_db, 0.0);
+        assert_eq!(rack.user_presets, fresh.user_presets);
+        // the window preferences are restored
+        assert_eq!(rack.zoom, 1.25);
+        assert!(!rack.cable_anim);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
