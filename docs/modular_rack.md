@@ -274,10 +274,9 @@ módulo procesa un trozo y pasa al siguiente" da las mismas muestras si se cumpl
 
 De arriba abajo: **cabecera, METERS, MASTER IN**, los módulos movibles, **MASTER OUT**. Qué
 es fijo es [U] (task-201 punto 3: la cabecera, MASTER IN arriba, los medidores, MASTER OUT
-abajo). El orden entre METERS y MASTER IN es [D] y **se aparta del orden de las palabras de
-task-201** ("MASTER IN at the top", antes de "the meters"): METERS queda debajo de la
-cabecera, donde está hoy, para conservar el aspecto de hoy (la restricción de tamaño y
-aspecto), y MASTER IN es la primera placa de la señal, justo debajo. Los movibles del
+abajo). El orden es [U], **decisión task-216**: METERS queda debajo de la cabecera, donde
+estaba, y MASTER IN es la primera placa de la señal, justo debajo (el texto de task-201 los
+nombraba al revés). Los movibles del
 *patch* por defecto, en el orden de hoy: ORB-LFO2000, SUB CLEAN, ORB-EQ1, STEREO, ORB-Vinyl,
 F38-BCSH, ORB-Rotary, SATURATION, COMPRESSOR, ORB-ClassComp, ORB-LIMAX (11 de 24).
 
@@ -290,6 +289,15 @@ Arrastrar un tipo de la columna al rack lo **inserta** entre los dos módulos do
 la columna, o la acción Remove, lo **quita**. Los fijos no se mueven ni se quitan. La columna
 muestra el límite de copias (4 por tipo, 24 en total, 3.2): un tipo en su límite, o el rack
 lleno, no se puede arrastrar.
+
+**Implementado (task-207)**: `crates/orb-ui/src/masterrack/plate.rs` (la lista de placas de un
+*patch*, delante y detrás) y `masterrack/column.rs` (la columna y los arrastres); cómo se usa está
+en `docs/master_rack.md` sección 5. Lo que este documento no fijaba: la columna mide 224 puntos,
+no sigue el ZOOM y está oculta al abrir el programa; un módulo se toma por la fila de su título y
+Remove está en su clic derecho; un módulo insertado entra con los ajustes por defecto de su tipo
+(también si su banco tenía otros); soltar un módulo donde estaba no rehace sus cables; el
+Splitter y el Mixer ya están en la columna, con placas lisas, sin controles ni jacks de CV, hasta
+task-208, que también hace conectables los cables de audio (hoy solo se dibujan).
 
 ### 2.2 MASTER IN, METERS y MASTER OUT
 
@@ -769,7 +777,7 @@ precisiones:
 - **Medidores**: `ModuleMeters::lfo[i].cv` lleva, por salida de la instancia `i`, el control
   de su cable (`CvMeter::to`, ahora un `ParamRef`) y su posición efectiva. Los campos de
   siempre (`MasterRackMeters::cv`) son los de la instancia de número más bajo en el rack.
-  orb-ui dibuja el anillo solo para los controles de la instancia #1 (su panel es el banco 1).
+  orb-ui dibuja el anillo en la placa de cada instancia (`ModuleMeters::lfo`, task-207).
 - Tests: `the_outputs_of_every_instance_and_their_keys`,
   `the_rack_patch_takes_one_cable_per_output_and_input_of_every_instance`
   (`master_rack/lfo/tests.rs`); `a_cable_drives_the_control_of_its_instance_only` (dos ORB-EQ1
@@ -910,10 +918,10 @@ trim = 0.5
 rack**: ni módulos, ni cables de audio ni de CV, ni trims, ni los controles de ninguna unidad
 ni del LFO. Solo quedan las preferencias de ventana: `rack_texture`, `rack_zoom` y
 `rack_cable_anim`. El rack arranca (y vuelve, con File > New o una canción sin `.rbr`,
-task-215) al estado por defecto de una instalación nueva, `rack_file::default_panel`: el
-*patch* por defecto, sin CV y con los dos LFO
-apagados; el cableado se conserva solo en el `NOMBRE.rbr` que se escribe junto a una canción
-guardada con el rack activo o en un `.rbr` guardado a mano (8.1). Las claves `rack_lfo`,
+task-215) al estado por defecto de una instalación nueva, `rack_file::default_rack` (por
+`App::reset_rack`, menu.rs): el *patch* por defecto sin copias, sin CV, los trims de todas las
+instancias en 50 %, todo en bypass y con los dos LFO apagados; el cableado se conserva solo
+en el `NOMBRE.rbr` que se escribe junto a una canción guardada con el rack activo o en un `.rbr` guardado a mano (8.1). Las claves `rack_lfo`,
 `rack_cv` y `rack_cv_trim` de un `ui.toml` de antes se ignoran al leer y desaparecen en la
 siguiente escritura de los ajustes.
 
@@ -973,8 +981,9 @@ lista está en las notas de task-202):
 - **task-206**: el esquema y las reglas de 8 (`rack`, `[[audio]]`, `audio` ausente; `ui.toml` no
   guarda nada del rack por task-215, 8.3). Implementado en `rack_file.rs` (`to_text_rack`,
   `from_text_rack`, `RackCvTrims`) y `RackPatch::place_unrouted` (el motor); `docs/master_rack.md`
-  sección 2 tiene el formato. La UI sigue con el panel de un banco hasta task-207/208: lee y
-  escribe el banco #1 y los cables entre instancias #1 (`from_text_full`, `to_text`).
+  sección 2 tiene el formato. Desde task-207 la UI lee y escribe el rack entero (`read_rack`,
+  `write_rack`) en las cuatro rutas: la canción al abrir y al guardar, `Load .rbr…` y
+  `Save .rbr…`.
 - **task-204**, además: los saltos de cable por ciclo del auto-ruteo (4, regla 4) y la regla
   "cada comando reemplaza a `next`" (6.3), cada uno con un test.
 - **task-207**: SUB CLEAN y STEREO en placas propias y el trim en MASTER IN (task-212,
@@ -1011,8 +1020,10 @@ nombradas):
 
 - **`active` y `cables` siguen en `MasterRackSettings`**, pero solo como el panel de un banco:
   `RackSettings::from_panel` los pasa a `RackSettings::active` y `RackSettings::cv` (y deja
-  los del banco 0 en `false` y vacío), y el motor no los lee de los bancos. Así orb-ui y el
-  `.rbr` v2 no cambian aquí; salen con task-206/207 (3.1).
+  los del banco 0 en `false` y vacío), y el motor no los lee de los bancos. Desde task-207
+  orb-ui ya no usa ese panel para el rack: solo lo arman los presets de fábrica (un banco por
+  definición, `MasterRack::apply`), la lectura de un `.rbr` v1/v2 (el *patch* por defecto) y
+  `rack_file::default_rack`; los quitará la tarea que saque esos campos del banco (3.1).
 - **CV solo para la instancia #1** (cerrado por task-205, 7.3): `cv` era el `CvPatch` de hoy,
   las salidas de ORB-LFO2000 #1 hacia controles del banco 1, y los cables solo actuaban si
   ORB-LFO2000 #1 estaba en el rack. Quitar un módulo #1 quitaba los cables de CV que llegaban

@@ -13,7 +13,9 @@ use eframe::egui::{
 };
 use orb_engine::master_rack::{AUTO_MAX_S, AUTO_MIN_S, RotorSpeed, trim_factor};
 
-use super::{CELL, CREAM, LABEL, MasterRack, PLATE_EDGE, Spec, choice, fmt_db, fmt_hz, knob, unit};
+use super::{
+    CELL, CREAM, LABEL, MasterRack, PLATE_EDGE, Spec, choice, fmt_db, fmt_hz, knob, numbered, unit,
+};
 
 /// The unit's title (the front's and the screws').
 pub(super) const TITLE: &str = "ORB-Rotary  (ROTARY SPEAKER)";
@@ -202,11 +204,12 @@ fn stop_button(ui: &mut Ui, stop: &mut bool) -> bool {
     clicked
 }
 
-pub(super) fn rotary_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+/// The front of ORB-Rotary `inst`.
+pub(super) fn rotary_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
-    let (horn, drum) = (rack.meters.rotary_horn, rack.meters.rotary_drum);
-    let auto_fast = rack.meters.rotary_fast;
-    let s = &mut rack.settings.rotary;
+    let meter = rack.meters.modules.rotary[inst];
+    let (horn, drum, auto_fast) = (meter.horn, meter.drum, meter.fast);
+    let s = &mut rack.settings.banks[inst].rotary;
     let mut enabled = s.enabled;
     let pct: fn(f32) -> String = |x| format!("{:.0} %", x * 100.0);
     let trim: fn(f32) -> String = |x| format!("{:+.0} %", (trim_factor(x) - 1.0) * 100.0);
@@ -220,7 +223,7 @@ pub(super) fn rotary_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
             format!("{:.0} ms", auto_ms(x))
         }
     };
-    changed |= unit(ui, TITLE, Some(&mut enabled), |ui| {
+    changed |= unit(ui, &numbered(TITLE, inst as u8), Some(&mut enabled), |ui| {
         let mut changed = false;
         // the top row: the window onto the rotors, then the speed: its slow trim, the SLOW /
         // FAST lever, its fast trim and STOP

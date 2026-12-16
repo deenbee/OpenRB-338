@@ -2,11 +2,11 @@
 //! rack: each unit's rear plate at the height of its front, with vents (the EQ a fan, the
 //! bitcrusher a grille over its F38-BCSH chip, ORB-Rotary its two glowing preamp tubes beside a
 //! perforated grille), a serial sticker, a BYPASS light and its audio
-//! jacks, and the patch cables that carry the signal from unit to
-//! unit in the order the engine processes it (`master_rack.rs`): ReBirth's mix into the input
-//! unit, then the EQ, the vinyl unit, the F38-BCSH bitcrusher, ORB-Rotary, the saturation, the
-//! compressor, ORB-ClassComp and the limiter, whose output goes back to the audio output and to the
-//! meters. The cables hang on a curve that sags with their length and sway a little.
+//! jacks, and the patch cables that carry the signal from unit to unit. The plates and the
+//! cables are the patch's (`plate.rs`, `RackPatch::cables`): ReBirth's mix into MASTER IN, the
+//! modules as they are cabled, and MASTER OUT back to the audio output and to the meters. The
+//! audio cables are shown, not yet patched by hand (task-208). The cables hang on a curve that
+//! sags with their length and sway a little.
 //!
 //! Under the audio part each plate has its CV INPUT strip, and ORB-LFO2000's plate its CV
 //! outputs; the CV cables between them are patched by hand (`patch.rs`, task-196). The plates
@@ -15,155 +15,215 @@
 
 use eframe::egui::epaint::CubicBezierShape;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, vec2};
+use orb_engine::master_rack::{
+    MASTER_IN_KEY808, MASTER_IN_KEY909, MASTER_IN_MIX, ModuleKind, ModuleRef, RackPatch,
+    SPLITTER_OUT_A, SPLITTER_OUT_B,
+};
 
+use super::plate::{Plate, plates};
 use super::{
-    AMBER, BG, CREAM, LABEL, MasterRack, OFF_LED, PLATE_EDGE, PLATE_LIGHT, WELL, patch, screw,
-    screw_head,
+    AMBER, BG, CREAM, LABEL, MasterRack, OFF_LED, PLATE_EDGE, PLATE_GAP, PLATE_LIGHT, WELL, patch,
+    screw, screw_head,
 };
 use crate::settings::RackTexture;
-
-/// The units, top to bottom: the header, the meters, ORB-LFO2000, the input, the EQ, the vinyl
-/// unit, the bitcrusher, ORB-Rotary, the saturation, the compressor, ORB-ClassComp and the limiter
-/// (the order of the front, `rack_ui`).
-pub const UNITS: usize = 12;
-
-/// The unit heights used until the front has been drawn once.
-pub const DEFAULT_HEIGHTS: [f32; UNITS] = [
-    120.0, 130.0, 190.0, 158.0, 260.0, 230.0, 200.0, 220.0, 160.0, 160.0, 170.0, 170.0,
-];
-
-/// The names printed on the back plates.
-const NAMES: [&str; UNITS] = [
-    "MASTERING RACK",
-    "ORB-METER 9700",
-    "ORB-LFO2000",
-    "INPUT / SUB CLEAN / STEREO",
-    "ORB-EQ1",
-    "VINYL SIMULATOR",
-    "F38-BCSH BITCRUSH",
-    "ORB-ROTARY SPEAKER",
-    "TAPE / TRANSFORMER SATURATION",
-    "VCA BUS COMPRESSOR",
-    "ORB-CLASSCOMP",
-    "ORB-LIMAX",
-];
-
-/// The EQ, whose back has the cooling fan and the warning label.
-const EQ_UNIT: usize = 4;
-
-/// The bitcrusher, whose back has a grille over a window onto its circuit board.
-const CRUSH_UNIT: usize = 6;
-
-/// ORB-Rotary, whose back has its two preamp tubes and a grille.
-const ROTARY_UNIT: usize = 7;
 
 /// The rear plate's color: darker than the front's.
 const BACK_PLATE: Color32 = Color32::from_rgb(0x1c, 0x1d, 0x20);
 const STICKER: Color32 = Color32::from_rgb(0xd8, 0xd2, 0xc0);
 const STICKER_INK: Color32 = Color32::from_rgb(0x30, 0x2c, 0x26);
 
-/// A stereo pair of jacks on a unit's back: its label and where its middle is, as a fraction of
-/// the plate's width.
+/// An audio port of a plate, by its number: the patch's ports on a module, MASTER IN's outputs
+/// and MASTER OUT's input; the fixed cables' own ports on the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Port {
+    In(u8),
+    Out(u8),
+}
+
+/// A stereo pair of jacks on a plate's back: its port, its label and where its middle is, as a
+/// fraction of the plate's width.
 #[derive(Clone, Copy)]
 struct Group {
+    port: Port,
     label: &'static str,
     x: f32,
 }
 
-const fn g(label: &'static str, x: f32) -> Group {
-    Group { label, x }
+const fn out(port: u8, label: &'static str, x: f32) -> Group {
+    let port = Port::Out(port);
+    Group { port, label, x }
 }
 
-/// The jack groups of each unit.
-fn groups(unit: usize) -> &'static [Group] {
-    const HEADER: [Group; 2] = [g("FROM REBIRTH MIXER", 0.24), g("TO AUDIO OUTPUT", 0.76)];
-    const METERS: [Group; 1] = [g("METER INPUT", 0.62)];
-    const PROCESSOR: [Group; 2] = [g("AUDIO OUT", 0.30), g("AUDIO IN", 0.62)];
-    const LIMITER: [Group; 3] = [
-        g("AUDIO OUT", 0.30),
-        g("METER OUT", 0.46),
-        g("AUDIO IN", 0.62),
+const fn inp(port: u8, label: &'static str, x: f32) -> Group {
+    let port = Port::In(port);
+    Group { port, label, x }
+}
+
+/// Where the AUDIO OUT pair of a plain module is: the windows at the left end short of it.
+const OUT_X: f32 = 0.30;
+
+/// MASTER OUT's fixed outputs: the audio output and the meters.
+const TO_OUTPUT: u8 = 0;
+const TO_METERS: u8 = 1;
+
+/// The jack groups of a plate.
+fn groups(plate: Plate) -> &'static [Group] {
+    const HEADER: [Group; 2] = [
+        out(0, "FROM REBIRTH MIXER", 0.24),
+        inp(0, "TO AUDIO OUTPUT", 0.76),
     ];
-    match unit {
-        0 => &HEADER,
-        1 => &METERS,
-        // ORB-LFO2000 has no audio: its plate has CV outputs instead (`patch`)
-        LFO_UNIT => &[],
-        LIMITER_UNIT => &LIMITER,
-        _ => &PROCESSOR,
+    const METERS: [Group; 1] = [inp(0, "METER INPUT", 0.62)];
+    const MASTER_IN: [Group; 4] = [
+        out(MASTER_IN_MIX, "MIX OUT", 0.24),
+        out(MASTER_IN_KEY808, "808 KEY OUT", 0.36),
+        out(MASTER_IN_KEY909, "909 KEY OUT", 0.48),
+        inp(0, "AUDIO IN", 0.62),
+    ];
+    const MASTER_OUT: [Group; 3] = [
+        out(TO_OUTPUT, "AUDIO OUT", OUT_X),
+        out(TO_METERS, "METER OUT", 0.46),
+        inp(0, "AUDIO IN", 0.62),
+    ];
+    const PROCESSOR: [Group; 2] = [out(0, "AUDIO OUT", OUT_X), inp(0, "AUDIO IN", 0.62)];
+    const SPLITTER: [Group; 3] = [
+        out(SPLITTER_OUT_A, "OUT A", 0.24),
+        out(SPLITTER_OUT_B, "OUT B", 0.36),
+        inp(0, "AUDIO IN", 0.62),
+    ];
+    const MIXER: [Group; 5] = [
+        out(0, "AUDIO OUT", 0.24),
+        inp(0, "IN 1", 0.38),
+        inp(1, "IN 2", 0.47),
+        inp(2, "IN 3", 0.56),
+        inp(3, "IN 4", 0.65),
+    ];
+    match plate {
+        Plate::Header => &HEADER,
+        Plate::Meters => &METERS,
+        Plate::MasterIn => &MASTER_IN,
+        Plate::MasterOut => &MASTER_OUT,
+        Plate::Module(m) => match m.kind {
+            // ORB-LFO2000 has no audio: its plate has CV outputs instead (`patch`)
+            ModuleKind::Lfo => &[],
+            ModuleKind::Splitter => &SPLITTER,
+            ModuleKind::Mixer => &MIXER,
+            _ => &PROCESSOR,
+        },
     }
 }
 
-/// ORB-LFO2000, under the meters: a rear plate without audio jacks.
-const LFO_UNIT: usize = 2;
+/// An audio cable as drawn: the ports it joins and its color.
+#[derive(Clone, Copy, Debug)]
+struct Wire {
+    from: (Plate, Port),
+    to: (Plate, Port),
+    color: Color32,
+}
 
-/// The limiter, the last unit, whose back also has the meter output.
-const LIMITER_UNIT: usize = UNITS - 1;
-
-/// The patch cables: (from unit, its group, to unit, its group, color).
-const CABLES: [(usize, usize, usize, usize, Color32); 11] = [
-    (0, 0, 3, 1, Color32::from_rgb(0xd8, 0x3a, 0x32)),
-    (3, 0, 4, 1, Color32::from_rgb(0xe8, 0xb4, 0x2c)),
-    (4, 0, 5, 1, Color32::from_rgb(0x3c, 0xa8, 0x4c)),
-    (5, 0, 6, 1, Color32::from_rgb(0x34, 0x7c, 0xd8)),
-    (6, 0, 7, 1, Color32::from_rgb(0xd0, 0xd0, 0xd0)),
-    (7, 0, 8, 1, Color32::from_rgb(0xb8, 0x5c, 0x2c)),
-    (8, 0, 9, 1, Color32::from_rgb(0xe0, 0x74, 0x2a)),
-    (9, 0, 10, 1, Color32::from_rgb(0xd4, 0xb0, 0x48)),
-    (10, 0, 11, 2, Color32::from_rgb(0x9c, 0x5c, 0xd0)),
-    (11, 0, 0, 1, Color32::from_rgb(0xd8, 0x3a, 0x32)),
-    (11, 1, 1, 0, Color32::from_rgb(0x2c, 0xb8, 0xb8)),
+/// The colors of the patch's audio cables, by the number of the plate they leave.
+const WIRE_COLORS: [Color32; 9] = [
+    Color32::from_rgb(0xd8, 0x3a, 0x32),
+    Color32::from_rgb(0x3c, 0xa8, 0x4c),
+    Color32::from_rgb(0xe8, 0xb4, 0x2c),
+    Color32::from_rgb(0x34, 0x7c, 0xd8),
+    Color32::from_rgb(0xd0, 0xd0, 0xd0),
+    Color32::from_rgb(0xb8, 0x5c, 0x2c),
+    Color32::from_rgb(0xe0, 0x74, 0x2a),
+    Color32::from_rgb(0xd4, 0xb0, 0x48),
+    Color32::from_rgb(0x9c, 0x5c, 0xd0),
 ];
+
+/// The plate of a node of the patch.
+fn plate_of(m: ModuleRef) -> Plate {
+    match m.kind {
+        ModuleKind::MasterIn => Plate::MasterIn,
+        ModuleKind::MasterOut => Plate::MasterOut,
+        _ => Plate::Module(m),
+    }
+}
+
+/// The audio cables of the back: ReBirth's mix into MASTER IN, the patch's, and MASTER OUT to
+/// the audio output and to the meters.
+fn wires(patch: &RackPatch) -> Vec<Wire> {
+    let red = WIRE_COLORS[0];
+    let teal = Color32::from_rgb(0x2c, 0xb8, 0xb8);
+    let fixed = |from, to, color| Wire { from, to, color };
+    let (o, i) = (Port::Out, Port::In);
+    let mut v = vec![
+        fixed((Plate::Header, o(0)), (Plate::MasterIn, i(0)), red),
+        fixed((Plate::MasterOut, o(TO_OUTPUT)), (Plate::Header, i(0)), red),
+        fixed(
+            (Plate::MasterOut, o(TO_METERS)),
+            (Plate::Meters, i(0)),
+            teal,
+        ),
+    ];
+    v.extend(patch.cables().map(|(from, to)| {
+        let p = plate_of(from.module);
+        Wire {
+            from: (p, o(from.port)),
+            to: (plate_of(to.module), i(to.port)),
+            color: WIRE_COLORS[p.number() % WIRE_COLORS.len()],
+        }
+    }));
+    v
+}
 
 /// The distance between a pair's L and R jacks.
 const PAIR: f32 = 30.0;
 
-/// Whether each unit is bypassed (its BYPASS light): the whole rack in bypass, or the unit off.
-fn bypassed(rack: &MasterRack) -> [bool; UNITS] {
-    let s = &rack.settings;
-    let off = !s.active;
-    [
-        off,
-        false,
-        false,
-        off,
-        off || !s.eq.enabled,
-        off || !s.vinyl.enabled,
-        off || !s.bitcrush.enabled,
-        off || !s.rotary.enabled,
-        off || !s.saturation.enabled,
-        off || !s.compressor.enabled,
-        off || !s.classcomp.enabled,
-        off || !s.limiter.enabled,
-    ]
+/// Whether `plate` is bypassed (its BYPASS light): the whole rack in bypass, or the module off.
+fn bypassed(rack: &MasterRack, plate: Plate) -> bool {
+    let m = match plate {
+        Plate::Meters => return false,
+        Plate::Header | Plate::MasterIn | Plate::MasterOut => return !rack.settings.active,
+        Plate::Module(m) => m,
+    };
+    let s = rack.settings.bank(m);
+    let on = match m.kind {
+        ModuleKind::Lfo => return false,
+        ModuleKind::SubClean => s.sub_clean.enabled,
+        ModuleKind::Eq => s.eq.enabled,
+        ModuleKind::Stereo => s.stereo.enabled,
+        ModuleKind::Vinyl => s.vinyl.enabled,
+        ModuleKind::Bitcrush => s.bitcrush.enabled,
+        ModuleKind::Rotary => s.rotary.enabled,
+        ModuleKind::Saturation => s.saturation.enabled,
+        ModuleKind::Compressor => s.compressor.enabled,
+        ModuleKind::ClassComp => s.classcomp.enabled,
+        ModuleKind::Limiter => s.limiter.enabled,
+        // no switch: always in the path
+        _ => true,
+    };
+    !rack.settings.active || !on
 }
 
-/// The height of rear plate `unit` `width` wide, after the front's unit `front` high (its
-/// height plus the gap under it): the front's, or more if its CV strip needs it (the front
-/// grows to the same, see `rack_ui`).
-pub(super) fn plate_height(unit: usize, front: f32, width: f32) -> f32 {
-    (front - 6.0)
+/// The height of rear plate `plate` `width` wide, after its front `front` high (its height plus
+/// the gap under it): the front's, or more if its CV strip needs it (the front grows to the
+/// same, see `rack_ui`).
+pub(super) fn plate_height(plate: Plate, front: f32, width: f32) -> f32 {
+    (front - PLATE_GAP)
         .max(60.0)
-        .max(patch::needed_height(unit, width))
+        .max(patch::needed_height(plate, width))
 }
 
 /// Draws the back of the rack in place of its units. Returns whether a setting changed (a CV
 /// cable or a trim: the app sends it to the player).
 pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
-    let bypass = bypassed(rack);
-    let mut plates = [Rect::NOTHING; UNITS];
+    let mut drawn = Vec::new();
     let width = ui.available_width();
-    for (i, plate) in plates.iter_mut().enumerate() {
-        let h = plate_height(i, rack.unit_heights[i], width);
+    for plate in plates(&rack.settings.patch) {
+        let h = plate_height(plate, rack.plate_height(plate), width);
         let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
-        rear_plate(ui, i, r, bypass[i], rack.texture);
-        if i == 0 && flip_button(ui, r) {
+        rear_plate(ui, plate, r, bypassed(rack, plate), rack.texture);
+        if plate == Plate::Header && flip_button(ui, r) {
             rack.flip();
         }
-        *plate = r;
-        ui.add_space(6.0);
+        drawn.push((plate, r));
+        ui.add_space(PLATE_GAP);
     }
-    rack.back_plates = plates;
+    let plates = drawn.clone();
+    rack.plates = drawn;
     let mut changed = patch::jacks_ui(ui, rack, &plates);
     let now = ui.input(|i| i.time);
     let t = now as f32;
@@ -177,14 +237,17 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
             Swing::default()
         }
     };
-    for (k, &(from, fg, to, tg, color)) in CABLES.iter().enumerate() {
+    for (k, w) in wires(&rack.settings.patch).iter().enumerate() {
         for side in 0..2 {
-            let a = jack_pos(&plates, from, fg, side);
-            let b = jack_pos(&plates, to, tg, side);
+            let a = jack_pos(&plates, w.from, side);
+            let b = jack_pos(&plates, w.to, side);
+            let (Some(a), Some(b)) = (a, b) else {
+                continue;
+            };
             let shade = if side == 0 {
-                color
+                w.color
             } else {
-                color.gamma_multiply(0.8)
+                w.color.gamma_multiply(0.8)
             };
             let phase = k as f32 * 1.3 + side as f32 * 0.4;
             cable(ui, a, b, shade, swing(phase), 1.0);
@@ -261,13 +324,15 @@ fn flip_button(ui: &Ui, plate: Rect) -> bool {
     resp.clicked()
 }
 
-/// Where an audio jack is: unit `unit`'s group `group`, L (`side` 0) or R (1), in the plate's
-/// part above its CV strip.
-fn jack_pos(plates: &[Rect; UNITS], unit: usize, group: usize, side: usize) -> Pos2 {
-    let r = patch::upper_rect(unit, plates[unit]);
-    let gr = groups(unit)[group];
+/// Where an audio jack is: the port `at` of a drawn plate, L (`side` 0) or R (1), in the
+/// plate's part above its CV strip. `None` for a port that is on no plate drawn.
+fn jack_pos(plates: &[(Plate, Rect)], at: (Plate, Port), side: usize) -> Option<Pos2> {
+    let (plate, port) = at;
+    let &(_, full) = plates.iter().find(|(p, _)| *p == plate)?;
+    let r = patch::upper_rect(plate, full);
+    let gr = groups(plate).iter().find(|g| g.port == port)?;
     let x = r.left() + r.width() * gr.x + (side as f32 - 0.5) * PAIR;
-    egui::pos2(x, r.center().y + 6.0)
+    Some(egui::pos2(x, r.center().y + 6.0))
 }
 
 /// The shade over a textured rear plate: the back stays darker than the front.
@@ -276,7 +341,9 @@ const BACK_SHADE: Color32 = Color32::from_black_alpha(130);
 /// One unit's rear plate in `full`: the plate (flat, or the front's surface shaded after the
 /// TEXTURE switch), its screws, and above its CV strip (drawn by `patch`) its vents, name,
 /// serial sticker, BYPASS light and audio jacks.
-fn rear_plate(ui: &mut Ui, unit: usize, full: Rect, bypass: bool, texture: RackTexture) {
+fn rear_plate(ui: &mut Ui, plate: Plate, full: Rect, bypass: bool, texture: RackTexture) {
+    let kind = plate.module().map(|m| m.kind);
+    let name = plate.back_name();
     let p = ui.painter().clone();
     match texture {
         RackTexture::Off => {
@@ -304,27 +371,28 @@ fn rear_plate(ui: &mut Ui, unit: usize, full: Rect, bypass: bool, texture: RackT
         ],
         Stroke::new(1.0, PLATE_LIGHT),
     );
-    let r = patch::upper_rect(unit, full);
+    let r = patch::upper_rect(plate, full);
     // the vents, at the left (the back of the front's right end); the EQ has a fan there
-    if unit == EQ_UNIT {
+    if kind == Some(ModuleKind::Eq) {
         let s = (r.height() - 36.0).clamp(80.0, 170.0);
         let fan_rect = Rect::from_min_size(
             egui::pos2(r.left() + 30.0, r.center().y - s / 2.0),
             vec2(s, s),
         );
         let t = ui.input(|i| i.time) as f32;
-        fan(ui, fan_rect, if bypass { 0.0 } else { t * 9.0 });
-    } else if unit == CRUSH_UNIT {
+        let angle = if bypass { 0.0 } else { t * 9.0 };
+        fan(ui, fan_rect, angle, plate.number());
+    } else if kind == Some(ModuleKind::Bitcrush) {
         // the window ends short of the AUDIO OUT jacks
-        let right = r.left() + r.width() * groups(unit)[0].x - PAIR / 2.0 - 44.0;
+        let right = r.left() + r.width() * OUT_X - PAIR / 2.0 - 44.0;
         let window = Rect::from_min_max(
             egui::pos2(r.left() + 26.0, r.top() + 16.0),
             egui::pos2(right.max(r.left() + 180.0), r.bottom() - 16.0),
         );
         crush_window(ui, window, !bypass);
-    } else if unit == ROTARY_UNIT {
+    } else if kind == Some(ModuleKind::Rotary) {
         // the same room as the bitcrusher's window, short of the AUDIO OUT jacks
-        let right = r.left() + r.width() * groups(unit)[0].x - PAIR / 2.0 - 44.0;
+        let right = r.left() + r.width() * OUT_X - PAIR / 2.0 - 44.0;
         let window = Rect::from_min_max(
             egui::pos2(r.left() + 26.0, r.top() + 16.0),
             egui::pos2(right.max(r.left() + 180.0), r.bottom() - 16.0),
@@ -344,7 +412,7 @@ fn rear_plate(ui: &mut Ui, unit: usize, full: Rect, bypass: bool, texture: RackT
     p.text(
         egui::pos2(r.right() - 26.0, r.top() + 12.0),
         Align2::RIGHT_TOP,
-        NAMES[unit],
+        &name,
         FontId::proportional(11.0),
         LABEL,
     );
@@ -359,18 +427,18 @@ fn rear_plate(ui: &mut Ui, unit: usize, full: Rect, bypass: bool, texture: RackT
     );
     // the EQ's warning label (with its serial) at the bottom right, when the plate is tall
     // enough to keep it clear of the jacks; else, as on the other units, the serial sticker
-    let serial = 101 + unit * 37;
+    let serial = 101 + plate.number() * 37;
     let label = Rect::from_min_size(
         egui::pos2(r.right() - 26.0 - 360.0, r.bottom() - 22.0 - 66.0),
         vec2(360.0, 66.0),
     );
-    if unit == EQ_UNIT && label.top() > r.center().y + 34.0 {
+    if kind == Some(ModuleKind::Eq) && label.top() > r.center().y + 34.0 {
         warning_label(ui, label, serial);
     } else {
         sticker(&p, r, serial);
     }
     // the jacks
-    for gr in groups(unit) {
+    for gr in groups(plate) {
         let cx = r.left() + r.width() * gr.x;
         let cy = r.center().y + 6.0;
         p.text(
@@ -401,7 +469,7 @@ fn rear_plate(ui: &mut Ui, unit: usize, full: Rect, bypass: bool, texture: RackT
             );
         }
     }
-    let head = screw_head(NAMES[unit]);
+    let head = screw_head(&name);
     for (k, c) in [
         full.left_top() + vec2(8.0, 8.0),
         full.right_top() + vec2(-8.0, 8.0),
@@ -414,7 +482,7 @@ fn rear_plate(ui: &mut Ui, unit: usize, full: Rect, bypass: bool, texture: RackT
         screw(
             ui,
             c,
-            egui::Id::unique(("master_rack_back_screw", unit, k)),
+            egui::Id::unique(("master_rack_back_screw", plate, k)),
             head,
         );
     }
@@ -615,8 +683,8 @@ fn sticker(p: &egui::Painter, r: Rect, serial: usize) {
 
 /// The EQ's cooling fan in `r` (a square): a dark housing with a screw in each corner, the
 /// blades at `angle` (radians; they turn while the EQ runs), and over them a wire guard of
-/// rings crossed by an X.
-fn fan(ui: &mut Ui, r: Rect, angle: f32) {
+/// rings crossed by an X. `number` is the plate's, for the screws' ids.
+fn fan(ui: &mut Ui, r: Rect, angle: f32, number: usize) {
     use std::f32::consts::TAU;
     let p = ui.painter().clone();
     let c = r.center();
@@ -669,7 +737,8 @@ fn fan(ui: &mut Ui, r: Rect, angle: f32) {
     .into_iter()
     .enumerate()
     {
-        screw(ui, s, egui::Id::unique(("master_rack_fan_screw", k)), head);
+        let id = egui::Id::unique(("master_rack_fan_screw", number, k));
+        screw(ui, s, id, head);
     }
 }
 
@@ -1116,32 +1185,55 @@ pub fn flip_animation(ui: &Ui, rack: &mut MasterRack, rect: Rect) {
 mod tests {
     use super::*;
 
-    /// Every cable joins an output to an input of an existing group, and the signal visits the
-    /// processing units in the engine's order.
+    /// Every cable joins an output to an input that are drawn on a plate of the patch, and the
+    /// signal visits the modules in the engine's order, for the default patch and for one with
+    /// copies, a splitter and a mixer.
     #[test]
     fn the_cables_follow_the_signal() {
-        for &(from, fg, to, tg, _) in &CABLES {
-            assert!(fg < groups(from).len() && tg < groups(to).len());
-            let out = groups(from)[fg].label;
-            let inp = groups(to)[tg].label;
-            assert!(out.contains("OUT") || out.starts_with("FROM"), "{out}");
-            assert!(inp.contains("IN") || inp.starts_with("TO"), "{inp}");
-        }
-        // REBIRTH -> input -> EQ -> vinyl -> bitcrush -> rotary -> saturation -> compressor ->
-        // classcomp -> limiter -> output
-        let mut unit = 0;
-        let mut path = vec![];
-        while let Some(&(_, _, to, _, _)) = CABLES
-            .iter()
-            .find(|c| c.0 == unit && groups(c.0)[c.1].label != "METER OUT")
-        {
-            path.push(to);
-            if to == 0 {
-                break;
+        let mut other = RackPatch::default();
+        other.insert(ModuleKind::Eq, 0).unwrap();
+        other.insert(ModuleKind::Splitter, 4).unwrap();
+        let mix = other.insert(ModuleKind::Mixer, 8).unwrap().module;
+        let split = ModuleRef::new(ModuleKind::Splitter, 0);
+        other
+            .connect(split.output(SPLITTER_OUT_B), mix.input(3))
+            .unwrap();
+        for patch in [RackPatch::default(), other] {
+            let w = wires(&patch);
+            assert_eq!(w.len(), patch.cables().count() + 3);
+            let rects: Vec<(Plate, Rect)> = plates(&patch)
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let at = egui::pos2(0.0, 300.0 * i as f32);
+                    (p, Rect::from_min_size(at, vec2(880.0, 294.0)))
+                })
+                .collect();
+            for w in &w {
+                assert!(matches!((w.from.1, w.to.1), (Port::Out(_), Port::In(_))));
+                for side in 0..2 {
+                    assert!(jack_pos(&rects, w.from, side).is_some(), "{w:?}");
+                    assert!(jack_pos(&rects, w.to, side).is_some(), "{w:?}");
+                }
             }
-            unit = to;
+            // from ReBirth down the main outputs, back to the audio output
+            let mut at = Plate::Header;
+            let mut path = vec![];
+            while let Some(w) = w.iter().find(|w| w.from == (at, Port::Out(0))) {
+                path.push(w.to.0);
+                if w.to.0 == Plate::Header {
+                    break;
+                }
+                at = w.to.0;
+            }
+            let want: Vec<Plate> = plates(&patch)
+                .into_iter()
+                .filter(|p| p.module().is_none_or(|m| m.kind.has_audio()))
+                .filter(|p| *p != Plate::Header && *p != Plate::Meters)
+                .chain([Plate::Header])
+                .collect();
+            assert_eq!(path, want);
         }
-        assert_eq!(path, vec![3, 4, 5, 6, 7, 8, 9, 10, 11, 0]);
     }
 
     /// Right after a turn the cables swing wide; a few seconds later only the slight sway is
@@ -1161,13 +1253,14 @@ mod tests {
     /// The LFO's plate has CV outputs and no audio jacks; a plate grows to its CV strip.
     #[test]
     fn the_lfo_plate_has_cv_outputs_only_and_plates_grow_to_their_strip() {
-        assert_eq!(patch::LFO_PLATE, LFO_UNIT);
-        assert!(groups(LFO_UNIT).is_empty());
+        let module = |k| Plate::Module(ModuleRef::new(k, 0));
+        assert!(groups(module(ModuleKind::Lfo)).is_empty());
         let w = 880.0;
-        let eq = patch::needed_height(EQ_UNIT, w);
-        assert_eq!(plate_height(EQ_UNIT, 60.0, w), eq);
-        assert_eq!(plate_height(EQ_UNIT, eq + 106.0, w), eq + 100.0);
-        assert_eq!(plate_height(0, 120.0, w), 114.0);
+        let eq_plate = module(ModuleKind::Eq);
+        let eq = patch::needed_height(eq_plate, w);
+        assert_eq!(plate_height(eq_plate, 60.0, w), eq);
+        assert_eq!(plate_height(eq_plate, eq + 106.0, w), eq + 100.0);
+        assert_eq!(plate_height(Plate::Header, 120.0, w), 114.0);
     }
 
     #[test]

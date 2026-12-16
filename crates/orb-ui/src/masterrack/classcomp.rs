@@ -12,7 +12,7 @@ use orb_engine::master_rack::{CLASSCOMP_KEY_HZ, CLASSCOMP_RATIO_INF, KeySource};
 
 use super::{
     AMBER, CELL, CREAM, GREEN, KNOB_SIZE, LABEL, MasterRack, PLATE_EDGE, PLATE_LIGHT, Spec, WELL,
-    choice, fmt_db, fmt_ms, knob, led_switch, led_switch_tip, unit,
+    choice, fmt_db, fmt_ms, knob, led_switch, led_switch_tip, numbered, unit,
 };
 
 /// The unit's title (the front's and the screws').
@@ -222,13 +222,14 @@ fn ratio_knob(ui: &mut Ui, ratio: &mut f32) -> bool {
     changed
 }
 
-pub(super) fn classcomp_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+/// The front of ORB-ClassComp `inst`.
+pub(super) fn classcomp_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
-    let gr = rack.meters.classcomp_gr_db;
-    let c = &mut rack.settings.classcomp;
+    let gr = rack.meters.modules.classcomp_gr_db[inst];
+    let c = &mut rack.settings.banks[inst].classcomp;
     let mut enabled = c.enabled;
     let db_fmt: fn(f32) -> String = fmt_db;
-    changed |= unit(ui, TITLE, Some(&mut enabled), |ui| {
+    changed |= unit(ui, &numbered(TITLE, inst as u8), Some(&mut enabled), |ui| {
         let mut changed = false;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;

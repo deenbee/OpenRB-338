@@ -33,25 +33,22 @@ Reglas:
 - **Cuando cambia la canción y no hay rack guardado para ella** (File > New, abrir una canción
   sin `NOMBRE.rbr`, o con uno roto) el rack vuelve a su **estado por defecto** (task-215, el
   usuario, 2026-12-15), no conserva el de la canción anterior, sin preguntar aunque tuviera
-  cambios sin guardar. El estado por defecto es uno solo (`rack_file::default_panel`,
-  `App::reset_rack`, el mismo del arranque de la app): bypass, todos los controles en su valor
-  por defecto, sin cables ni módulos extra (el *patch* por defecto), trims en 50 % y **los dos
-  LFO apagados** (el estado de una instalación nueva; el valor por defecto de
+  cambios sin guardar. El estado por defecto es uno solo (`rack_file::default_rack`,
+  `App::reset_rack` en menu.rs, el mismo del arranque de la app) y vale para **todo el rack
+  modular**: bypass, el *patch* por defecto sin copias, sin cables de CV, todos los controles de
+  los cuatro bancos en su valor por defecto, los trims de todas las instancias en 50 % y **los
+  dos LFO apagados** (el estado de una instalación nueva; el valor por defecto de
   `MasterRackSettings` y el preset de fábrica "Default" los tienen encendidos, pero no son el
-  del arranque). Se conservan las preferencias de ventana (textura, zoom, animación de cables)
-  y los presets de la sesión ("Keep in list"). Después se manda al reproductor.
-- **Límite del panel de un solo banco (hasta task-207/208).** La UI todavía no guarda un
-  `RackSettings`: un `.rbr` versión 3 con copias de módulos, cables de audio distintos de los
-  del *patch* por defecto o cables de CV entre copias se lee solo con el banco #1 y los cables
-  entre instancias #1, y las entradas de `cv_trim` de otras instancias se cuentan también. La
-  barra de estado lo dice (`N patch items this panel cannot show, kept
-  in the file`, `CableReport::panel_unsupported`) y la app **no sobrescribe** ese archivo: ni
-  `Save .rbr…` sobre él ni el `NOMBRE.rbr` junto a la canción (`App::rack_kept`; guardar a otro
-  nombre sí escribe el *patch* del panel). La protección sigue aunque después se elija un preset
-  de fábrica o de la sesión, o se cambien controles: el rack que se ve ya no es el del archivo
-  y la barra de estado no dice nada en ese momento, pero no sobrescribir es el lado seguro; la
-  marca solo la quitan File > New, abrir otra canción o cargar otro `.rbr`. Se quita con el
-  panel.
+  del arranque). Lo que estuviera en la mano (un módulo arrastrado, la punta de un cable) se
+  suelta. Se conservan las preferencias de ventana (textura, zoom, animación de cables), los
+  presets de la sesión ("Keep in list") y si la columna de módulos se ve. Después se manda al
+  reproductor.
+- **El `.rbr` guarda el rack entero** (task-207, versión 3): el *patch* (módulos en orden,
+  copias, cables de audio), los ajustes de cada copia (`RackSettings::banks`), los cables de CV
+  entre instancias y los trims de todas las instancias (`rack_file::read_rack` /
+  `write_rack`). Lo usan las cuatro rutas: el `NOMBRE.rbr` al abrir la canción, el que se
+  escribe al guardarla con el rack encendido, `Load .rbr…` y `Save .rbr…`. Las entradas malas o
+  descartadas se siguen contando y la barra de estado lo dice (`CableReport`).
 - Un error al escribir el `.rbr` no impide guardar la canción (solo se avisa en la barra de
   estado).
 - Los mismos archivos sirven de **presets manuales**: en la ventana del rack, `Load .rbr…` y
@@ -187,8 +184,8 @@ trim = 0.5
 - Los números se limitan a su rango, un `NaN` se ignora, una versión mayor que 3 se rechaza;
   los cables de CV cuyo ORB-LFO2000 o cuyo destino no está en el *patch* se descartan. Los
   cables de CV entre instancias van en la memoria de 68 huecos de `RackSettings::cv`
-  (docs/modular_rack.md 7.3); el panel de un solo banco de la UI solo ve el banco #1 y los
-  cables entre instancias #1 hasta task-207/208 (`from_text_full`).
+  (docs/modular_rack.md 7.3). La UI lee y escribe el rack entero con `read_rack` /
+  `write_rack` (task-207).
 - Código: `rack_file.rs` (`to_text_rack`, `from_text_rack`, `read_rack`, `write_rack`,
   `RackCvTrims`), tests en el mismo archivo.
 
@@ -529,7 +526,8 @@ desviaciones aceptadas en la revisión.
 **La placa en la ventana** (`crates/orb-ui/src/masterrack/lfo.rs`, `live.rs`, task-195). La
 unidad va arriba, debajo de los medidores, en la misma placa y textura que el resto (TEXTURE OFF,
 1 y 2, a todo zoom). Dos secciones, LFO 1 y LFO 2, con la perilla cruzada `2>1 RATE` entre ellas;
-cada sección: ON, SYNC, un LED de tasa que sigue la salida del LFO (`meters.lfo`), el selector
+cada sección: ON, SYNC, un LED de tasa que sigue la salida del LFO (`meters.modules.lfo`, la de
+su copia), el selector
 de forma de onda (flechas arriba y abajo o la rueda sobre la pantalla) con su pantalla (dos
 ciclos de la onda escalados por LEVEL y movidos por PHASE, y un punto con la salida de ahora),
 y RATE, LEVEL, PHASE, SHUFFLE y LAG. RATE muestra Hz (logarítmico) o, con SYNC, la división
@@ -537,9 +535,10 @@ y RATE, LEVEL, PHASE, SHUFFLE y LAG. RATE muestra Hz (logarítmico) o, con SYNC,
 Los presets de fábrica dejan los dos LFO apagados y sin cables.
 
 **Anillos vivos.** Una perilla de cualquier unidad cuyo control lleva un cable muestra su valor
-efectivo (`meters.cv`, normalizado en la curva del control): un arco fino turquesa desde la
-posición de la perilla hasta el valor efectivo, con un punto, y su tooltip dice qué salida la
-maneja (`Driven by LFO 1 OUT 2: now ...`). La perilla se reconoce por la dirección del valor que
+efectivo (`meters.modules.lfo[n].cv`, normalizado en la curva del control): un arco fino turquesa
+desde la posición de la perilla hasta el valor efectivo, con un punto, y su tooltip dice qué
+salida la maneja (`Driven by LFO 1 OUT 2: now ...`, o `ORB-LFO2000 #2 LFO 1 OUT 2` la de una
+copia). Vale para cualquier copia de un módulo, cada una con su banco (task-207). La perilla se reconoce por la dirección del valor que
 edita (`Param::field_addr`, nunca se desreferencia) o, la RATE con SYNC (el índice de la
 división), por su clave. En bypass no se muestra nada (los medidores guardan el último bloque).
 La perilla RATE del LFO 1 no muestra el efecto del cable interno de `2>1 RATE` (no hay medidor
@@ -552,20 +551,29 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
 `crates/orb-ui/src/masterrack/patch.rs` (lógica, dibujo e interacción) y `masterrack/back.rs`
 (las placas y los cables).
 
-- **CV INPUT.** Cada placa trasera de una unidad (de ORB-LFO2000 a ORB-LIMAX; la cabecera y
-  los medidores no tienen) lleva abajo una franja `CV INPUT` con un jack chico por cada control
-  del registro (3b) de las unidades de esa placa, en el orden de `params::ids_of` (la placa de
-  entrada junta INPUT, SUB CLEAN y STEREO: 7 jacks; ORB-EQ1 tiene 38; ORB-LFO2000 sus 19
-  controles), con la etiqueta corta del registro debajo y al lado una **perilla de trim** chica
+- **Las placas** son las del *patch* (`plate::plates`, sección 5), las mismas del frente y en
+  el mismo orden (task-207): cada copia de un módulo tiene su placa, con su número (`ORB-EQ1
+  #2`), los jacks de CV de su instancia y, si es un ORB-LFO2000, sus 17 salidas. Los jacks de
+  audio son los puertos de cada módulo (MASTER IN: `MIX OUT`, `808 KEY OUT`, `909 KEY OUT`;
+  el Splitter dos salidas; el Mixer cuatro entradas) y los cables de audio, los de
+  `RackPatch::cables` más los fijos (la cabecera a MASTER IN; MASTER OUT a la cabecera y a los
+  medidores). Los cables de audio se muestran; conectarlos a mano es de task-208.
+- **CV INPUT.** Cada placa trasera con controles (MASTER IN y los módulos; la cabecera, los
+  medidores y MASTER OUT no tienen, y el Mixer tampoco hasta task-208) lleva abajo una franja
+  `CV INPUT` con un jack chico por cada control del registro (3b) de su unidad e instancia, en el
+  orden de `params::refs_of` (MASTER IN 1 jack, SUB CLEAN 2, STEREO 4; ORB-EQ1 tiene 38;
+  ORB-LFO2000 sus 19 controles), con la etiqueta corta del registro debajo y al lado una **perilla de trim** chica
   (−100 a +100 %). Las celdas (64 × 32 puntos) van en filas que se cortan según el ancho de la
   placa (13 por fila a 1x en la ventana normal). Lo de antes (rejillas, ventanas, nombre, luz
-  BYPASS, etiqueta y jacks de audio) queda en la parte de arriba, de al menos 100 puntos.
+  BYPASS, etiqueta y jacks de audio) queda en la parte de arriba, de al menos 100 puntos (78 en
+  las placas chicas: MASTER IN, SUB CLEAN, STEREO, Splitter, Mixer y MASTER OUT).
 - **Alturas.** Una placa crece donde su franja lo pide: `patch::needed_height(placa, ancho)` =
-  100 + la franja. `rack_ui` se lo pasa a cada unidad del frente (dato temporal de egui) y
-  `unit_with` le pone esa altura mínima, así **el frente y la parte de atrás tienen siempre las
-  mismas alturas** (`back::plate_height`). En la ventana normal (1x, 880 puntos de placa)
-  crecen, con el hueco de 6 debajo: la de entrada de 134 a 158, la de saturación de 134 a 158,
-  el compresor de 154 a 158 y ORB-LFO2000 de 184 a 190; el resto ya era más alto que su franja.
+  el mínimo de arriba + la franja. `rack_ui` se lo pasa a cada placa del frente (dato temporal
+  de egui) y `unit_with` le pone esa altura mínima, así **el frente y la parte de atrás tienen
+  siempre las mismas alturas** (`back::plate_height`), para cualquier *patch*. En la ventana
+  normal (1x, 880 puntos de placa), con el hueco de 6 debajo: MASTER IN, SUB CLEAN y STEREO 136
+  cada una, MASTER OUT 84, la saturación y el compresor 158 y ORB-LFO2000 190; el resto es más
+  alto que su franja.
 - **Salidas de ORB-LFO2000.** Su placa no tiene jacks de audio: en su lugar, `CV OUTPUT` con
   cinco grupos rotulados, `LFO 1 OUT` 1–4, `LFO 1 INV` 1–4, `LFO 2 OUT`, `LFO 2 INV` y `SUM`
   (1+2), las 17 salidas de 3c. Los jacks de salida tienen la tuerca color crema; los de entrada,
@@ -579,15 +587,16 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   se desenchufa; soltada sobre un jack que no la acepta (ocupado o del otro tipo) vuelve a donde
   estaba. Clic derecho sobre un jack: `Disconnect`. Dar vuelta el rack con un cable en la mano
   lo suelta donde estaba.
-- **Un cable por jack**: un jack ocupado no se ilumina ni acepta otro (`CvPatch::plug`, 3c).
+- **Un cable por jack**: un jack ocupado no se ilumina ni acepta otro (`RackCvPatch::plug`).
 - **El trim es de la entrada** (decisión task-191; revisión 1 de task-196). Cada entrada
-  tiene su trim (`rack_file::CvTrims`, 50 % por defecto, `CV_DEFAULT_TRIM`), y el motor lo
-  lleva en el cable (`CvCable::trim`): un cable nuevo toma el trim de la perilla de su
+  tiene su trim, por instancia (`rack_file::RackCvTrims`, 50 % por defecto,
+  `CV_DEFAULT_TRIM`), y el motor lo lleva en el cable (`CvCable::trim`): un cable nuevo toma el trim de la perilla de su
   entrada; girar la perilla con un cable cambia los dos; sin cable la perilla guarda su valor.
   Mover la punta de salida conserva el trim, mover la punta de entrada toma el de la nueva
   entrada, y al desenchufar la perilla se queda con el trim del cable. Los trims se guardan:
   en el `.rbr` (tabla `cv_trim`), solo los que no están en 50 % (sección 2; `ui.toml` no
-  guarda nada del rack desde task-215); `MasterRack::cv_trims` / `set_cv_trims` los dan y los ponen (al poner,
+  guarda nada del rack desde task-215); `MasterRack::rack_trims` / `set_rack_trims` los dan y
+  los ponen (al poner,
   gana el trim de cada cable enchufado). Arrastrar arriba/abajo (Shift fino), rueda, doble
   clic = +50 %. Trim negativo invierte la modulación (3b).
 - **Colores.** Los cables de CV tienen su propia paleta de ocho colores (rosa, cian, lima,
@@ -602,9 +611,10 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   (`patch::control_name`: `eq.band3.freq` → `EQ band 3 freq`, `lfo.lfo1.rate_hz` → `LFO 1
   rate`).
 - **Al reproductor y a disco.** Cada cambio (conectar, mover, quitar, girar un trim con cable)
-  cambia `MasterRackSettings::cables`: `back_ui` lo devuelve como cualquier perilla, `show` →
-  `send_rack` lo manda al reproductor en ese mismo cuadro; los cables y los trims se guardan
-  solo en el `.rbr` (sección 2, task-197; no en `ui.toml`, task-215). Girar el trim de
+  cambia `RackSettings::cv`: `back_ui` lo devuelve como cualquier perilla, `show` →
+  `send_rack` lo manda al reproductor en ese mismo cuadro; los cables y los trims de todas
+  las instancias se guardan solo en el `.rbr` (sección 2, task-197; no en `ui.toml`,
+  task-215). Girar el trim de
   una entrada sin cable no cambia el sonido, pero se guarda igual.
 - **TEXTURE y zoom.** Las placas traseras siguen TEXTURE: OFF lisa (`BACK_PLATE`), 1 la veta
   del panel y 2 la textura del escritorio, las dos oscurecidas (la parte de atrás es más oscura
@@ -632,6 +642,66 @@ perillas redondas del panel, según `TEXTURE`: con OFF la **roja del TR-808** (`
 1 la del **TR-909** (`knob_909`) y con 2 la del **TB-303** (`knob_303`), cada una con su puntero
 girado: arrastrar arriba/abajo, `Shift` para ajuste fino, rueda del ratón, doble clic para el
 valor por defecto.
+
+**El rack es modular** (task-207, `docs/modular_rack.md`): `MasterRack::settings` es el
+`RackSettings` del motor (cuatro bancos, el *patch* y los cables de CV) y la ventana dibuja las
+placas que dice el *patch* (`masterrack/plate.rs`, `plates`), delante y detrás:
+
+1. cabecera, medidores y MASTER IN (la perilla TRIM), fijas, en ese orden (decisión task-216);
+2. los módulos, en el orden del *patch*; por defecto ORB-LFO2000, SUB CLEAN, ORB-EQ1, STEREO,
+   ORB-Vinyl, F38-BCSH, ORB-Rotary, saturación, compresor, ORB-ClassComp y ORB-LIMAX;
+3. MASTER OUT, fija: lo que se oye y se exporta.
+
+La placa de entrada de antes (entrada / sub clean / estéreo) son ahora tres (task-212). Cada
+copia de un módulo tiene su placa, sus ajustes (su banco), sus medidores y su número en el título
+(`ORB-EQ1 #2`; la primera no lleva número). Lo que es de la salida del rack sigue siendo de la
+salida: COMP y LIMIT de los medidores muestran la copia de número más bajo, y el medidor de salida
+de ORB-LIMAX es el de la salida del rack en todas sus copias. El Splitter y el Mixer tienen
+placas lisas hasta task-208.
+
+**La columna de módulos (`MODULES`, barra superior; `masterrack/column.rs`):** se muestra u oculta
+a la **izquierda** del rack. Mientras se ve, la ventana es `COLUMN_W` (224 puntos) más ancha,
+hacia la izquierda: el rack no cambia de tamaño ni de lugar en la pantalla (si la pantalla no
+alcanza, egui la mantiene dentro y el rack se desplaza). Al abrir el programa está oculta y no se
+guarda. No sigue el ZOOM. Tiene una celda por tipo de módulo movible (13): el nombre, cuántas
+copias hay (`1 / 4`) y una **imagen chica de su frente**, que es el frente mismo dibujado
+deshabilitado con los ajustes por defecto, en una subcapa a escala (unas 0,23 veces), así que
+sigue la skin y la textura del rack; es nítida por el mismo camino del zoom (`zoom::sharp_text`,
+`layer_pixels_per_point`). Las formas de cada imagen se guardan y se vuelven a pintar; el frente
+se dibuja de nuevo solo si cambia la skin, la densidad o el atlas de letras, o cada 30 a 42
+cuadros (`Drawn`, `PICTURE_FRAMES`): dibujar los 13 en cada cuadro duplicaba el tiempo de dibujo de
+la ventana, unos 0,8 ms más; así son 0,3 (`column_cost`, en `column/tests.rs`). Arriba dice cuántos módulos hay de 24. Un tipo con sus 4 copias, o
+todos con el rack lleno, se ve oscurecido y no se puede arrastrar; el tooltip dice por qué.
+
+**Editar el rack arrastrando:**
+- **Insertar**: arrastrar una celda de la columna al rack. Una línea ámbar marca entre qué dos
+  módulos va (el lugar es la cantidad de módulos cuyo centro queda arriba del puntero; siempre
+  entre MASTER IN y MASTER OUT). Entra con los ajustes por defecto de su tipo, el número de copia
+  libre más bajo y cableado por el auto-ruteo (`docs/modular_rack.md` 4).
+- **Mover**: arrastrar un módulo por su título (la fila del nombre, hasta sus interruptores).
+  Conserva sus ajustes y sus cables de CV; los de audio se rehacen. Soltado donde estaba no
+  cambia nada, ni siquiera un cable puesto a mano.
+- **Quitar**: arrastrarlo a la columna, o clic derecho en el título y `Remove`. Salen también sus
+  cables de CV, y los trims de sus entradas vuelven a 50 %.
+- **Cambiar todo el rack** (abrir una canción o un `.rbr`, elegir un preset): suelta el módulo o el
+  cable que haya en la mano, y los trims de todas las copias vuelven a 50 %, salvo los de los
+  cables que trae y los que trae el archivo (`apply_rack`, `set_rack_trims`). STORE guarda en la
+  lista, para la sesión, el rack entero: copias, ajustes, cables y trims.
+- Escape, o soltar fuera del rack y de la columna, lo deja como estaba. Con el puntero cerca del
+  borde de arriba o de abajo de la vista, el rack se desplaza solo.
+- La cabecera, los medidores, MASTER IN y MASTER OUT no se mueven ni se quitan.
+- Con el rack dado vuelta también se inserta desde la columna; mover y quitar se hace por el
+  título, en el frente.
+- Si el auto-ruteo salta un cable porque cerraría un ciclo, o una operación no se puede hacer, lo
+  dice la barra de estado de la app.
+
+Cada cambio va al reproductor como cualquier perilla (`show` → `send_rack` → `Player::set_rack`,
+que compila el plan en el hilo de la UI) y la exportación usa el mismo `RackSettings`. Un preset
+de fábrica o un `.rbr` de versión 1 o 2 pone el *patch* por defecto con sus ajustes en el banco 1.
+El `.rbr` que escriben la canción y `Save .rbr…` es la versión 3 con el rack entero (sección 2;
+la exportación también suena con las copias: test
+`menu::rack_tests::the_whole_rack_is_saved_with_the_song_and_exported`). Los presets de STORE
+(solo en la sesión) guardan el rack entero y sus trims (`MasterRack::store`).
 
 **Tamaño y posición:** el ancho es fijo (`WINDOW_W`, 960 puntos) y solo se puede cambiar la
 altura (mínimo 420, al abrir 780 o menos si la pantalla es baja). La primera vez que se abre en la
@@ -665,12 +735,12 @@ de pantalla, no al de 1x estirado (task-209):
   queda el de 1x.
   Solo se rehace el texto de la capa del zoom misma: un texto en una subcapa suya no se
   volvería a componer (hoy no hay ninguna; los tooltips y menús emergentes son capas propias sin
-  zoom).
+  zoom, y las imágenes de la columna de módulos son otra capa a escala que pasa por lo mismo).
 - Las formas vectoriales (círculos, líneas, rectángulos) ya se teselaban después de la
   transformación, a tamaño de pantalla.
 
-Unidades, de arriba abajo: cabecera (POWER, presets, `Load/Save .rbr`), medidores, entrada /
-sub clean / estéreo, ORB-EQ1 (gráfico de respuesta con un punto arrastrable por banda: horizontal =
+Las placas por dentro: cabecera (POWER, presets, `Load/Save .rbr`), medidores, MASTER IN (TRIM),
+SUB CLEAN (CUTOFF), STEREO (WIDTH, BASS MONO y su FREQ), ORB-EQ1 (gráfico de respuesta con un punto arrastrable por banda: horizontal =
 frecuencia, vertical = ganancia, doble clic = ganancia 0; panel de la banda elegida con GAIN /
 FREQ / Q y Estéreo-Mid-Side; cortes y salida), ORB-Vinyl (un disco que gira mientras
 la canción toca, con la etiqueta del color de la cápsula; selector de cápsula MM / MC / CERAMIC /
@@ -787,6 +857,26 @@ El DSP es Rust puro y determinista (sin dependencias de plataforma).
   descartadas o limitadas y el cable ganando a la tabla); las alturas del frente y
   de atrás iguales y suficientes, y un jack por control más las 17 salidas, en TEXTURE OFF, 1 y
   2 a 0,75x, 1x y 1,5x.
+- La columna y la edición (`masterrack/column/tests.rs`, task-207): la ventana entera en egui sin
+  pantalla, con el puntero: MODULES la ensancha en `COLUMN_W` y deja cada placa en su lugar; cada
+  tipo con su nombre y su frente en la skin; un tipo con 4 copias, o el rack lleno, no se arrastra;
+  insertar entre dos módulos, mover, quitar por la columna y con Remove, a 0,75x, 1x, 1,25x y
+  1,5x; todos los tipos; las placas fijas no se toman; Escape y soltar donde estaba no cambian
+  nada; el desplazamiento en los bordes; el frente y la parte de atrás alineados para el *patch*
+  por defecto, uno con copias, Splitter y Mixer, y uno vacío. También: una copia nueva empieza con
+  ajustes, cables y trims por defecto; un rack nuevo suelta lo que hay en la mano; una perilla de
+  ORB-EQ1 #2 es solo la suya; STORE guarda las copias; los anillos de ORB-LFO2000 #2 salen en la
+  placa de cada instancia. En `plate.rs` y `back.rs`: las
+  placas y los cables siguen al *patch*.
+- El rack por las rutas de la app (`menu.rs`, `rack_tests`, task-207 y task-215): un rack con
+  ORB-EQ1 #2 y ORB-LFO2000 #2, un cable de CV del LFO #2 al EQ #2, Splitter, Mixer, ORB-Vinyl
+  movido arriba y trims en la instancia #2 se guarda con la canción (`save_to`) y vuelve igual
+  al reabrirla; lo mismo con `Save .rbr…` y `Load .rbr…`; File > New, una canción sin `.rbr`,
+  una con un `.rbr` roto y una sin `.rbr` después de la del rack dan el rack por defecto (con lo
+  que estaba en la mano suelto y la columna como estaba); un `.rbr` de versión 2 carga el
+  *patch* por defecto; y la exportación FLAC y WAV de 24 bits es igual byte a byte al render del
+  motor por el mismo `RackSettings` (`process_interleaved_*_keyed`), distinto del de las
+  primeras instancias solas.
 
 ## 9. Notas de integración
 

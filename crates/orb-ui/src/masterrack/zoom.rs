@@ -6,7 +6,8 @@
 //! by the zoom again, so each glyph lands on the screen one atlas texel per physical pixel, as
 //! at 1x. The parts' textures follow the zoom on their own (`app::layer_pixels_per_point`).
 //! Only the zoom layer's own text is laid out again: a sublayer of it would keep 1x text (the
-//! rack has none; its tooltips and popups are layers of their own, not zoomed).
+//! rack has none; its tooltips and popups are layers of their own, not zoomed). The module
+//! column's pictures of the fronts (`column.rs`) are a layer scaled down and go the same way.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use eframe::egui::{
     layers::ShapeIdx,
 };
 
-/// The zoomed galleys of the last frame (egui temp data), by the address of the 1x galley and
+/// The zoomed galleys of the last two frames (egui temp data), by the address of the 1x galley and
 /// the zoom. egui's galley cache gives an unchanged text the same 1x galley every frame, so its
 /// zoomed galley costs a lookup, not a layout and a copy of its glyphs (task-209 review: without
 /// it `sharp_text` was a quarter of the rack's frame).
@@ -39,11 +40,22 @@ struct ZoomedGalley {
 /// Lays out again, at `zoom` times its size, the text of the shapes painted so far in `layer`
 /// (the zoomed rack's; see the module).
 pub(super) fn sharp_text(ctx: &egui::Context, layer: egui::LayerId, zoom: f32) {
+    sharp_text_from(ctx, layer, ShapeIdx(0), zoom);
+}
+
+/// [`sharp_text`] of the shapes painted in `layer` from `first` on.
+pub(super) fn sharp_text_from(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    first: ShapeIdx,
+    zoom: f32,
+) {
     // the shapes with text, copied out: the fonts and the paint lists share the context's lock
     let found: Vec<(ShapeIdx, Shape)> = ctx.graphics(|g| {
         g.get(layer).map_or_else(Vec::new, |list| {
             list.all_entries()
                 .enumerate()
+                .skip(first.0)
                 .filter(|(_, c)| has_text(&c.shape))
                 .map(|(i, c)| (ShapeIdx(i), c.shape.clone()))
                 .collect()
@@ -62,8 +74,10 @@ pub(super) fn sharp_text(ctx: &egui::Context, layer: egui::LayerId, zoom: f32) {
             })
             .collect()
     });
-    // the galleys of the texts drawn in this frame stay
-    cache.map.retain(|_, e| e.used == pass);
+    // the galleys of the texts drawn in this frame and the last one stay: each scaled layer
+    // (the zoomed rack, the module column's pictures) comes here once a frame, and must not
+    // drop the galleys of the layers still to come
+    cache.map.retain(|_, e| e.used + 1 >= pass);
     ctx.data_mut(|d| d.insert_temp(id, cache));
     ctx.graphics_mut(|g| {
         let list = g.entry(layer);

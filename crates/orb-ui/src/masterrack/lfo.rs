@@ -11,13 +11,13 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use orb_engine::master_rack::{
-    CvOutput, LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ, LFO_SHUFFLE_MAX, LfoSettings, SYNC_DIVISIONS,
-    Waveform,
+    CvOutput, CvSource, LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ, LFO_SHUFFLE_MAX, LfoSettings,
+    SYNC_DIVISIONS, Waveform,
 };
 
 use super::{
     AMBER, CELL, CREAM, KnobExtra, LABEL, MasterRack, OFF_LED, PLATE_EDGE, PLATE_LIGHT, Spec, WELL,
-    knob_with, led_switch_tip, live, unit,
+    knob_with, led_switch_tip, live, numbered, unit, widget_id,
 };
 
 /// The unit's title (the front's and the screws').
@@ -36,6 +36,15 @@ pub(super) fn cv_name(out: CvOutput) -> String {
         format!("LFO {lfo} OUT {}", j + 1)
     } else {
         format!("LFO {lfo} INV {}", j - CvOutput::JACKS + 1)
+    }
+}
+
+/// The name of an output jack of any instance: `LFO 1 OUT 2`, `ORB-LFO2000 #2 LFO 1 OUT 2`.
+pub(super) fn source_name(from: CvSource) -> String {
+    let jack = cv_name(from.out());
+    match from.inst() {
+        0 => jack,
+        i => format!("ORB-LFO2000 #{} {jack}", i + 1),
     }
 }
 
@@ -250,9 +259,9 @@ fn wave_display(ui: &mut Ui, s: &LfoSettings, out: f32) -> egui::Response {
     resp.on_hover_text(format!("Waveform: {}", wave_name(s.waveform)))
 }
 
-/// One LFO's section. `n` is 1 or 2, `out` the LFO's output now. Returns whether a control
-/// changed.
-fn section(ui: &mut Ui, n: usize, s: &mut LfoSettings, out: f32) -> bool {
+/// One LFO's section in ORB-LFO2000 `inst`. `n` is 1 or 2, `out` the LFO's output now. Returns
+/// whether a control changed.
+fn section(ui: &mut Ui, inst: usize, n: usize, s: &mut LfoSettings, out: f32) -> bool {
     let mut changed = false;
     let name = format!("LFO {n}");
     panel(ui, |ui| {
@@ -306,7 +315,7 @@ fn section(ui: &mut Ui, n: usize, s: &mut LfoSettings, out: f32) -> bool {
             ui.add_space(2.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                changed |= rate_knob(ui, n, s);
+                changed |= rate_knob(ui, inst, n, s);
                 let spec = Spec::lin("LEVEL", 0.0, 1.0, 1.0, fmt_pct);
                 let tip = format!("{name} Level");
                 changed |= knob_with(
@@ -366,7 +375,7 @@ fn section(ui: &mut Ui, n: usize, s: &mut LfoSettings, out: f32) -> bool {
 }
 
 /// The RATE knob of LFO `n`: Hz (logarithmic), or with SYNC the tempo division, which steps.
-fn rate_knob(ui: &mut Ui, n: usize, s: &mut LfoSettings) -> bool {
+fn rate_knob(ui: &mut Ui, inst: usize, n: usize, s: &mut LfoSettings) -> bool {
     let tip = format!("LFO {n} Rate");
     if !s.sync {
         let spec = Spec::log("RATE", LFO_RATE_MIN_HZ, LFO_RATE_MAX_HZ, 1.0, fmt_rate);
@@ -384,7 +393,7 @@ fn rate_knob(ui: &mut Ui, n: usize, s: &mut LfoSettings) -> bool {
     }
     // the division is a whole number: the knob keeps its fractional turn between frames
     let last = (SYNC_DIVISIONS.len() - 1) as f32;
-    let id = egui::Id::unique(("master_rack_lfo_division", n));
+    let id = widget_id(ui, ("master_rack_lfo_division", inst, n));
     let mut d = ui
         .data(|d| d.get_temp::<f32>(id))
         .filter(|v| v.round() as u8 == s.division)
@@ -396,10 +405,10 @@ fn rate_knob(ui: &mut Ui, n: usize, s: &mut LfoSettings) -> bool {
         f32::from(orb_engine::master_rack::SYNC_QUARTER),
         fmt_division,
     );
-    let key = if n == 1 {
-        "lfo.lfo1.division"
+    let key = if inst == 0 {
+        format!("lfo.lfo{n}.division")
     } else {
-        "lfo.lfo2.division"
+        format!("lfo#{}.lfo{n}.division", inst + 1)
     };
     let changed = knob_with(
         ui,
@@ -409,7 +418,7 @@ fn rate_knob(ui: &mut Ui, n: usize, s: &mut LfoSettings) -> bool {
         false,
         &KnobExtra {
             tip: Some(&tip),
-            key: Some(key),
+            key: Some(&key),
         },
     );
     if changed {
@@ -419,16 +428,16 @@ fn rate_knob(ui: &mut Ui, n: usize, s: &mut LfoSettings) -> bool {
     changed
 }
 
-/// The unit.
-pub(super) fn lfo_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+/// The front of ORB-LFO2000 `inst`.
+pub(super) fn lfo_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
-    let out = rack.meters.lfo;
-    let s = &mut rack.settings.lfo;
-    changed |= unit(ui, TITLE, None, |ui| {
+    let out = rack.meters.modules.lfo[inst].out;
+    let s = &mut rack.settings.banks[inst].lfo;
+    changed |= unit(ui, &numbered(TITLE, inst as u8), None, |ui| {
         let mut changed = false;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            changed |= section(ui, 1, &mut s.lfo[0], out[0]);
+            changed |= section(ui, inst, 1, &mut s.lfo[0], out[0]);
             ui.vertical(|ui| {
                 ui.add_space(20.0);
                 ui.allocate_ui(vec2(CELL.x, CELL.y), |ui| {
@@ -446,7 +455,7 @@ pub(super) fn lfo_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
                     );
                 });
             });
-            changed |= section(ui, 2, &mut s.lfo[1], out[1]);
+            changed |= section(ui, inst, 2, &mut s.lfo[1], out[1]);
         });
         changed
     });

@@ -1,0 +1,328 @@
+//! The plates of the Master Rack, top to bottom (docs/modular_rack.md 2.1): the header, the
+//! meters, MASTER IN, the patch's modules in their order, and MASTER OUT. The front
+//! (`rack_ui`) and the back (`back.rs`) draw the same list, so a plate is at the same place on
+//! both whatever the patch. A module's plate is its kind's with its instance: the bank it
+//! edits, the meters it shows and the `#2` of its name.
+
+use eframe::egui::{RichText, Ui};
+use orb_engine::master_rack::params::Unit;
+use orb_engine::master_rack::{ModuleKind, ModuleRef, RackPatch};
+
+use super::{
+    LABEL, MasterRack, Spec, bitcrush_unit, classcomp, compressor_unit, eq_unit, fmt_db, fmt_hz,
+    header_unit, knob, led_switch, lfo, limiter_unit, meters_unit, rotary, saturation_unit, unit,
+    vinyl_unit,
+};
+
+/// One plate of the rack. `Module` is a movable module of the patch; the others are fixed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Plate {
+    Header,
+    Meters,
+    MasterIn,
+    Module(ModuleRef),
+    MasterOut,
+}
+
+/// The plates of `patch`, top to bottom.
+pub(super) fn plates(patch: &RackPatch) -> Vec<Plate> {
+    let mut v = vec![Plate::Header, Plate::Meters, Plate::MasterIn];
+    v.extend(patch.modules().iter().map(|&m| Plate::Module(m)));
+    v.push(Plate::MasterOut);
+    v
+}
+
+/// The least height of a rear plate above its CV strip: the vents, the name and the audio
+/// jacks; less on the small plates (MASTER IN, MASTER OUT, SUB CLEAN, STEREO, the splitter and
+/// the mixer), which have little more than their jacks.
+pub(super) const UPPER_MIN: f32 = 100.0;
+pub(super) const UPPER_MIN_SMALL: f32 = 78.0;
+
+impl Plate {
+    /// The module of a movable plate.
+    pub(super) fn module(self) -> Option<ModuleRef> {
+        match self {
+            Plate::Module(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    /// A number of its own, whatever the patch: its serial number and its cables' colors.
+    pub(super) fn number(self) -> usize {
+        match self {
+            Plate::Header => 0,
+            Plate::Meters => 1,
+            Plate::MasterIn => 2,
+            Plate::MasterOut => 3,
+            Plate::Module(m) => 4 + m.node(),
+        }
+    }
+
+    /// The registry unit whose CV inputs are on its back, and the instance. The mixer has none
+    /// until its front and its jacks are made (task-208).
+    pub(super) fn cv_unit(self) -> Option<(Unit, u8)> {
+        match self {
+            Plate::MasterIn => Some((Unit::Input, 0)),
+            Plate::Module(m) if m.kind == ModuleKind::Mixer => None,
+            Plate::Module(m) => m.kind.unit().map(|u| (u, m.inst)),
+            _ => None,
+        }
+    }
+
+    /// The least height of its back above the CV strip; none for the header and the meters,
+    /// whose fronts are tall enough.
+    pub(super) fn upper_min(self) -> f32 {
+        match self {
+            Plate::Header | Plate::Meters => 0.0,
+            Plate::MasterIn | Plate::MasterOut => UPPER_MIN_SMALL,
+            Plate::Module(m) => match m.kind {
+                ModuleKind::SubClean
+                | ModuleKind::Stereo
+                | ModuleKind::Splitter
+                | ModuleKind::Mixer => UPPER_MIN_SMALL,
+                _ => UPPER_MIN,
+            },
+        }
+    }
+
+    /// Its height, with the gap under it, until its front has been drawn once.
+    pub(super) fn default_height(self) -> f32 {
+        match self {
+            Plate::Header => 120.0,
+            Plate::Meters => 130.0,
+            Plate::MasterIn => 136.0,
+            Plate::MasterOut => 84.0,
+            Plate::Module(m) => match m.kind {
+                ModuleKind::Lfo => 190.0,
+                ModuleKind::SubClean | ModuleKind::Stereo => 136.0,
+                ModuleKind::Eq => 260.0,
+                ModuleKind::Vinyl => 230.0,
+                ModuleKind::Bitcrush => 200.0,
+                ModuleKind::Rotary => 220.0,
+                ModuleKind::Splitter | ModuleKind::Mixer => 84.0,
+                ModuleKind::Saturation | ModuleKind::Compressor => 160.0,
+                _ => 170.0,
+            },
+        }
+    }
+
+    /// The name printed on its back.
+    pub(super) fn back_name(self) -> String {
+        let m = match self {
+            Plate::Header => return "MASTERING RACK".to_string(),
+            Plate::Meters => return "ORB-METER 9700".to_string(),
+            Plate::MasterIn => return MASTER_IN.to_string(),
+            Plate::MasterOut => return MASTER_OUT.to_string(),
+            Plate::Module(m) => m,
+        };
+        let base = match m.kind {
+            ModuleKind::Vinyl => "VINYL SIMULATOR",
+            ModuleKind::Bitcrush => "F38-BCSH BITCRUSH",
+            ModuleKind::Rotary => "ORB-ROTARY SPEAKER",
+            ModuleKind::Saturation => "TAPE / TRANSFORMER SATURATION",
+            ModuleKind::Compressor => "VCA BUS COMPRESSOR",
+            ModuleKind::ClassComp => "ORB-CLASSCOMP",
+            k => kind_name(k),
+        };
+        numbered(base, m.inst)
+    }
+}
+
+const MASTER_IN: &str = "MASTER IN";
+const MASTER_OUT: &str = "MASTER OUT";
+
+/// A kind's short name: the module column's, and the name in messages.
+pub(super) fn kind_name(kind: ModuleKind) -> &'static str {
+    match kind {
+        ModuleKind::MasterIn => MASTER_IN,
+        ModuleKind::Lfo => "ORB-LFO2000",
+        ModuleKind::SubClean => "SUB CLEAN",
+        ModuleKind::Eq => "ORB-EQ1",
+        ModuleKind::Stereo => "STEREO",
+        ModuleKind::Vinyl => "ORB-Vinyl",
+        ModuleKind::Bitcrush => "F38-BCSH",
+        ModuleKind::Rotary => "ORB-Rotary",
+        ModuleKind::Saturation => "SATURATION",
+        ModuleKind::Compressor => "COMPRESSOR",
+        ModuleKind::ClassComp => "ORB-ClassComp",
+        ModuleKind::Limiter => "ORB-LIMAX",
+        ModuleKind::Splitter => "SPLITTER",
+        ModuleKind::Mixer => "MIXER",
+        ModuleKind::MasterOut => MASTER_OUT,
+    }
+}
+
+/// `title` with the instance's number after its name: `ORB-EQ1 #2  (6-BAND ...)`. The first
+/// copy keeps the plain title, as its keys do (docs/modular_rack.md 7.2).
+pub(super) fn numbered(title: &str, inst: u8) -> String {
+    if inst == 0 {
+        return title.to_string();
+    }
+    let (name, rest) = title.split_at(title.find("  (").unwrap_or(title.len()));
+    format!("{name} #{}{rest}", inst + 1)
+}
+
+/// A module's name in a message: `ORB-EQ1 #2`.
+pub(super) fn module_name(m: ModuleRef) -> String {
+    numbered(kind_name(m.kind), m.inst)
+}
+
+/// Draws the front of `plate`; whether one of its controls changed.
+pub(super) fn front_ui(ui: &mut Ui, rack: &mut MasterRack, plate: Plate) -> bool {
+    match plate {
+        Plate::Header => header_unit(ui, rack),
+        Plate::Meters => meters_unit(ui, rack),
+        Plate::MasterIn => master_in_unit(ui, rack),
+        Plate::Module(m) => module_front(ui, rack, m),
+        Plate::MasterOut => plain_unit(ui, MASTER_OUT, "What you hear and what is exported."),
+    }
+}
+
+/// Draws the front of module `m`, whose settings are its instance's bank.
+pub(super) fn module_front(ui: &mut Ui, rack: &mut MasterRack, m: ModuleRef) -> bool {
+    let i = usize::from(m.inst);
+    match m.kind {
+        ModuleKind::Lfo => lfo::lfo_unit(ui, rack, i),
+        ModuleKind::SubClean => sub_clean_unit(ui, rack, i),
+        ModuleKind::Eq => eq_unit(ui, rack, i),
+        ModuleKind::Stereo => stereo_unit(ui, rack, i),
+        ModuleKind::Vinyl => vinyl_unit(ui, rack, i),
+        ModuleKind::Bitcrush => bitcrush_unit(ui, rack, i),
+        ModuleKind::Rotary => rotary::rotary_unit(ui, rack, i),
+        ModuleKind::Saturation => saturation_unit(ui, rack, i),
+        ModuleKind::Compressor => compressor_unit(ui, rack, i),
+        ModuleKind::ClassComp => classcomp::classcomp_unit(ui, rack, i),
+        ModuleKind::Limiter => limiter_unit(ui, rack, i),
+        // the splitter and the mixer have plain plates until task-208 makes their fronts
+        ModuleKind::Splitter => plain_unit(
+            ui,
+            &module_name(m),
+            "One input to two equal outputs: OUT A goes on down the rack.",
+        ),
+        ModuleKind::Mixer => plain_unit(
+            ui,
+            &module_name(m),
+            "Four inputs to one output: the module above goes into input 1.",
+        ),
+        // the fixed ones are no modules of the patch
+        ModuleKind::MasterIn | ModuleKind::MasterOut => false,
+    }
+}
+
+/// MASTER IN: what comes out of ReBirth, through the input trim (task-212).
+fn master_in_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+    let s = &mut rack.settings.banks[0];
+    unit(ui, MASTER_IN, None, |ui| {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let spec = Spec::lin("TRIM", -12.0, 12.0, 0.0, fmt_db);
+            changed |= knob(ui, &spec, &mut s.input_trim_db, None, false);
+        });
+        changed
+    })
+}
+
+fn sub_clean_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
+    let s = &mut rack.settings.banks[inst].sub_clean;
+    let mut enabled = s.enabled;
+    let title = numbered(kind_name(ModuleKind::SubClean), inst as u8);
+    let changed = unit(ui, &title, Some(&mut enabled), |ui| {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let spec = Spec::lin("CUTOFF", 20.0, 40.0, 25.0, fmt_hz);
+            changed |= knob(ui, &spec, &mut s.cutoff_hz, None, !s.enabled);
+        });
+        changed
+    });
+    s.enabled = enabled;
+    changed
+}
+
+fn stereo_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
+    let s = &mut rack.settings.banks[inst].stereo;
+    let mut enabled = s.enabled;
+    let title = numbered(kind_name(ModuleKind::Stereo), inst as u8);
+    let changed = unit(ui, &title, Some(&mut enabled), |ui| {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let spec = Spec::lin("WIDTH", 0.0, 2.0, 1.0, |v| format!("{:.0} %", v * 100.0));
+            changed |= knob(ui, &spec, &mut s.width, None, !s.enabled);
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                ui.add_space(20.0);
+                changed |= led_switch(ui, "BASS MONO", &mut s.bass_mono_enabled);
+            });
+            let spec = Spec::lin("FREQ", 60.0, 200.0, 100.0, fmt_hz);
+            let locked = !s.enabled || !s.bass_mono_enabled;
+            changed |= knob(ui, &spec, &mut s.bass_mono_freq, None, locked);
+        });
+        changed
+    });
+    s.enabled = enabled;
+    changed
+}
+
+/// A plate without controls: its name and what it does.
+fn plain_unit(ui: &mut Ui, title: &str, text: &str) -> bool {
+    unit(ui, title, None, |ui| {
+        ui.label(RichText::new(text).size(9.5).color(LABEL));
+        false
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The plates of the default patch are the design's (docs/modular_rack.md 2.1), and a
+    /// patch's modules are between MASTER IN and MASTER OUT in its order.
+    #[test]
+    fn the_plates_follow_the_patch() {
+        let mut patch = RackPatch::default();
+        let p = plates(&patch);
+        assert_eq!(p[..3], [Plate::Header, Plate::Meters, Plate::MasterIn]);
+        assert_eq!(p.last(), Some(&Plate::MasterOut));
+        let names: Vec<String> = p
+            .iter()
+            .filter_map(|p| p.module())
+            .map(module_name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "ORB-LFO2000",
+                "SUB CLEAN",
+                "ORB-EQ1",
+                "STEREO",
+                "ORB-Vinyl",
+                "F38-BCSH",
+                "ORB-Rotary",
+                "SATURATION",
+                "COMPRESSOR",
+                "ORB-ClassComp",
+                "ORB-LIMAX"
+            ]
+        );
+        patch.insert(ModuleKind::Eq, 0).unwrap();
+        let p = plates(&patch);
+        assert_eq!(p[3], Plate::Module(ModuleRef::new(ModuleKind::Eq, 1)));
+        // every plate has its own number
+        let mut numbers: Vec<usize> = p.iter().map(|p| p.number()).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        assert_eq!(numbers.len(), p.len());
+    }
+
+    #[test]
+    fn a_copy_has_its_number_after_its_name() {
+        assert_eq!(numbered("ORB-EQ1  (6-BAND)", 0), "ORB-EQ1  (6-BAND)");
+        assert_eq!(numbered("ORB-EQ1  (6-BAND)", 1), "ORB-EQ1 #2  (6-BAND)");
+        assert_eq!(numbered("SUB CLEAN", 3), "SUB CLEAN #4");
+        let eq2 = Plate::Module(ModuleRef::new(ModuleKind::Eq, 1));
+        assert_eq!(eq2.back_name(), "ORB-EQ1 #2");
+        assert_eq!(eq2.cv_unit(), Some((Unit::Eq, 1)));
+    }
+}

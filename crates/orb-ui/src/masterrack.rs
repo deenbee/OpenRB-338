@@ -7,7 +7,12 @@
 //! handles, LED meters, and the wood cheeks of the main panel at both sides in the wood the
 //! user chose in the settings. While the rack is in bypass the classic ReBirth sound is
 //! untouched (see `docs/master_rack.md`).
+//!
+//! The rack is modular (docs/modular_rack.md): the plates are the patch's modules between the
+//! fixed ones (`plate.rs`), and the module column at the left of the rack (`column.rs`) is where
+//! modules are dragged from and back to.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use eframe::egui::{
@@ -15,17 +20,22 @@ use eframe::egui::{
     Ui, Vec2, pos2, vec2,
 };
 use orb_engine::master_rack::{
-    BitcrushSettings, Cartridge, CrushMode, CutSettings, EQ_BANDS, EqTarget, MasterEqSettings,
-    MasterRackMeters, MasterRackSettings, VinylSettings, band_response_db, response_db,
+    BitcrushSettings, Cartridge, CrushMode, CutSettings, EQ_BANDS, EqTarget, MAX_COPIES,
+    MasterEqSettings, MasterRackMeters, MasterRackSettings, RackSettings, VinylSettings,
+    band_response_db, response_db,
 };
 
 mod back;
 mod classcomp;
+mod column;
 mod lfo;
 mod live;
 mod patch;
+mod plate;
 mod rotary;
 mod zoom;
+
+use plate::{Plate, numbered};
 
 use crate::app::{paint_part, paint_part_rotated};
 use crate::settings::RackTexture;
@@ -111,19 +121,34 @@ impl MeterView {
     }
 }
 
+/// The CV inputs' trim knobs of every instance.
+pub use crate::rack_file::RackCvTrims as RackTrims;
+
+/// A rack kept in the preset list (STORE) for the session.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Stored {
+    name: String,
+    settings: RackSettings,
+    trims: RackTrims,
+}
+
 #[derive(Clone, Debug)]
 pub struct MasterRack {
     pub open: bool,
     pub bypass: bool,
-    pub settings: MasterRackSettings,
+    /// What the player gets: the bank of each instance, the patch and the CV cables.
+    pub settings: RackSettings,
     pub selected_preset: usize,
-    pub user_presets: Vec<(String, MasterRackSettings)>,
+    /// The racks kept with STORE for the session: they survive a new song (task-215).
+    pub(crate) user_presets: Vec<Stored>,
     pub new_preset_name: String,
     pub meters: MasterRackMeters,
-    /// The EQ band the band panel shows.
-    pub eq_band: usize,
+    /// The EQ band the band panel of each ORB-EQ1 shows.
+    eq_band: [usize; MAX_COPIES],
     /// What the window asks the app for (the Load and Save buttons).
     pub request: Option<FileRequest>,
+    /// What the app's status bar is to say (a cable the auto-route skipped).
+    pub notice: Option<String>,
     /// The module plates' surface (the TEXTURE switch; the setting `rack_texture`).
     pub texture: RackTexture,
     /// The peak holds of the output meters (dB): left, right.
@@ -139,9 +164,9 @@ pub struct MasterRack {
     /// The rack shows its back: the jacks and the cables between the units (Tab, or the FLIP
     /// RACK button).
     pub flipped: bool,
-    /// The heights of the units as the front last drew them, in the order of `UNITS`: the back
+    /// The heights of the units (with the gap under them) as the front last drew them: the back
     /// draws its plates at the same heights, so the units stay where they are.
-    unit_heights: [f32; back::UNITS],
+    unit_heights: HashMap<Plate, f32>,
     /// When the last flip started (egui time), for the turning animation.
     flip_start: Option<f64>,
     /// The rack's zoom, [`ZOOM_MIN`] to [`ZOOM_MAX`] (the top bar's ZOOM; the setting
@@ -156,8 +181,10 @@ pub struct MasterRack {
     /// The CV patching on the back: the trims kept for the inputs without a cable, the
     /// cables' colors and the cable end in the hand (task-196).
     cv: patch::PatchUi,
-    /// The rear plates as the back last drew them (empty until it is drawn).
-    back_plates: [Rect; back::UNITS],
+    /// The plates as last drawn, front or back, top to bottom (in the rack's layer).
+    plates: Vec<(Plate, Rect)>,
+    /// The module column and the module in the hand.
+    column: column::Column,
 }
 
 impl Default for MasterRack {
@@ -165,13 +192,14 @@ impl Default for MasterRack {
         Self {
             open: false,
             bypass: true, // Always start in BYPASS for all songs!
-            settings: MasterRackSettings::default(),
+            settings: RackSettings::default(),
             selected_preset: CUSTOM,
             user_presets: Vec::new(),
             new_preset_name: String::new(),
             meters: MasterRackMeters::default(),
-            eq_band: 1,
+            eq_band: [1; MAX_COPIES],
             request: None,
+            notice: None,
             texture: RackTexture::default(),
             hold: [-90.0; 2],
             meter_vu: false,
@@ -179,14 +207,15 @@ impl Default for MasterRack {
             meter_db: [-90.0; 2],
             over: 0.0,
             flipped: false,
-            unit_heights: back::DEFAULT_HEIGHTS,
+            unit_heights: HashMap::new(),
             // no turning animation when the window first opens
             flip_start: Some(f64::NEG_INFINITY),
             zoom: 1.0,
             cable_anim: true,
             content_size: vec2(WINDOW_W - 16.0, WINDOW_H),
             cv: patch::PatchUi::default(),
-            back_plates: [Rect::NOTHING; back::UNITS],
+            plates: Vec::new(),
+            column: column::Column::default(),
         }
     }
 }
@@ -205,25 +234,53 @@ impl MasterRack {
 const CUSTOM: usize = usize::MAX;
 
 impl MasterRack {
-    /// Makes `settings` the rack's (a preset, a `.rbr` file): `settings.active` says on or bypass.
+    /// Makes `settings` the rack's: the default patch with them in bank 1 (a factory preset is
+    /// one bank). `settings.active` says on or bypass.
     pub fn apply(&mut self, settings: MasterRackSettings) {
+        self.apply_rack(RackSettings::from_panel(&settings));
+    }
+
+    /// Makes `settings` the rack's, the patch and every instance included. The trims of the CV
+    /// inputs go back to the default, but for the plugged cables' (a file's are set after this,
+    /// [`Self::set_rack_trims`]), and a module or a cable in the hand is let go: it was the
+    /// rack's of before.
+    pub fn apply_rack(&mut self, settings: RackSettings) {
         self.settings = settings;
         self.bypass = !settings.active;
         self.selected_preset = CUSTOM;
-        // the new cables' trims are their inputs'
-        self.cv.trims = self.cv.trims.clone().with_cables(&settings.cables);
+        self.column.let_go();
+        self.cv.grab = None;
+        self.set_rack_trims(RackTrims::default());
     }
 
-    /// The trim knobs of the CV inputs (with the plugged cables' trims), for the files and the
-    /// settings.
-    pub fn cv_trims(&self) -> &crate::rack_file::CvTrims {
+    /// Keeps the rack as it is in the preset list under `name` (STORE), for the session, and
+    /// selects it.
+    pub(crate) fn store(&mut self, name: String) {
+        self.user_presets.push(Stored {
+            name,
+            settings: self.settings,
+            trims: self.cv.trims.clone(),
+        });
+        self.selected_preset = factory_presets().len() + self.user_presets.len() - 1;
+    }
+
+    /// The trim knobs of the CV inputs of every instance (with the plugged cables' trims).
+    pub fn rack_trims(&self) -> &RackTrims {
         &self.cv.trims
     }
 
-    /// Sets the trim knobs of the CV inputs (from a file or the settings); a plugged cable's
-    /// trim is its input's, so the cables' trims win.
-    pub fn set_cv_trims(&mut self, trims: crate::rack_file::CvTrims) {
-        self.cv.trims = trims.with_cables(&self.settings.cables);
+    /// Sets the trim knobs of the CV inputs of every instance; the plugged cables' trims win.
+    pub fn set_rack_trims(&mut self, trims: RackTrims) {
+        self.cv.trims = trims;
+        self.cv.take_cable_trims(&self.settings.cv);
+    }
+
+    /// The height of `plate` with the gap under it, as its front last drew it.
+    fn plate_height(&self, plate: Plate) -> f32 {
+        self.unit_heights
+            .get(&plate)
+            .copied()
+            .unwrap_or(plate.default_height())
     }
 }
 
@@ -707,10 +764,10 @@ struct KnobExtra<'a> {
     /// The knob's full name for its value tooltip (`LFO2 to LFO1 Rate`): the tooltip reads
     /// `name: value`.
     tip: Option<&'a str>,
-    /// The key of the registry row the knob edits, for a knob whose value is not the row's
-    /// field itself (the division index of a synced LFO); else the row is found by the address
-    /// of the value.
-    key: Option<&'static str>,
+    /// The key of the control the knob edits (with its instance), for a knob whose value is not
+    /// the control's field itself (the division index of a synced LFO); else the control is
+    /// found by the address of the value.
+    key: Option<&'a str>,
 }
 
 /// [`knob`] with a value tooltip, and a live ring and a driver in the tooltip when a cable
@@ -1008,6 +1065,17 @@ impl ScrewTurn {
     }
 }
 
+/// The id of a widget that is one of a kind in the rack (a screw, an EQ handle): `key` itself.
+/// In a picture of the module column (`column.rs` draws the fronts again, small and disabled)
+/// it is under the picture's `ui`, apart from the rack's.
+fn widget_id(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
+    if ui.is_enabled() {
+        egui::Id::unique(key)
+    } else {
+        ui.unique_id().with(key)
+    }
+}
+
 /// A rack screw the mouse turns: drag up or down to turn it; let go while it turns and it spins
 /// on, slowing down. Only the look: it holds nothing.
 fn screw(ui: &mut Ui, c: Pos2, id: egui::Id, head: ScrewHead) {
@@ -1196,16 +1264,14 @@ fn unit_with(
     .into_iter()
     .enumerate()
     {
-        screw(
-            ui,
-            c,
-            egui::Id::unique(("master_rack_screw", title, k)),
-            head,
-        );
+        screw(ui, c, widget_id(ui, ("master_rack_screw", title, k)), head);
     }
-    ui.add_space(6.0);
+    ui.add_space(PLATE_GAP);
     changed
 }
+
+/// The gap under each plate.
+const PLATE_GAP: f32 = 6.0;
 
 // ---- meters -------------------------------------------------------------------------------
 
@@ -1354,8 +1420,9 @@ fn db_to_y(rect: Rect, db: f32) -> f32 {
     rect.top() + rect.height() * (GRAPH_DB - db) / (2.0 * GRAPH_DB)
 }
 
-/// The response curve with a draggable handle per band. Returns whether a setting changed.
-fn eq_graph(ui: &mut Ui, rack: &mut MasterRack, width: f32) -> bool {
+/// The response curve of ORB-EQ1 `inst` with a draggable handle per band. Returns whether a
+/// setting changed.
+fn eq_graph(ui: &mut Ui, rack: &mut MasterRack, inst: usize, width: f32) -> bool {
     let mut changed = false;
     let (rect, _) = ui.allocate_exact_size(vec2(width, GRAPH_H), Sense::hover());
     let painter = ui.painter_at(rect.expand(2.0));
@@ -1403,7 +1470,7 @@ fn eq_graph(ui: &mut Ui, rack: &mut MasterRack, width: f32) -> bool {
             LABEL,
         );
     }
-    let s = rack.settings;
+    let s = rack.settings.banks[inst];
     let y0 = db_to_y(rect, 0.0);
     // the total curve, filled to the 0 dB line
     let n = (rect.width() / 2.0) as usize;
@@ -1419,7 +1486,7 @@ fn eq_graph(ui: &mut Ui, rack: &mut MasterRack, width: f32) -> bool {
         points.push(pos2(x, y));
     }
     // the selected band's own curve
-    let sel = rack.eq_band.min(EQ_BANDS - 1);
+    let sel = rack.eq_band[inst].min(EQ_BANDS - 1);
     let band_color = BAND_COLORS[sel];
     let own: Vec<Pos2> = (0..=n)
         .map(|i| {
@@ -1435,7 +1502,7 @@ fn eq_graph(ui: &mut Ui, rack: &mut MasterRack, width: f32) -> bool {
     painter.add(Shape::line(points, Stroke::new(2.0, AMBER)));
     // the handles
     for i in 0..EQ_BANDS {
-        let b = rack.settings.eq.bands[i];
+        let b = rack.settings.banks[inst].eq.bands[i];
         let pos = pos2(
             freq_to_x(rect, b.freq),
             db_to_y(rect, b.gain_db.clamp(-GRAPH_DB, GRAPH_DB)),
@@ -1443,16 +1510,16 @@ fn eq_graph(ui: &mut Ui, rack: &mut MasterRack, width: f32) -> bool {
         let hit = Rect::from_center_size(pos, Vec2::splat(18.0));
         let resp = ui.interact(
             hit,
-            egui::Id::unique(("eq_handle", i)),
+            widget_id(ui, ("eq_handle", inst, i)),
             Sense::click_and_drag(),
         );
         if resp.clicked() || resp.drag_started() {
-            rack.eq_band = i;
+            rack.eq_band[inst] = i;
         }
         if resp.dragged()
             && let Some(p) = resp.interact_pointer_pos()
         {
-            let band = &mut rack.settings.eq.bands[i];
+            let band = &mut rack.settings.banks[inst].eq.bands[i];
             band.freq = x_to_freq(rect, p.x).clamp(F_MIN, F_MAX);
             let db = GRAPH_DB - (p.y - rect.top()) / rect.height() * 2.0 * GRAPH_DB;
             band.gain_db = ((db * 10.0).round() / 10.0).clamp(-12.0, 12.0);
@@ -1460,16 +1527,17 @@ fn eq_graph(ui: &mut Ui, rack: &mut MasterRack, width: f32) -> bool {
             changed = true;
         }
         if resp.double_clicked() {
-            rack.settings.eq.bands[i].gain_db = 0.0;
+            rack.settings.banks[inst].eq.bands[i].gain_db = 0.0;
             changed = true;
         }
         let color = if b.enabled { BAND_COLORS[i] } else { OFF_LED };
-        let radius = if i == rack.eq_band { 7.0 } else { 5.5 };
+        let chosen = i == rack.eq_band[inst];
+        let radius = if chosen { 7.0 } else { 5.5 };
         painter.circle_filled(pos, radius, color);
         painter.circle_stroke(
             pos,
             radius,
-            Stroke::new(if i == rack.eq_band { 2.0 } else { 1.0 }, Color32::BLACK),
+            Stroke::new(if chosen { 2.0 } else { 1.0 }, Color32::BLACK),
         );
         painter.text(
             pos,
@@ -1488,10 +1556,10 @@ fn eq_graph(ui: &mut Ui, rack: &mut MasterRack, width: f32) -> bool {
 }
 
 /// The knobs of the selected band: gain, frequency, Q, and which signal it works on.
-fn band_panel(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+fn band_panel(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
-    let i = rack.eq_band.min(EQ_BANDS - 1);
-    let b = &mut rack.settings.eq.bands[i];
+    let i = rack.eq_band[inst].min(EQ_BANDS - 1);
+    let b = &mut rack.settings.banks[inst].eq.bands[i];
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(BAND_NAMES[i])
@@ -1542,15 +1610,15 @@ fn band_panel(ui: &mut Ui, rack: &mut MasterRack) -> bool {
 }
 
 /// The six band buttons under the graph.
-fn band_strip(ui: &mut Ui, rack: &mut MasterRack, width: f32) {
+fn band_strip(ui: &mut Ui, rack: &mut MasterRack, inst: usize, width: f32) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let w = (width - 4.0 * (EQ_BANDS - 1) as f32) / EQ_BANDS as f32;
         for (i, color) in BAND_COLORS.iter().copied().enumerate().take(EQ_BANDS) {
             let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::click());
-            let b = rack.settings.eq.bands[i];
+            let b = rack.settings.banks[inst].eq.bands[i];
             let painter = ui.painter();
-            let sel = i == rack.eq_band;
+            let sel = i == rack.eq_band[inst];
             painter.rect_filled(rect, 3.0, if sel { PLATE_LIGHT } else { PLATE });
             painter.rect_stroke(
                 rect,
@@ -1574,7 +1642,7 @@ fn band_strip(ui: &mut Ui, rack: &mut MasterRack, width: f32) {
                 CREAM,
             );
             if resp.clicked() {
-                rack.eq_band = i;
+                rack.eq_band[inst] = i;
             }
         }
     });
@@ -1582,7 +1650,8 @@ fn band_strip(ui: &mut Ui, rack: &mut MasterRack, width: f32) {
 
 // ---- the window ---------------------------------------------------------------------------
 
-/// The rack window's width, fixed: only its height can be changed.
+/// The rack window's width, fixed: only its height can be changed. The module column adds its
+/// own while it is shown (`column::COLUMN_W`).
 pub const WINDOW_W: f32 = 960.0;
 /// The rack window's height when it first opens (less on a short screen) and its least height.
 const WINDOW_H: f32 = 780.0;
@@ -1638,11 +1707,20 @@ pub fn show(ctx: &egui::Context, rack: &mut MasterRack, panel: Rect) -> bool {
     rack.meter_step(dt);
     let height = WINDOW_H.min(panel.height() - 40.0).max(WINDOW_MIN_H);
     rack.zoom = clamp_zoom(rack.zoom);
+    // the module column widens the window while it is shown
+    let column_w = rack.column.width();
     // the width follows the zoom, within the screen; the top bar always fits
-    let width = (WINDOW_W * rack.zoom)
-        .min(ctx.content_rect().width() - 20.0)
-        .max(WINDOW_MIN_W);
-    egui::Window::new("OpenRB-F38  Master Rack")
+    let room = ctx.content_rect().width() - 20.0;
+    let width_with = |column: f32| {
+        (WINDOW_W * rack.zoom + column)
+            .min(room)
+            .max(WINDOW_MIN_W + column)
+    };
+    let width = width_with(column_w);
+    let grown = width_with(column::COLUMN_W) - width_with(0.0);
+    let id = egui::Id::unique("master_rack_window");
+    let mut window = egui::Window::new("OpenRB-F38  Master Rack")
+        .id(id)
         .open(&mut open)
         // the first open only: afterwards the window stays where the user left it
         .pivot(Align2::CENTER_CENTER)
@@ -1652,17 +1730,40 @@ pub fn show(ctx: &egui::Context, rack: &mut MasterRack, panel: Rect) -> bool {
         .min_width(width)
         .max_width(width)
         .min_height(WINDOW_MIN_H)
-        .resizable([false, true])
-        .show(ctx, |ui| {
-            // the fixed bar: it stays at the top while the rack scrolls under it
-            top_bar(ui, rack);
+        .resizable([false, true]);
+    // the column opens and closes to the left: the rack stays where it is on the screen
+    let shift = rack.column.take_shift(grown);
+    if shift != 0.0
+        && let Some(at) = egui::AreaState::load(ctx, id).and_then(|s| s.pivot_pos)
+    {
+        // not movable in this frame, or the window takes back the place it had (a title bar
+        // drag's way in egui 0.37)
+        window = window.current_pos(at + vec2(shift, 0.0)).movable(false);
+    }
+    window.show(ctx, |ui| {
+        // the fixed bar: it stays at the top while the rack scrolls under it
+        top_bar(ui, rack);
+        let all = ui.available_rect_before_wrap();
+        if column_w > 0.0 {
+            let right = all.left() + column_w - column::GAP;
+            let r = Rect::from_min_max(all.min, pos2(right, all.bottom()));
+            column::column_ui(ui, rack, r);
+        }
+        let rest = Rect::from_min_max(all.min + vec2(column_w, 0.0), all.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
             egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    rack.column.edge_scroll(ui);
                     changed |= zoomed_rack_ui(ui, rack);
                 });
         });
+        changed |= column::hand_ui(ui, rack);
+    });
     rack.open = open;
+    if !open {
+        rack.column.let_go();
+    }
     if rack.open {
         // the meters move while the rack is on
         ctx.request_repaint_after(Duration::from_millis(33));
@@ -1670,10 +1771,10 @@ pub fn show(ctx: &egui::Context, rack: &mut MasterRack, panel: Rect) -> bool {
     changed
 }
 
-/// The bar fixed above the rack, low and outside its scroll area: the skin (SKIN 1 flat, 2 the
-/// panel's grain, 3 the desk's texture), FLIP RACK, CABLES ANIM and the ZOOM. The window's look
-/// only: no player change (the app saves them as `rack_texture`, `rack_cable_anim` and
-/// `rack_zoom`).
+/// The bar fixed above the rack, low and outside its scroll area: MODULES (the module column),
+/// the skin (SKIN 1 flat, 2 the panel's grain, 3 the desk's texture), FLIP RACK, CABLES ANIM and
+/// the ZOOM. The window's look only: no player change (the app saves the last ones as
+/// `rack_texture`, `rack_cable_anim` and `rack_zoom`).
 fn top_bar(ui: &mut Ui, rack: &mut MasterRack) {
     let frame = egui::Frame::new()
         .fill(BG)
@@ -1684,6 +1785,11 @@ fn top_bar(ui: &mut Ui, rack: &mut MasterRack) {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            let mut shown = rack.column.shown();
+            let tip = "Show or hide the modules that can be dragged into the rack";
+            if led_switch_tip(ui, "MODULES", &mut shown, tip) {
+                rack.column.show(shown);
+            }
             let mut lit = rack.texture != RackTexture::Off;
             if led_switch(ui, rack.texture.label(), &mut lit) {
                 rack.texture = rack.texture.next();
@@ -1774,6 +1880,7 @@ fn rack_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     ui.data_mut(|d| d.insert_temp(texture_id(), rack.texture));
     // the knobs read which controls the cables modulate
     live::publish(ui, rack);
+    rack.column.see(ui);
     let frame = egui::Frame::new()
         .fill(BG)
         .inner_margin(Margin {
@@ -1790,27 +1897,28 @@ fn rack_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
                 return;
             }
             let width = ui.available_width();
-            let units: [fn(&mut Ui, &mut MasterRack) -> bool; back::UNITS] = [
-                header_unit,
-                meters_unit,
-                lfo::lfo_unit,
-                input_unit,
-                eq_unit,
-                vinyl_unit,
-                bitcrush_unit,
-                rotary::rotary_unit,
-                saturation_unit,
-                compressor_unit,
-                classcomp::classcomp_unit,
-                limiter_unit,
-            ];
-            for (i, f) in units.into_iter().enumerate() {
-                let top = ui.cursor().top();
+            let mut drawn = Vec::new();
+            let mut remove = None;
+            for p in plate::plates(&rack.settings.patch) {
+                let top = ui.cursor().min;
                 // the plate is at least as tall as its back needs (its CV strip)
-                let min_h = patch::needed_height(i, width);
+                let min_h = patch::needed_height(p, width);
                 ui.data_mut(|d| d.insert_temp(min_height_id(), min_h));
-                changed |= f(ui, rack);
-                rack.unit_heights[i] = ui.cursor().top() - top;
+                // ids of its own: a module keeps its widgets' state when it moves
+                changed |= ui.push_id(p, |ui| plate::front_ui(ui, rack, p)).inner;
+                let h = ui.cursor().top() - top.y;
+                rack.unit_heights.insert(p, h);
+                let r = Rect::from_min_size(top, vec2(width, h - PLATE_GAP));
+                drawn.push((p, r));
+                if let Some(m) = p.module()
+                    && column::handle(ui, rack, m, r)
+                {
+                    remove = Some(m);
+                }
+            }
+            rack.plates = drawn;
+            if let Some(m) = remove {
+                changed |= rack.remove_module(m);
             }
         });
     back::flip_animation(ui, rack, frame.response.rect);
@@ -1847,12 +1955,12 @@ fn header_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
             ui.label(RichText::new("PRESET").size(10.0).color(LABEL));
             let current = if rack.selected_preset < presets.len() {
                 presets[rack.selected_preset].name.to_string()
-            } else if let Some((name, _)) = rack
+            } else if let Some(stored) = rack
                 .selected_preset
                 .checked_sub(presets.len())
                 .and_then(|i| rack.user_presets.get(i))
             {
-                name.clone()
+                stored.name.clone()
             } else {
                 "(custom)".to_string()
             };
@@ -1863,8 +1971,8 @@ fn header_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
                     for (i, p) in presets.iter().enumerate() {
                         let item = ui.selectable_label(rack.selected_preset == i, p.name);
                         if item.on_hover_text(p.description).clicked() {
-                            rack.settings = p.settings;
-                            rack.bypass = !p.settings.active;
+                            // the default patch with the preset's settings in bank 1
+                            rack.apply(p.settings);
                             rack.selected_preset = i;
                             changed = true;
                         }
@@ -1872,18 +1980,22 @@ fn header_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
                     if !rack.user_presets.is_empty() {
                         ui.separator();
                     }
-                    for (k, (name, s)) in rack.user_presets.iter().enumerate() {
+                    let mut picked = None;
+                    for (k, s) in rack.user_presets.iter().enumerate() {
                         let i = presets.len() + k;
                         if ui
-                            .selectable_label(rack.selected_preset == i, name)
+                            .selectable_label(rack.selected_preset == i, &s.name)
                             .clicked()
                         {
-                            rack.settings = *s;
-                            rack.settings.active = true;
-                            rack.bypass = false;
-                            rack.selected_preset = i;
-                            changed = true;
+                            picked = Some((i, s.clone()));
                         }
+                    }
+                    if let Some((i, mut s)) = picked {
+                        s.settings.active = true;
+                        rack.apply_rack(s.settings);
+                        rack.set_rack_trims(s.trims);
+                        rack.selected_preset = i;
+                        changed = true;
                     }
                 });
         });
@@ -1900,8 +2012,7 @@ fn header_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
                 .add_enabled(!name.is_empty(), egui::Button::new("Keep in list"))
                 .clicked()
             {
-                rack.user_presets.push((name, rack.settings));
-                rack.selected_preset = presets.len() + rack.user_presets.len() - 1;
+                rack.store(name);
                 rack.new_preset_name.clear();
             }
             ui.add_space(14.0);
@@ -2018,45 +2129,6 @@ fn meters_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     changed
 }
 
-fn input_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
-    let mut changed = false;
-    let s = &mut rack.settings;
-    changed |= unit(ui, "INPUT  /  SUB CLEAN  /  STEREO", None, |ui| {
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let spec = Spec::lin("TRIM", -12.0, 12.0, 0.0, fmt_db);
-            changed |= knob(ui, &spec, &mut s.input_trim_db, None, false);
-            ui.vertical(|ui| {
-                ui.add_space(8.0);
-                changed |= led_switch(ui, "SUB CLEAN", &mut s.sub_clean.enabled);
-            });
-            let spec = Spec::lin("CUTOFF", 20.0, 40.0, 25.0, fmt_hz);
-            changed |= knob(
-                ui,
-                &spec,
-                &mut s.sub_clean.cutoff_hz,
-                None,
-                !s.sub_clean.enabled,
-            );
-            ui.add_space(24.0);
-            ui.vertical(|ui| {
-                ui.add_space(8.0);
-                changed |= led_switch(ui, "STEREO", &mut s.stereo.enabled);
-                ui.add_space(4.0);
-                changed |= led_switch(ui, "BASS MONO", &mut s.stereo.bass_mono_enabled);
-            });
-            let spec = Spec::lin("BASS MONO", 60.0, 200.0, 100.0, fmt_hz);
-            let locked = !s.stereo.enabled || !s.stereo.bass_mono_enabled;
-            changed |= knob(ui, &spec, &mut s.stereo.bass_mono_freq, None, locked);
-            let spec = Spec::lin("WIDTH", 0.0, 2.0, 1.0, |v| format!("{:.0} %", v * 100.0));
-            changed |= knob(ui, &spec, &mut s.stereo.width, None, !s.stereo.enabled);
-        });
-        changed
-    });
-    changed
-}
-
 /// The EQ preset whose settings the EQ has now (its on switch aside), if any.
 fn current_eq_preset(eq: &MasterEqSettings, presets: &[EqPreset]) -> Option<usize> {
     presets.iter().position(|p| {
@@ -2066,12 +2138,13 @@ fn current_eq_preset(eq: &MasterEqSettings, presets: &[EqPreset]) -> Option<usiz
     })
 }
 
-/// The EQ unit's preset list: a pick replaces the EQ's settings only (the rack's other units
-/// stay, and so does the EQ's ACTIVE switch) and makes the rack's own preset "(custom)".
-fn eq_preset_picker(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+/// The preset list of ORB-EQ1 `inst`: a pick replaces that EQ's settings only (the rack's other
+/// units stay, and so does the EQ's ACTIVE switch) and makes the rack's own preset "(custom)".
+fn eq_preset_picker(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
     let presets = eq_presets();
-    let current = current_eq_preset(&rack.settings.eq, &presets);
+    let eq = &mut rack.settings.banks[inst].eq;
+    let current = current_eq_preset(eq, &presets);
     ui.horizontal(|ui| {
         ui.label(RichText::new("EQ PRESET").size(10.0).color(LABEL));
         let text = current.map_or("(custom)", |i| presets[i].name);
@@ -2082,9 +2155,9 @@ fn eq_preset_picker(ui: &mut Ui, rack: &mut MasterRack) -> bool {
                 for (i, p) in presets.iter().enumerate() {
                     let item = ui.selectable_label(current == Some(i), p.name);
                     if item.on_hover_text(p.description).clicked() {
-                        let on = rack.settings.eq.enabled;
-                        rack.settings.eq = p.eq;
-                        rack.settings.eq.enabled = on;
+                        let on = eq.enabled;
+                        *eq = p.eq;
+                        eq.enabled = on;
                         rack.selected_preset = CUSTOM;
                         changed = true;
                     }
@@ -2099,32 +2172,35 @@ fn eq_preset_picker(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     changed
 }
 
-fn eq_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+fn eq_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
-    let mut enabled = rack.settings.eq.enabled;
+    let mut enabled = rack.settings.banks[inst].eq.enabled;
     changed |= unit(
         ui,
-        "ORB-EQ1  (6-BAND PARAMETRIC, STEREO / MID / SIDE)",
+        &numbered(
+            "ORB-EQ1  (6-BAND PARAMETRIC, STEREO / MID / SIDE)",
+            inst as u8,
+        ),
         Some(&mut enabled),
         |ui| {
             let mut changed = false;
-            changed |= eq_preset_picker(ui, rack);
+            changed |= eq_preset_picker(ui, rack, inst);
             ui.add_space(4.0);
             let side_w = 3.0 * CELL.x + 8.0;
             let graph_w = (ui.available_width() - side_w - 24.0).max(320.0);
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
-                    changed |= eq_graph(ui, rack, graph_w);
+                    changed |= eq_graph(ui, rack, inst, graph_w);
                     ui.add_space(4.0);
-                    band_strip(ui, rack, graph_w);
+                    band_strip(ui, rack, inst, graph_w);
                 });
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
-                    changed |= band_panel(ui, rack);
+                    changed |= band_panel(ui, rack, inst);
                 });
             });
             ui.add_space(4.0);
-            let eq = &mut rack.settings.eq;
+            let eq = &mut rack.settings.banks[inst].eq;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 for (name, cut, lo, hi, def, low) in [
@@ -2159,17 +2235,17 @@ fn eq_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
             changed
         },
     );
-    rack.settings.eq.enabled = enabled;
+    rack.settings.banks[inst].eq.enabled = enabled;
     changed
 }
 
-fn saturation_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+fn saturation_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
-    let sat = &mut rack.settings.saturation;
+    let sat = &mut rack.settings.banks[inst].saturation;
     let mut enabled = sat.enabled;
     changed |= unit(
         ui,
-        "TAPE / TRANSFORMER SATURATION",
+        &numbered("TAPE / TRANSFORMER SATURATION", inst as u8),
         Some(&mut enabled),
         |ui| {
             let mut changed = false;
@@ -2360,12 +2436,13 @@ fn fader(ui: &mut Ui, label: &str, value: &mut f32, min: f32, max: f32, default:
     *value != before
 }
 
-fn bitcrush_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+fn bitcrush_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
-    let peak = rack.meters.crush_peak;
-    let b = &mut rack.settings.bitcrush;
+    let peak = rack.meters.modules.crush_peak[inst];
+    let b = &mut rack.settings.banks[inst].bitcrush;
     let mut enabled = b.enabled;
-    changed |= unit(ui, "F38-BCSH  (BITCRUSH)", Some(&mut enabled), |ui| {
+    let title = numbered("F38-BCSH  (BITCRUSH)", inst as u8);
+    changed |= unit(ui, &title, Some(&mut enabled), |ui| {
         let mut changed = false;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -2476,16 +2553,16 @@ fn record(ui: &mut Ui, turn: f32, label: Color32, on: bool) {
     painter.circle_filled(c, 2.2, Color32::from_gray(0xc8));
 }
 
-fn vinyl_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+fn vinyl_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
-    let turn = rack.meters.vinyl_turn;
-    let v = &mut rack.settings.vinyl;
+    let turn = rack.meters.modules.vinyl_turn[inst];
+    let v = &mut rack.settings.banks[inst].vinyl;
     let mut enabled = v.enabled;
     let mut picked = false;
     let pct: fn(f32) -> String = |x| format!("{:.0} %", x * 100.0);
     changed |= unit(
         ui,
-        "ORB-Vinyl  (VINYL SIMULATOR)",
+        &numbered("ORB-Vinyl  (VINYL SIMULATOR)", inst as u8),
         Some(&mut enabled),
         |ui| {
             let mut changed = false;
@@ -2594,11 +2671,12 @@ fn vinyl_preset_picker(ui: &mut Ui, v: &mut VinylSettings) -> bool {
     picked
 }
 
-fn compressor_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+fn compressor_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
-    let c = &mut rack.settings.compressor;
+    let c = &mut rack.settings.banks[inst].compressor;
     let mut enabled = c.enabled;
-    changed |= unit(ui, "VCA BUS COMPRESSOR", Some(&mut enabled), |ui| {
+    let title = numbered("VCA BUS COMPRESSOR", inst as u8);
+    changed |= unit(ui, &title, Some(&mut enabled), |ui| {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -2638,13 +2716,13 @@ fn compressor_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     changed
 }
 
-fn limiter_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
+fn limiter_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
-    let l = &mut rack.settings.limiter;
+    let l = &mut rack.settings.banks[inst].limiter;
     let mut enabled = l.enabled;
     changed |= unit(
         ui,
-        "ORB-LIMAX  (LOOKAHEAD LIMITER / MAXIMIZER)",
+        &numbered("ORB-LIMAX  (LOOKAHEAD LIMITER / MAXIMIZER)", inst as u8),
         Some(&mut enabled),
         |ui| {
             let mut changed = false;
@@ -2697,7 +2775,7 @@ fn limiter_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
             changed
         },
     );
-    rack.settings.limiter.enabled = enabled;
+    rack.settings.banks[inst].limiter.enabled = enabled;
     changed
 }
 
@@ -2839,6 +2917,8 @@ fn output_meter(ui: &mut Ui, db: [f32; 2], over: bool, vu: bool) {
 
 #[cfg(test)]
 mod tests {
+    use orb_engine::master_rack::{ModuleKind, ModuleRef};
+
     use super::*;
 
     /// − and + walk 0.75x to 1.5x in quarter steps, stop at the ends, and snap a stored zoom
@@ -3208,22 +3288,25 @@ mod tests {
                     zoom,
                     ..Default::default()
                 };
-                rack.settings.lfo.lfo[0].sync = true;
+                rack.settings.banks[0].lfo.lfo[0].sync = true;
                 run_frames(&mut rack);
-                let h = rack.unit_heights;
+                let h = rack.unit_heights.clone();
                 eprintln!("{texture:?} zoom {zoom}: unit heights {h:?}");
-                assert_eq!(h[2], back::DEFAULT_HEIGHTS[2], "{texture:?} {zoom}: {h:?}");
+                let lfo = Plate::Module(ModuleRef::new(ModuleKind::Lfo, 0));
+                assert_eq!(h[&lfo], lfo.default_height(), "{texture:?} {zoom}: {h:?}");
                 rack.flip();
                 let drawn = run_frames(&mut rack);
                 assert_eq!(rack.unit_heights, h, "the back keeps the front's heights");
                 // every rear plate as tall as its front (less the gap under it), and as tall
                 // as its CV strip needs
-                for (i, r) in rack.back_plates.iter().enumerate() {
-                    assert_eq!(r.height(), h[i] - 6.0, "{texture:?} {zoom}: plate {i}");
+                assert_eq!(rack.plates.len(), 15);
+                for &(p, r) in &rack.plates {
+                    let gap = h[&p] - r.height();
                     assert!(
-                        r.height() >= patch::needed_height(i, r.width()),
-                        "plate {i}"
+                        (gap - PLATE_GAP).abs() < 1e-3,
+                        "{texture:?} {zoom}: {p:?} {gap}"
                     );
+                    assert!(r.height() >= patch::needed_height(p, r.width()), "{p:?}");
                 }
                 // one CV jack per control of the registry, and the 17 outputs (the shapes come
                 // out scaled by the zoom)
@@ -3326,13 +3409,14 @@ mod tests {
     /// jack refused. Each change is a settings change at once (sent to the player).
     #[test]
     fn cables_are_patched_by_dragging() {
-        use orb_engine::master_rack::CvOutput;
-        use orb_engine::master_rack::params::ParamId;
+        use orb_engine::master_rack::CvSource;
+        use orb_engine::master_rack::params::ParamRef;
         use patch::Jack;
+        let source = |i| CvSource::from_index(i).unwrap();
         for zoom in ZOOMS {
             let (ctx, mut rack) = back_rack(zoom);
-            let out = |i| Jack::Out(CvOutput::from_index(i).unwrap());
-            let inp = |k| Jack::In(ParamId::from_key(k).unwrap());
+            let out = |i| Jack::Out(source(i));
+            let inp = |k| Jack::In(ParamRef::from_key(k).unwrap());
             let at = |rack: &MasterRack, j| screen_pos(&ctx, rack, j);
             // create: LFO 1 OUT 1 into EQ band 3 freq
             let (a, b) = (at(&rack, out(0)), at(&rack, inp("eq.band3.freq")));
@@ -3340,47 +3424,39 @@ mod tests {
                 drag(&ctx, &mut rack, a, b),
                 "zoom {zoom}: the player gets the cable"
             );
-            let c = rack
-                .settings
-                .cables
-                .cable_from(CvOutput::from_index(0).unwrap());
+            let c = rack.settings.cv.cable_from(source(0));
             let c = c.expect("plugged");
-            assert_eq!((c.to.key(), c.trim), ("eq.band3.freq", 0.5), "zoom {zoom}");
+            assert_eq!(c.to.key(), "eq.band3.freq", "zoom {zoom}");
+            assert_eq!(c.trim, 0.5, "zoom {zoom}");
             // create the other way: from the limiter's ceiling to the sum
             let (a, b) = (at(&rack, inp("limiter.ceiling_db")), at(&rack, out(16)));
             assert!(drag(&ctx, &mut rack, a, b));
-            assert_eq!(rack.settings.cables.cables().count(), 2);
+            assert_eq!(rack.settings.cv.cables().count(), 2);
             // one per jack: a new cable from LFO 2 OUT 1 onto the taken band 3 input
             let (a, b) = (at(&rack, out(8)), at(&rack, inp("eq.band3.freq")));
             assert!(
                 !drag(&ctx, &mut rack, a, b),
                 "a taken input refuses a cable"
             );
-            assert_eq!(rack.settings.cables.cables().count(), 2);
+            assert_eq!(rack.settings.cv.cables().count(), 2);
             // move: the band 3 end to band 4's gain
             let (a, b) = (
                 at(&rack, inp("eq.band3.freq")),
                 at(&rack, inp("eq.band4.gain_db")),
             );
             assert!(drag(&ctx, &mut rack, a, b));
-            let c = rack
-                .settings
-                .cables
-                .cable_from(CvOutput::from_index(0).unwrap());
+            let c = rack.settings.cv.cable_from(source(0));
             assert_eq!(c.unwrap().to.key(), "eq.band4.gain_db");
             // move the output end: LFO 1 OUT 1 to LFO 2 INV 2
             let (a, b) = (at(&rack, out(0)), at(&rack, out(13)));
             assert!(drag(&ctx, &mut rack, a, b));
-            let c = rack
-                .settings
-                .cables
-                .cable_from(CvOutput::from_index(13).unwrap());
+            let c = rack.settings.cv.cable_from(source(13));
             assert_eq!(c.unwrap().to.key(), "eq.band4.gain_db");
             // remove: the sum's end dropped on an empty spot of the plate
             let a = at(&rack, out(16));
             let nowhere = a + vec2(0.0, -60.0);
             assert!(drag(&ctx, &mut rack, a, nowhere));
-            assert_eq!(rack.settings.cables.cables().count(), 1, "zoom {zoom}");
+            assert_eq!(rack.settings.cv.cables().count(), 1, "zoom {zoom}");
             assert!(rack.cv.grab.is_none());
         }
     }
@@ -3394,7 +3470,7 @@ mod tests {
         let (ctx, mut rack) = back_rack(1.0);
         let taken = ParamId::from_key("vinyl.wow").unwrap();
         rack.settings
-            .cables
+            .cv
             .plug(CvCable {
                 from: CvOutput::from_index(5).unwrap(),
                 to: taken,
@@ -3431,7 +3507,7 @@ mod tests {
         let a = screen_pos(
             &ctx,
             &rack,
-            patch::Jack::Out(CvOutput::from_index(0).unwrap()),
+            patch::Jack::Out(CvOutput::from_index(0).unwrap().into()),
         );
         let press = |pos, pressed| egui::Event::PointerButton {
             pos,
@@ -3453,47 +3529,45 @@ mod tests {
         assert_eq!(lit, jacks - 1, "every input but the taken one");
         lights(&ctx, &mut rack, vec![press(mid, false)]);
         assert_eq!(lights(&ctx, &mut rack, vec![]), 0);
-        assert_eq!(
-            rack.settings.cables.cables().count(),
-            1,
-            "dropped on nothing"
-        );
+        assert_eq!(rack.settings.cv.cables().count(), 1, "dropped on nothing");
     }
 
     /// The trim knob of an input without a cable keeps its value through a save and a
-    /// restore (the `.rbr` text and its restore path, `set_cv_trims`), and the next
+    /// restore (the `.rbr` text and its restore path, `set_rack_trims`), and the next
     /// cable plugged there takes it.
     #[test]
     fn an_unplugged_inputs_trim_survives_save_and_restore() {
         use orb_engine::master_rack::CvOutput;
-        use orb_engine::master_rack::params::ParamId;
+        use orb_engine::master_rack::params::ParamRef;
         use patch::Jack;
         let (ctx, mut rack) = back_rack(1.0);
-        let q = ParamId::from_key("eq.band2.q").unwrap();
+        let q = ParamRef::from_key("eq.band2.q").unwrap();
         let knob = screen_pos(&ctx, &rack, Jack::In(q)) + vec2(16.0, 0.0);
         // up: from +50 % toward +100 %
         assert!(
             !drag(&ctx, &mut rack, knob, knob + vec2(0.0, -30.0)),
             "no cable: nothing for the player"
         );
-        let trim = rack.cv_trims().get(q);
+        let trim = rack.rack_trims().get(q);
         assert!(trim > 0.75 && trim <= 1.0, "{trim}");
-        assert!(rack.settings.cables.is_empty());
+        assert!(rack.settings.cv.is_empty());
         // saved and restored as the app does
-        let text = crate::rack_file::to_text_with_trims(&rack.settings, rack.cv_trims());
-        let (settings, trims, _) = crate::rack_file::from_text_full(&text).unwrap();
+        let text = crate::rack_file::to_text_rack(&rack.settings, rack.rack_trims());
+        let (settings, trims, _) = crate::rack_file::from_text_rack(&text).unwrap();
         let (ctx, mut back) = back_rack(1.0);
-        back.apply(settings);
-        back.set_cv_trims(trims);
-        let kept = back.cv_trims().get(q);
+        back.apply_rack(settings);
+        back.set_rack_trims(trims);
+        let kept = back.rack_trims().get(q);
         assert!((kept - trim).abs() < 1e-3, "{kept} {trim}");
         // the next cable into it takes the knob's trim
+        let out = Jack::Out(CvOutput::from_index(2).unwrap().into());
         let (a, b) = (
-            screen_pos(&ctx, &back, Jack::Out(CvOutput::from_index(2).unwrap())),
+            screen_pos(&ctx, &back, out),
             screen_pos(&ctx, &back, Jack::In(q)),
         );
         assert!(drag(&ctx, &mut back, a, b));
-        assert_eq!(back.settings.cables.cable_into(q).unwrap().trim, kept);
+        let cable = back.settings.cv.cable_into(q).unwrap();
+        assert_eq!(cable.trim, kept);
     }
 
     /// The trim knob beside an input turns its cable's trim (up: more, down to negative), and
@@ -3501,13 +3575,13 @@ mod tests {
     /// it the same span the opposite way.
     #[test]
     fn the_trim_knob_scales_and_inverts_the_modulation() {
-        use orb_engine::master_rack::params::ParamId;
-        use orb_engine::master_rack::{CvOutput, LFO_BLOCK};
+        use orb_engine::master_rack::params::ParamRef;
+        use orb_engine::master_rack::{CvSource, LFO_BLOCK};
         use patch::Jack;
         let (ctx, mut rack) = back_rack(1.0);
-        let gain = ParamId::from_key("eq.band3.gain_db").unwrap();
+        let gain = ParamRef::from_key("eq.band3.gain_db").unwrap();
         let (a, b) = (
-            screen_pos(&ctx, &rack, Jack::Out(CvOutput::from_index(0).unwrap())),
+            screen_pos(&ctx, &rack, Jack::Out(CvSource::from_index(0).unwrap())),
             screen_pos(&ctx, &rack, Jack::In(gain)),
         );
         drag(&ctx, &mut rack, a, b);
@@ -3515,16 +3589,16 @@ mod tests {
         // take it from +50 % to about -50 % (the first few points start the drag)
         let knob = b + vec2(16.0, 0.0);
         assert!(drag(&ctx, &mut rack, knob, knob + vec2(0.0, 80.0)));
-        let trim = rack.settings.cables.cable_into(gain).unwrap().trim;
+        let trim = rack.settings.cv.cable_into(gain).unwrap().trim;
         assert!(trim < -0.3 && trim > -0.55, "{trim}");
         let render = |trim: f32| {
             let mut s = rack.settings;
-            s.eq.enabled = true;
-            s.lfo.lfo[0].on = true;
-            s.lfo.lfo[0].rate_hz = 2.0;
-            s.cables.set_trim(gain, trim);
+            s.banks[0].eq.enabled = true;
+            s.banks[0].lfo.lfo[0].on = true;
+            s.banks[0].lfo.lfo[0].rate_hz = 2.0;
+            s.cv.set_trim(gain, trim);
             let mut eng = orb_engine::master_rack::MasterRack::new();
-            eng.settings = orb_engine::master_rack::RackSettings::from_panel(&s);
+            eng.settings = s;
             eng.recalculate_filters();
             let mut norms = vec![];
             let (mut l, mut r) = (vec![0.1f32; 44_100], vec![0.1f32; 44_100]);
@@ -3577,14 +3651,14 @@ mod tests {
         let mut rack = MasterRack::default();
         rack.settings.active = true;
         assert_eq!(dots(&run_frames(&mut rack)), 0, "no cable, no ring");
-        rack.meters.cv[CvOutput::normal(0, 0).index()] = Some(CvMeter {
+        rack.meters.modules.lfo[0].cv[CvOutput::normal(0, 0).index()] = Some(CvMeter {
             to: ParamId::from_key("input.trim_db").unwrap().into(),
             norm: 0.75,
         });
         let drawn = run_frames(&mut rack);
         assert_eq!(dots(&drawn), 1, "one modulated knob, one ring");
         // the LEDs: LFO 1 at its top, LFO 2 at its bottom
-        rack.meters.lfo = [1.0, -1.0];
+        rack.meters.modules.lfo[0].out = [1.0, -1.0];
         let drawn = run_frames(&mut rack);
         let (r, top) = lfo::led_disc(1.0, true);
         let (_, bottom) = lfo::led_disc(-1.0, true);
@@ -3604,11 +3678,11 @@ mod tests {
         use orb_engine::master_rack::{CvMeter, CvOutput};
         let mut rack = MasterRack::default();
         rack.settings.active = true;
-        rack.meters.cv[CvOutput::inverted(1, 2).index()] = Some(CvMeter {
+        rack.meters.modules.lfo[0].cv[CvOutput::inverted(1, 2).index()] = Some(CvMeter {
             to: ParamId::from_key("input.trim_db").unwrap().into(),
             norm: 0.75,
         });
-        rack.meters.cv[CvOutput::SUM.index()] = Some(CvMeter {
+        rack.meters.modules.lfo[0].cv[CvOutput::SUM.index()] = Some(CvMeter {
             to: ParamId::from_key("lfo.lfo2.division").unwrap().into(),
             norm: 0.5,
         });
@@ -3621,17 +3695,29 @@ mod tests {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             live::publish(ui, &rack);
-            let addr = std::ptr::from_ref(&rack.settings.input_trim_db) as usize;
+            let bank = &rack.settings.banks[0];
+            let addr = std::ptr::from_ref(&bank.input_trim_db) as usize;
             assert_eq!(live::find(ui, addr, None).unwrap().driver, "LFO 2 INV 3");
-            let other = std::ptr::from_ref(&rack.settings.limiter.boost_db) as usize;
+            let other = std::ptr::from_ref(&bank.limiter.boost_db) as usize;
             assert!(live::find(ui, other, None).is_none());
             assert!(live::find(ui, 0, Some("lfo.lfo2.division")).is_some());
         });
         out.textures_delta.clear();
-        // a cable into another instance's control (task-205) has no knob on this panel
+        // a cable from a copy into a copy's control: the knob of its own instance
         let eq2 = orb_engine::master_rack::params::ParamRef::from_key("eq#2.output_db").unwrap();
-        rack.meters.cv[CvOutput::normal(0, 0).index()] = Some(CvMeter { to: eq2, norm: 0.5 });
-        assert_eq!(live::list(&rack).len(), 2);
+        rack.meters.modules.lfo[2].cv[0] = Some(CvMeter { to: eq2, norm: 0.5 });
+        let l = live::list(&rack);
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[2].key, "eq#2.output_db");
+        assert_eq!(l[2].driver, "ORB-LFO2000 #3 LFO 1 OUT 1");
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            live::publish(ui, &rack);
+            let [eq1, eq2] =
+                [0, 1].map(|i| std::ptr::from_ref(&rack.settings.banks[i].eq.output_db) as usize);
+            assert!(live::find(ui, eq1, None).is_none());
+            assert_eq!(live::find(ui, eq2, None).unwrap().key, "eq#2.output_db");
+        });
+        out.textures_delta.clear();
         // in bypass the meters are stale: nothing is shown
         rack.settings.active = false;
         assert!(live::list(&rack).is_empty());
@@ -3664,7 +3750,9 @@ mod tests {
 
     /// The textured quads of `shapes`: the texture, the rectangle on the screen (points) and
     /// the uv rectangle.
-    fn textured(shapes: &[egui::epaint::ClippedShape]) -> Vec<(egui::TextureId, Rect, Rect)> {
+    pub(super) fn textured(
+        shapes: &[egui::epaint::ClippedShape],
+    ) -> Vec<(egui::TextureId, Rect, Rect)> {
         fn walk(s: &Shape, out: &mut Vec<(egui::TextureId, Rect, Rect)>) {
             match s {
                 Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
@@ -3693,7 +3781,7 @@ mod tests {
     }
 
     /// The text shapes of `shapes`.
-    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::epaint::TextShape> {
+    pub(super) fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::epaint::TextShape> {
         fn walk(s: &Shape, out: &mut Vec<egui::epaint::TextShape>) {
             match s {
                 Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
@@ -3809,13 +3897,13 @@ mod tests {
                 }
                 eprintln!("{run}: {checked} sides checked, {skipped} skipped");
                 // every part is drawn and every side checked, none skipped: the front's 64
-                // knobs and the back's 130 (its trims), the 12 plates and the 2 wood sides,
+                // knobs and the back's 130 (its trims), the 15 plates and the 2 wood sides,
                 // two sides each
                 let want = match what {
                     "knob" if flipped => 260,
                     "knob" => 128,
                     "wood" => 4,
-                    _ => 24,
+                    _ => 30,
                 };
                 assert_eq!((checked, skipped), (want, 0), "{run}");
             }
@@ -3889,13 +3977,13 @@ mod tests {
         for zoom in ZOOMS {
             // an EQ point: band 1's handle, dragged right and down, ends under the pointer
             let (ctx, mut rack) = front_rack(zoom);
-            let handle = egui::Id::unique(("eq_handle", 1usize));
+            let handle = egui::Id::unique(("eq_handle", 0usize, 1usize));
             let from = widget_on_screen(&ctx, handle);
             let to = from + vec2(30.0, 18.0);
-            let before = rack.settings.eq.bands[1];
+            let before = rack.settings.banks[0].eq.bands[1];
             assert!(drag(&ctx, &mut rack, from, to), "zoom {zoom}: the EQ point");
             step(&ctx, &mut rack, vec![]);
-            let after = rack.settings.eq.bands[1];
+            let after = rack.settings.banks[0].eq.bands[1];
             assert!(after.freq > before.freq && after.gain_db < before.gain_db);
             let at = widget_on_screen(&ctx, handle);
             assert!(

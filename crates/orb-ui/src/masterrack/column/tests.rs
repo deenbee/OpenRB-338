@@ -1,0 +1,947 @@
+//! The module column and the dragging in a headless egui context: the whole window (`show`)
+//! with real pointer events.
+
+use orb_engine::master_rack::params::{self, ParamRef};
+use orb_engine::master_rack::{
+    CvMeter, CvOutput, CvSource, MASTER_IN_MIX, RackCvCable, RackSettings,
+};
+
+use super::super::plate::plates;
+use super::super::tests::{texts, textured};
+use super::super::{RackTrims, fmt_db, patch, show};
+use super::*;
+use crate::art;
+use crate::settings::RackTexture;
+
+/// A screen tall enough for the whole rack at 1.5x, with room at its left for the column.
+const SCREEN: egui::Vec2 = vec2(2300.0, 5200.0);
+const ZOOMS: [f32; 4] = [0.75, 1.0, 1.25, 1.5];
+
+fn eq(inst: u8) -> ModuleRef {
+    ModuleRef::new(ModuleKind::Eq, inst)
+}
+
+/// The rack's window in a context of its own.
+struct Win {
+    ctx: egui::Context,
+    rack: MasterRack,
+    shapes: Vec<egui::epaint::ClippedShape>,
+}
+
+impl Win {
+    /// The window at `zoom`, pulled to nearly the screen's height by its bottom edge.
+    fn new(zoom: f32, texture: RackTexture) -> Self {
+        let mut w = Win {
+            ctx: egui::Context::default(),
+            rack: MasterRack {
+                open: true,
+                zoom,
+                texture,
+                ..Default::default()
+            },
+            shapes: vec![],
+        };
+        w.rack.settings.active = true;
+        w.frames(3);
+        let r = w.rect();
+        let edge = pos2(r.center().x, r.bottom());
+        w.drag(edge, pos2(edge.x, SCREEN.y - 10.0));
+        w.frames(3);
+        assert!(w.rect().height() > 4000.0, "{:?}", w.rect());
+        w
+    }
+
+    /// One frame; whether the rack changed (the app then sends it to the player).
+    fn frame(&mut self, events: Vec<egui::Event>) -> bool {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+            max_texture_side: Some(1 << 14),
+            events,
+            ..Default::default()
+        };
+        crate::app::no_previews(&self.ctx);
+        let mut changed = false;
+        let panel = Rect::from_min_size(Pos2::ZERO, vec2(SCREEN.x, 900.0));
+        let mut out = self.ctx.run_ui(input, |ui| {
+            changed = show(ui.ctx(), &mut self.rack, panel);
+        });
+        out.textures_delta.clear();
+        crate::app::flush_part_textures(&self.ctx);
+        self.shapes = out.shapes;
+        changed
+    }
+
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.frame(vec![]);
+        }
+    }
+
+    /// The window's rectangle on the screen.
+    fn rect(&self) -> Rect {
+        let id = Id::unique("master_rack_window");
+        self.ctx.memory(|m| m.area_rect(id)).expect("the window")
+    }
+
+    fn button(pos: Pos2, button: PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    /// Presses at `from` and moves to `to`, the button still down.
+    fn pick(&mut self, from: Pos2, to: Pos2) -> bool {
+        let mut changed = false;
+        for events in [
+            vec![egui::Event::PointerMoved(from)],
+            vec![Self::button(from, PointerButton::Primary, true)],
+            vec![egui::Event::PointerMoved(from + vec2(0.0, 12.0))],
+            vec![egui::Event::PointerMoved(to)],
+            vec![],
+        ] {
+            changed |= self.frame(events);
+        }
+        changed
+    }
+
+    /// Drags from `from` to `to`; whether the rack changed.
+    fn drag(&mut self, from: Pos2, to: Pos2) -> bool {
+        let mut changed = self.pick(from, to);
+        changed |= self.frame(vec![Self::button(to, PointerButton::Primary, false)]);
+        // twice: outside a frame egui gives the widgets' places of the one before the last
+        changed |= self.frame(vec![]);
+        changed | self.frame(vec![])
+    }
+
+    fn click(&mut self, at: Pos2, b: PointerButton) -> bool {
+        let mut changed = self.frame(vec![egui::Event::PointerMoved(at)]);
+        changed |= self.frame(vec![Self::button(at, b, true)]);
+        changed |= self.frame(vec![Self::button(at, b, false)]);
+        changed | self.frame(vec![])
+    }
+
+    /// The middle of the highest text `text` on the screen.
+    fn text(&self, text: &str) -> Option<Pos2> {
+        texts(&self.shapes)
+            .iter()
+            .filter(|t| t.galley.text() == text)
+            .map(|t| t.pos + t.galley.rect.center().to_vec2())
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+    }
+
+    /// Whether the rack changed with the second click.
+    fn double_click(&mut self, at: Pos2) -> bool {
+        let mut changed = false;
+        // long enough after the last press that the two are no third and fourth click
+        self.frames(60);
+        self.frame(vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false, true, false] {
+            changed |= self.frame(vec![Self::button(at, PointerButton::Primary, pressed)]);
+        }
+        changed
+    }
+
+    /// The middle of the text `text` on `plate`.
+    fn text_in(&self, plate: Plate, text: &str) -> Option<Pos2> {
+        let r = self.plate(plate);
+        texts(&self.shapes)
+            .iter()
+            .filter(|t| t.galley.text() == text)
+            .map(|t| t.pos + t.galley.rect.center().to_vec2())
+            .find(|p| r.contains(*p))
+    }
+
+    /// Picks `name` in the header's preset list, which shows `now`.
+    fn pick_preset(&mut self, now: &str, name: &str) {
+        let list = self.text_in(Plate::Header, now).expect("the list");
+        self.click(list, PointerButton::Primary);
+        self.frames(2);
+        let item = self.text(name).expect("the preset");
+        assert!(self.click(item, PointerButton::Primary), "{name}");
+        self.frames(2);
+    }
+
+    /// How many modulation rings (their dots) are drawn in `r`, at zoom 1.
+    fn rings(&self, r: Rect) -> usize {
+        fn walk(s: &egui::Shape, r: Rect) -> usize {
+            match s {
+                egui::Shape::Vec(v) => v.iter().map(|s| walk(s, r)).sum(),
+                egui::Shape::Circle(c) => {
+                    let dot = c.radius == live::DOT_RADIUS && c.fill == live::RING;
+                    usize::from(dot && r.contains(c.center))
+                }
+                _ => 0,
+            }
+        }
+        self.shapes.iter().map(|c| walk(&c.shape, r)).sum()
+    }
+
+    /// Shows or hides the column with the top bar's MODULES switch.
+    fn toggle(&mut self) {
+        let at = self.text("MODULES").expect("the switch");
+        self.click(at, PointerButton::Primary);
+        self.frames(2);
+    }
+
+    /// The middle of the widget `id` on the screen.
+    fn widget(&self, id: Id) -> Pos2 {
+        let r = self.ctx.read_response(id).expect("the widget is drawn");
+        let c = r.rect.center();
+        self.ctx
+            .layer_transform_to_global(r.layer_id)
+            .map_or(c, |t| t * c)
+    }
+
+    /// The handle of module `m`.
+    fn handle(&self, m: ModuleRef) -> Pos2 {
+        self.widget(Id::unique(("master_rack_module", m)))
+    }
+
+    /// Where `plate` is on the screen.
+    fn plate(&self, plate: Plate) -> Rect {
+        let at = self.rack.plates.iter().find(|(p, _)| *p == plate);
+        self.rack.column.to_window * at.expect("the plate is drawn").1
+    }
+
+    /// A place over the top edge of `plate`.
+    fn above(&self, plate: Plate) -> Pos2 {
+        let r = self.plate(plate);
+        pos2(r.center().x, r.top() + 4.0)
+    }
+
+    fn modules(&self) -> Vec<ModuleRef> {
+        self.rack.settings.patch.modules().to_vec()
+    }
+}
+
+/// AC #1: the MODULES switch shows the column and hides it; the window is wider by the column
+/// while it is shown, to the left, and every plate of the rack stays where it was on the
+/// screen, at its size.
+#[test]
+fn the_column_widens_the_window_to_the_left_and_leaves_the_rack() {
+    for zoom in ZOOMS {
+        let mut w = Win::new(zoom, RackTexture::Off);
+        let before = w.rect();
+        let on_screen = |w: &Win| -> Vec<Rect> {
+            w.rack
+                .plates
+                .iter()
+                .map(|(_, r)| w.rack.column.to_window * *r)
+                .collect()
+        };
+        let plates = on_screen(&w);
+        let near = |a: Rect, b: Rect| {
+            (a.min - b.min).length() < 1.01 && (a.size() - b.size()).length() < 0.01
+        };
+        assert!(!w.rack.column.shown(), "hidden at first");
+        w.toggle();
+        assert!(w.rack.column.shown());
+        let shown = w.rect();
+        assert!((shown.width() - before.width() - COLUMN_W).abs() < 0.01);
+        assert!(
+            (shown.right() - before.right()).abs() < 1.01,
+            "zoom {zoom}: {shown:?} was {before:?}"
+        );
+        assert_eq!(shown.height(), before.height());
+        for (a, b) in on_screen(&w).into_iter().zip(&plates) {
+            assert!(near(a, *b), "zoom {zoom}: {a:?} was {b:?}");
+        }
+        assert!(w.rack.column.rect.right() < w.rack.column.view.left());
+        w.toggle();
+        assert!(near(w.rect(), before), "{:?} was {before:?}", w.rect());
+        for (a, b) in on_screen(&w).into_iter().zip(&plates) {
+            assert!(near(a, *b), "zoom {zoom}: {a:?} was {b:?}");
+        }
+    }
+}
+
+/// AC #2: each kind has its name, its count and its front, small, in the skin of the rack.
+#[test]
+fn every_kind_has_its_name_and_its_front_in_the_skin() {
+    // the parts' files depend on the look, which other tests change
+    let _look = art::LookGuard::take();
+    for texture in [RackTexture::Off, RackTexture::Grain] {
+        let mut w = Win::new(1.0, texture);
+        w.toggle();
+        w.frames(2);
+        let column = w.rack.column.rect;
+        let all = texts(&w.shapes);
+        let inside = |p: Pos2| column.contains(p);
+        for kind in ModuleKind::MOVABLE {
+            let name = kind_name(kind);
+            let named = all.iter().any(|t| inside(t.pos) && t.galley.text() == name);
+            assert!(named, "{name}");
+            // the front's own title, at about a quarter of its size
+            let title = all.iter().find(|t| {
+                let small = t.galley.rect.height() < 6.0;
+                small && inside(t.pos) && t.galley.text().starts_with(front_title(kind))
+            });
+            assert!(title.is_some(), "{texture:?}: the front of {name}");
+            assert!(w.rack.column.heights[&kind] > 40.0, "{name}");
+        }
+        let part = art::part("rack_grain").expect("the grain");
+        let grain = crate::app::part_texture_ids(&w.ctx, part.uri);
+        let plates = textured(&w.shapes)
+            .into_iter()
+            .filter(|(id, r, _)| inside(r.center()) && grain.iter().any(|(g, _)| g == id))
+            .count();
+        let want = if texture == RackTexture::Grain { 13 } else { 0 };
+        assert_eq!(plates, want, "{texture:?}");
+    }
+}
+
+/// How the title of `kind`'s front begins.
+fn front_title(kind: ModuleKind) -> &'static str {
+    match kind {
+        ModuleKind::Saturation => "TAPE / TRANSFORMER",
+        ModuleKind::Compressor => "VCA BUS",
+        k => kind_name(k),
+    }
+}
+
+/// AC #2: a kind with its four copies in the rack cannot be dragged, and no kind when the
+/// rack holds 24 modules.
+#[test]
+fn a_kind_at_its_limit_cannot_be_dragged() {
+    let mut w = Win::new(0.75, RackTexture::Off);
+    w.toggle();
+    while w.rack.settings.patch.count(ModuleKind::Eq) < MAX_COPIES {
+        assert!(w.rack.insert_module(ModuleKind::Eq, 0));
+    }
+    w.frames(2);
+    assert!(w.text("4 / 4").is_some());
+    let to = w.above(Plate::MasterOut);
+    let before = w.rack.settings;
+    let from = w.widget(cell_id(ModuleKind::Eq));
+    assert!(!w.pick(from, to));
+    assert_eq!(w.rack.column.held, None, "it is not taken");
+    w.frame(vec![Win::button(to, PointerButton::Primary, false)]);
+    assert_eq!(w.rack.settings, before);
+    // another kind still can
+    let from = w.widget(cell_id(ModuleKind::Vinyl));
+    assert!(w.drag(from, to));
+    for kind in [ModuleKind::Splitter, ModuleKind::Mixer, ModuleKind::Lfo] {
+        while w.rack.settings.patch.len() < MAX_MODULES
+            && w.rack.settings.patch.count(kind) < MAX_COPIES
+        {
+            assert!(w.rack.insert_module(kind, 0));
+        }
+    }
+    assert_eq!(w.rack.settings.patch.len(), MAX_MODULES);
+    w.frames(2);
+    let before = w.rack.settings;
+    let from = w.widget(cell_id(ModuleKind::Rotary));
+    let to = w.above(Plate::MasterIn);
+    assert!(!w.drag(from, to));
+    assert_eq!(w.rack.settings, before, "the rack is full");
+}
+
+/// AC #3: a kind dragged from the column is inserted between the two modules where it is let
+/// go, with its default settings, cabled into the chain, at every zoom.
+#[test]
+fn a_module_dragged_from_the_column_goes_between_two() {
+    for zoom in ZOOMS {
+        let mut w = Win::new(zoom, RackTexture::Off);
+        w.toggle();
+        w.rack.settings.banks[1].eq.output_db = 5.0;
+        let sub = ModuleRef::new(ModuleKind::SubClean, 0);
+        let from = w.widget(cell_id(ModuleKind::Eq));
+        let to = w.above(Plate::Module(sub));
+        assert!(w.drag(from, to), "zoom {zoom}: the player gets it");
+        let m = w.modules();
+        assert_eq!(m.len(), 12);
+        assert_eq!(m[1..3], [eq(1), sub], "zoom {zoom}");
+        let patch = &w.rack.settings.patch;
+        let mix = ModuleRef::MASTER_IN.output(MASTER_IN_MIX);
+        assert_eq!(patch.source(eq(1).input(0)), Some(mix));
+        assert_eq!(patch.source(sub.input(0)), Some(eq(1).output(0)));
+        let default = MasterRackSettings::default().eq;
+        assert_eq!(w.rack.settings.banks[1].eq, default);
+        assert_eq!(w.rack.selected_preset, CUSTOM);
+        // its plate is drawn there, with its number, and its knobs are its own bank's
+        assert!(w.plate(Plate::Module(eq(1))).top() < w.plate(Plate::Module(sub)).top());
+        let handle = Id::unique(("eq_handle", 1usize, 1usize));
+        let p = w.widget(handle);
+        let first = w.rack.settings.banks[0].eq;
+        assert!(w.drag(p, p + vec2(30.0, 18.0)));
+        assert_eq!(w.rack.settings.banks[0].eq, first);
+        assert_ne!(w.rack.settings.banks[1].eq, default, "zoom {zoom}");
+    }
+}
+
+/// AC #3: every kind can be dragged in, first and last.
+#[test]
+fn every_kind_is_dragged_in() {
+    let mut w = Win::new(0.75, RackTexture::Off);
+    w.toggle();
+    for (i, kind) in ModuleKind::MOVABLE.into_iter().enumerate() {
+        let n = w.rack.settings.patch.count(kind);
+        let from = w.widget(cell_id(kind));
+        // over MASTER IN is the first place, over MASTER OUT the last
+        let end = if i % 2 == 0 {
+            Plate::MasterIn
+        } else {
+            Plate::MasterOut
+        };
+        let to = w.above(end);
+        if !w.rack.column.view.contains(to) {
+            panic!("{end:?} is out of the view: {to:?}");
+        }
+        if w.rack.settings.patch.len() == MAX_MODULES {
+            break;
+        }
+        assert!(w.drag(from, to), "{kind:?}");
+        assert_eq!(w.rack.settings.patch.count(kind), n + 1);
+        let m = w.modules();
+        let at = if i % 2 == 0 { m[0] } else { m[m.len() - 1] };
+        assert_eq!(at.kind, kind);
+        w.frames(1);
+    }
+}
+
+/// AC #3: a module dragged by its title moves, with its settings; let go where it was, or with
+/// Escape, nothing changes.
+#[test]
+fn a_module_dragged_in_the_rack_moves() {
+    for zoom in ZOOMS {
+        let mut w = Win::new(zoom, RackTexture::Off);
+        let first = eq(0);
+        let start = w.modules();
+        w.rack.settings.banks[0].eq.output_db = 3.0;
+        // above ORB-LFO2000
+        let to = w.above(Plate::Module(ModuleRef::new(ModuleKind::Lfo, 0)));
+        assert!(w.drag(w.handle(first), to), "zoom {zoom}");
+        assert_eq!(w.modules()[0], first);
+        assert_eq!(w.modules().len(), start.len());
+        assert_eq!(w.rack.settings.banks[0].eq.output_db, 3.0);
+        // down again, over ORB-LIMAX's lower half: last
+        let last = w.plate(Plate::Module(ModuleRef::new(ModuleKind::Limiter, 0)));
+        let to = pos2(last.center().x, last.bottom() - 4.0);
+        assert!(w.drag(w.handle(first), to));
+        assert_eq!(w.modules().last(), Some(&first), "zoom {zoom}");
+        // where it was: the patch keeps even a cable taken out by hand
+        w.rack.settings.patch.disconnect(first.input(0));
+        w.frames(1);
+        let before = w.rack.settings;
+        let at = w.handle(first);
+        assert!(!w.drag(at, at + vec2(40.0, 3.0)));
+        assert_eq!(w.rack.settings, before);
+        // Escape
+        let to = w.above(Plate::MasterIn);
+        w.pick(at, to);
+        assert_eq!(w.rack.column.held, Some(Held::Module(first)));
+        let escape = egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert!(!w.frame(vec![escape]));
+        assert!(!w.frame(vec![Win::button(to, PointerButton::Primary, false)]));
+        assert_eq!(w.rack.settings, before);
+        // outside the window
+        assert!(!w.drag(at, pos2(2.0, 2.0)));
+        assert_eq!(w.rack.settings, before);
+    }
+}
+
+/// AC #3: dragged to the column, or with Remove of the right click, a module is taken out with
+/// its CV cables, and the gap is cabled.
+#[test]
+fn a_module_goes_out_by_the_column_or_remove() {
+    use orb_engine::master_rack::params::ParamRef;
+    use orb_engine::master_rack::{CvOutput, RackCvCable};
+    for zoom in ZOOMS {
+        let mut w = Win::new(zoom, RackTexture::Off);
+        w.toggle();
+        let freq = ParamRef::from_key("eq.band3.freq").unwrap();
+        let cable = RackCvCable {
+            from: CvOutput::SUM.into(),
+            to: freq,
+            trim: 0.9,
+        };
+        w.rack.settings.cv.plug(cable).unwrap();
+        let to = w.rack.column.rect.center();
+        assert!(w.drag(w.handle(eq(0)), to), "zoom {zoom}");
+        let patch = &w.rack.settings.patch;
+        assert!(!patch.contains(eq(0)));
+        let sub = ModuleRef::new(ModuleKind::SubClean, 0);
+        let stereo = ModuleRef::new(ModuleKind::Stereo, 0);
+        assert_eq!(patch.source(stereo.input(0)), Some(sub.output(0)));
+        assert!(w.rack.settings.cv.is_empty(), "its CV cable comes off");
+        assert_eq!(w.rack.cv.trim(&w.rack.settings.cv, freq), 0.5);
+        // Remove
+        w.frames(2);
+        let at = w.handle(sub);
+        w.click(at, PointerButton::Secondary);
+        let remove = w.text("Remove").expect("the menu");
+        assert!(w.click(remove, PointerButton::Primary), "zoom {zoom}");
+        assert!(!w.rack.settings.patch.contains(sub));
+        assert_eq!(w.modules().len(), 9);
+    }
+}
+
+/// AC #3: the header, the meters, MASTER IN and MASTER OUT cannot be taken.
+#[test]
+fn the_fixed_plates_stay() {
+    let mut w = Win::new(1.0, RackTexture::Off);
+    w.toggle();
+    let before = w.rack.settings;
+    for plate in [
+        Plate::Header,
+        Plate::Meters,
+        Plate::MasterIn,
+        Plate::MasterOut,
+    ] {
+        let from = w.plate(plate).left_top() + vec2(60.0, 18.0);
+        for to in [w.rack.column.rect.center(), w.above(Plate::Module(eq(0)))] {
+            assert!(!w.pick(from, to), "{plate:?}");
+            assert_eq!(w.rack.column.held, None, "{plate:?}");
+            w.frame(vec![Win::button(to, PointerButton::Primary, false)]);
+            assert_eq!(w.rack.settings, before, "{plate:?}");
+        }
+        w.click(from, PointerButton::Secondary);
+        assert!(w.text("Remove").is_none(), "{plate:?}");
+    }
+    let fixed = ModuleRef::MASTER_OUT;
+    assert!(!w.rack.remove_module(fixed) && !w.rack.move_module(fixed, 0));
+    assert_eq!(w.rack.settings, before);
+}
+
+/// AC #4: for any patch the back draws the plates of the front, each at the front's place and
+/// height, at every zoom; every copy has its jacks.
+#[test]
+fn the_back_is_aligned_with_the_front_for_any_patch() {
+    for zoom in ZOOMS {
+        for n in 0..3 {
+            let mut w = Win::new(zoom, RackTexture::Off);
+            let r = &mut w.rack;
+            match n {
+                0 => {}
+                1 => {
+                    for kind in [
+                        ModuleKind::Eq,
+                        ModuleKind::Splitter,
+                        ModuleKind::Mixer,
+                        ModuleKind::Lfo,
+                        ModuleKind::Limiter,
+                    ] {
+                        assert!(r.insert_module(kind, 3));
+                    }
+                    assert!(r.move_module(ModuleRef::new(ModuleKind::Lfo, 0), 9));
+                    assert!(r.remove_module(ModuleRef::new(ModuleKind::Stereo, 0)));
+                }
+                _ => {
+                    for m in r.settings.patch.modules().to_vec() {
+                        assert!(r.remove_module(m));
+                    }
+                }
+            }
+            w.frames(3);
+            let front = w.rack.plates.clone();
+            let listed: Vec<Plate> = front.iter().map(|&(p, _)| p).collect();
+            assert_eq!(listed, plates(&w.rack.settings.patch));
+            w.rack.flip();
+            w.frames(3);
+            assert!(w.rack.flipped);
+            let back = &w.rack.plates;
+            assert_eq!(back.len(), front.len());
+            for (f, b) in front.iter().zip(back) {
+                assert_eq!(f.0, b.0);
+                assert!(
+                    (f.1.min - b.1.min).length() < 0.01,
+                    "{zoom} {n}: {f:?} {b:?}"
+                );
+                assert!(
+                    (f.1.max - b.1.max).length() < 0.01,
+                    "{zoom} {n}: {f:?} {b:?}"
+                );
+                for id in patch::plate_inputs(b.0) {
+                    let at = w.rack.cv.pos(patch::Jack::In(id));
+                    assert!(b.1.contains(at.expect("a jack")), "{}", id.key());
+                }
+            }
+        }
+    }
+}
+
+/// A module held near the edge of the rack's view scrolls it, so it can go to a place out of
+/// sight.
+#[test]
+fn a_held_module_scrolls_the_rack_at_its_edge() {
+    let mut w = Win::new(1.5, RackTexture::Off);
+    // the window short again
+    let r = w.rect();
+    let edge = pos2(r.center().x, r.bottom());
+    w.drag(edge, pos2(edge.x, r.top() + 900.0));
+    w.frames(3);
+    let view = w.rack.column.view;
+    let top = w.plate(Plate::Header).top();
+    let lfo = ModuleRef::new(ModuleKind::Lfo, 0);
+    w.pick(w.handle(lfo), pos2(view.center().x, view.bottom() - 5.0));
+    w.frames(30);
+    let now = w.plate(Plate::Header).top();
+    assert!(now < top - 100.0, "{now} {top}");
+    w.frame(vec![egui::Event::PointerMoved(view.center())]);
+    w.frames(1);
+    let held = w.plate(Plate::Header).top();
+    w.frames(5);
+    assert_eq!(w.plate(Plate::Header).top(), held, "it stops");
+}
+
+/// What the engine could not cable is said, and the limits too.
+#[test]
+fn the_notices_say_what_happened() {
+    let mut rack = MasterRack::default();
+    assert!(rack.insert_module(ModuleKind::Eq, 0));
+    assert_eq!(rack.notice, None);
+    let done = Ok(Routed {
+        module: eq(1),
+        skipped_in: true,
+        skipped_out: false,
+    });
+    assert!(rack.routed(done));
+    let text = rack.notice.take().unwrap();
+    assert!(
+        text.starts_with("ORB-EQ1 #2: its input is not connected"),
+        "{text}"
+    );
+    while rack.insert_module(ModuleKind::Eq, 0) {}
+    let text = rack.notice.take().unwrap();
+    assert!(text.contains("already holds 4"), "{text}");
+}
+
+/// A factory preset (one bank) is the default patch with it in bank 1: the copies and their
+/// cables go.
+#[test]
+fn a_factory_preset_is_the_default_patch() {
+    let mut rack = MasterRack::default();
+    rack.insert_module(ModuleKind::Eq, 0);
+    let cable = RackCvCable {
+        from: CvSource::from_index(1).unwrap(),
+        to: param("eq#2.output_db"),
+        trim: 0.25,
+    };
+    rack.settings.cv.plug(cable).unwrap();
+    let preset = super::super::factory_presets()[1].settings;
+    rack.apply(preset);
+    assert_eq!(rack.settings, RackSettings::from_panel(&preset));
+    assert!(!rack.settings.patch.contains(eq(1)) && rack.settings.cv.is_empty());
+}
+
+fn param(key: &str) -> ParamRef {
+    ParamRef::from_key(key).unwrap()
+}
+
+/// A cable from the first LFO's sum into `to`, plugged by hand, takes its input's trim.
+fn plugged_trim(rack: &mut MasterRack, to: ParamRef) -> f32 {
+    let cv = &mut rack.settings.cv;
+    let g = patch::grab(cv, patch::Jack::Out(CvOutput::SUM.into()));
+    assert!(rack.cv.drop(cv, g, Some(patch::Jack::In(to))));
+    cv.cable_into(to).unwrap().trim
+}
+
+/// Review 1: a module put in with the number of one of before does not get its trims, by
+/// whichever way that one went: a new rack, a factory preset picked in the list, or Remove.
+#[test]
+fn a_new_copy_starts_with_the_default_trims() {
+    let to = param("eq#2.output_db");
+    let name = super::super::factory_presets()[0].name;
+    for way in 0..4 {
+        let mut w = Win::new(1.0, RackTexture::Off);
+        assert!(w.rack.insert_module(ModuleKind::Eq, 0));
+        let cv = &mut w.rack.settings.cv;
+        w.rack.cv.set_trim(cv, to, -0.8);
+        assert_eq!(w.rack.rack_trims().get(to), -0.8);
+        w.frames(2);
+        match way {
+            0 => w.rack.apply_rack(RackSettings::default()),
+            1 => w.rack.apply(MasterRackSettings::default()),
+            2 => w.pick_preset("(custom)", name),
+            _ => assert!(w.rack.remove_module(eq(1))),
+        }
+        assert!(!w.rack.settings.patch.contains(eq(1)), "way {way}");
+        assert_eq!(w.rack.rack_trims().get(to), 0.5, "way {way}");
+        // even a trim left behind is not the new module's
+        w.rack.cv.trims.set(to, 0.9);
+        assert!(w.rack.insert_module(ModuleKind::Eq, 0));
+        assert_eq!(plugged_trim(&mut w.rack, to), 0.5, "way {way}");
+    }
+}
+
+/// The trims of every instance go out and come back, and a plugged cable's wins.
+#[test]
+fn the_trims_of_every_instance_are_set_and_read() {
+    let mut rack = MasterRack::default();
+    for _ in 1..MAX_COPIES {
+        assert!(rack.insert_module(ModuleKind::Eq, 0));
+    }
+    let mut trims = RackTrims::default();
+    let id = param("eq.output_db").id();
+    for i in 0..MAX_COPIES {
+        trims.set(ParamRef::new(id, i as u8).unwrap(), 0.1 * (i + 1) as f32);
+    }
+    let to = param("eq#3.output_db");
+    let cable = RackCvCable {
+        from: CvOutput::SUM.into(),
+        to,
+        trim: -0.25,
+    };
+    rack.settings.cv.plug(cable).unwrap();
+    rack.set_rack_trims(trims.clone());
+    trims.set(to, -0.25);
+    assert_eq!(*rack.rack_trims(), trims);
+}
+
+/// Review 1: a song or a rack file opened while a module or a cable is in the hand lets it go:
+/// the button's release does nothing to the new rack.
+#[test]
+fn a_new_rack_lets_go_what_is_in_the_hand() {
+    let mut w = Win::new(1.0, RackTexture::Off);
+    w.toggle();
+    let column = w.rack.column.rect.center();
+    let into = w.above(Plate::MasterOut);
+    let held = [
+        (Held::Module(eq(0)), w.handle(eq(0)), column),
+        (
+            Held::New(ModuleKind::Eq),
+            w.widget(cell_id(ModuleKind::Eq)),
+            into,
+        ),
+    ];
+    for (what, from, to) in held {
+        w.pick(from, to);
+        assert_eq!(w.rack.column.held, Some(what));
+        w.rack.apply_rack(RackSettings::default());
+        assert_eq!(w.rack.column.held, None);
+        assert!(!w.frame(vec![]), "{what:?}: the button is still down");
+        assert!(!w.frame(vec![Win::button(to, PointerButton::Primary, false)]));
+        w.frames(2);
+        assert_eq!(w.rack.settings, RackSettings::default(), "{what:?}");
+    }
+    let cv = &w.rack.settings.cv;
+    w.rack.cv.grab = Some(patch::grab(cv, patch::Jack::In(param("eq.output_db"))));
+    w.rack.apply_rack(RackSettings::default());
+    assert!(w.rack.cv.grab.is_none());
+}
+
+/// A knob on the front of ORB-EQ1 #2 turns, shows and resets its own bank only.
+#[test]
+fn a_knob_of_the_second_eq_is_its_own() {
+    for zoom in ZOOMS {
+        let mut w = Win::new(zoom, RackTexture::Off);
+        assert!(w.rack.insert_module(ModuleKind::Eq, 0));
+        w.rack.settings.banks[0].eq.output_db = 3.0;
+        w.frames(3);
+        let first = w.rack.settings.banks[0];
+        let (one, two) = (Plate::Module(eq(0)), Plate::Module(eq(1)));
+        let value = |w: &Win, plate, db: f32| w.text_in(plate, &fmt_db(db)).is_some();
+        let label = w.text_in(two, "OUTPUT").expect("its label");
+        // the knob is over its label
+        let knob = label - vec2(0.0, 40.0 * zoom);
+        assert!(w.drag(knob, knob - vec2(0.0, 60.0)), "zoom {zoom}");
+        let db = w.rack.settings.banks[1].eq.output_db;
+        assert!(db > 1.0, "zoom {zoom}: {db}");
+        assert_eq!(w.rack.settings.banks[0], first, "zoom {zoom}");
+        assert!(value(&w, two, db) && !value(&w, one, db), "zoom {zoom}");
+        assert!(value(&w, one, 3.0) && !value(&w, two, 3.0), "zoom {zoom}");
+        assert!(w.double_click(knob), "zoom {zoom}");
+        assert_eq!(w.rack.settings.banks[1].eq.output_db, 0.0);
+        assert_eq!(w.rack.settings.banks[0], first, "zoom {zoom}");
+    }
+}
+
+/// STORE keeps the whole rack (its copies, their settings, cables and trims), and picking it
+/// in the list gives it back after a factory preset. (The rack has no undo.)
+#[test]
+fn store_keeps_the_copies() {
+    let mut w = Win::new(1.0, RackTexture::Off);
+    assert!(w.rack.insert_module(ModuleKind::Eq, 3));
+    assert!(w.rack.insert_module(ModuleKind::Lfo, 0));
+    w.rack.settings.banks[1].eq.output_db = -4.0;
+    w.rack.settings.banks[1].lfo.cross = 0.5;
+    let (plugged, free) = (param("eq#2.output_db"), param("eq#2.band3.freq"));
+    let cable = RackCvCable {
+        from: CvSource::new(1, CvOutput::SUM).unwrap(),
+        to: plugged,
+        trim: 0.25,
+    };
+    w.rack.settings.cv.plug(cable).unwrap();
+    let cv = &mut w.rack.settings.cv;
+    w.rack.cv.set_trim(cv, free, -0.6);
+    w.rack.new_preset_name = "two".into();
+    w.frames(3);
+    let kept = w.rack.settings;
+    let keep = w.text("Keep in list").expect("the button");
+    w.click(keep, PointerButton::Primary);
+    w.frames(2);
+    let name = super::super::factory_presets()[0].name;
+    w.pick_preset("two", name);
+    assert!(!w.rack.settings.patch.contains(eq(1)));
+    assert_eq!(w.rack.cv.trim(&w.rack.settings.cv, free), 0.5);
+    w.pick_preset(name, "two");
+    assert_eq!(w.rack.settings, kept);
+    assert_eq!(w.rack.cv.trim(&w.rack.settings.cv, free), -0.6);
+    assert_eq!(w.rack.cv.trim(&w.rack.settings.cv, plugged), 0.25);
+}
+
+/// The rings of a modulation by ORB-LFO2000 #2 are on the knobs of the cables' own instances.
+#[test]
+fn the_second_lfos_rings_are_on_their_own_plates() {
+    let mut w = Win::new(1.0, RackTexture::Off);
+    w.toggle();
+    assert!(w.rack.insert_module(ModuleKind::Eq, 0));
+    assert!(w.rack.insert_module(ModuleKind::Lfo, 0));
+    w.frames(3);
+    let lfo = |inst| Plate::Module(ModuleRef::new(ModuleKind::Lfo, inst));
+    let plates = [lfo(0), lfo(1), Plate::Module(eq(0)), Plate::Module(eq(1))];
+    let dots = |w: &Win| plates.map(|p| w.rings(w.plate(p)));
+    assert_eq!(dots(&w), [0; 4]);
+    let meter = |key| {
+        Some(CvMeter {
+            to: param(key),
+            norm: 0.75,
+        })
+    };
+    let cv = &mut w.rack.meters.modules.lfo[1].cv;
+    cv[CvOutput::SUM.index()] = meter("lfo#2.cross");
+    cv[CvOutput::normal(0, 0).index()] = meter("eq#2.output_db");
+    w.frames(2);
+    assert_eq!(dots(&w), [0, 1, 0, 1]);
+    assert_eq!(w.rings(w.rack.column.rect), 0, "the pictures show none");
+    // and into the first instances
+    let cv = &mut w.rack.meters.modules.lfo[1].cv;
+    cv[CvOutput::SUM.index()] = meter("lfo.cross");
+    cv[CvOutput::normal(0, 0).index()] = meter("eq.output_db");
+    w.frames(2);
+    assert_eq!(dots(&w), [1, 0, 1, 0]);
+}
+
+/// A copy taken out and put in again (the same number) is new: default settings, no CV
+/// cables, default trims; the first one is left as it was.
+#[test]
+fn a_copy_put_in_again_is_new() {
+    for kind in ModuleKind::MOVABLE {
+        let mut rack = MasterRack::default();
+        // the Splitter and the Mixer have no first copy in the default rack
+        while rack.settings.patch.count(kind) < 2 {
+            assert!(rack.insert_module(kind, 0));
+        }
+        let m = ModuleRef::new(kind, 1);
+        let fresh = rack.settings.banks[1];
+        assert_eq!(fresh, MasterRackSettings::default(), "{kind:?}");
+        let bank = &mut rack.settings.banks[1];
+        let inputs: Vec<ParamRef> = kind
+            .unit()
+            .map(|u| params::refs_of(u, 1).collect())
+            .unwrap_or_default();
+        for r in &inputs {
+            let p = r.param();
+            // the end of its range its default is not at
+            let before = *bank;
+            p.set(bank, p.from_norm(1.0));
+            if *bank == before {
+                p.set(bank, p.from_norm(0.0));
+            }
+        }
+        if let Some(&to) = inputs.first() {
+            assert_ne!(rack.settings.banks[1], fresh, "{kind:?}");
+            rack.cv.set_trim(&mut rack.settings.cv, to, 0.9);
+            assert_eq!(plugged_trim(&mut rack, to), 0.9);
+        }
+        let first = rack.settings.banks[0];
+        assert!(rack.remove_module(m));
+        assert!(rack.settings.cv.is_empty(), "{kind:?}");
+        assert!(rack.insert_module(kind, 0));
+        assert!(rack.settings.patch.contains(m), "{kind:?}: the same number");
+        assert_eq!(rack.settings.banks[1], fresh, "{kind:?}");
+        assert_eq!(rack.settings.banks[0], first, "{kind:?}");
+        assert!(rack.settings.cv.is_empty(), "{kind:?}");
+        assert_eq!(*rack.rack_trims(), RackTrims::default(), "{kind:?}");
+    }
+}
+
+/// Review 1: the pictures are kept and painted again as they were drawn (the same shapes, in a
+/// scrolled column too), and drawn anew when the skin or the density changes, or in time.
+#[test]
+fn the_pictures_are_kept_between_frames() {
+    // the shapes on the screen depend on the look, which other tests change
+    let _look = art::LookGuard::take();
+    let mut w = Win::new(1.0, RackTexture::Grain);
+    w.toggle();
+    w.frames(5);
+    let until = |w: &Win| ModuleKind::MOVABLE.map(|k| w.rack.column.drawn[&k].until);
+    let before = until(&w);
+    let kept = w.shapes.clone();
+    w.frames(3);
+    assert_eq!(until(&w), before, "no front is drawn");
+    // painted from what was kept, and drawn anew: the same
+    assert_eq!(w.shapes.len(), kept.len());
+    w.rack.column.drawn.clear();
+    w.frame(vec![]);
+    assert!(until(&w).iter().zip(before).all(|(a, b)| *a > b));
+    assert!(w.shapes == kept, "the same picture");
+    // in time, well before their textures are dropped
+    let first = until(&w);
+    w.frames(PICTURE_FRAMES as usize + 14);
+    assert!(until(&w).iter().zip(first).all(|(a, b)| *a > b));
+    // the skin
+    let before = until(&w);
+    w.rack.texture = RackTexture::Off;
+    w.frame(vec![]);
+    assert!(until(&w).iter().zip(before).all(|(a, b)| *a > b));
+    // an emptied glyph atlas
+    let mut full = w.rack.column.look.unwrap();
+    let now = full;
+    full.atlas += 0.1;
+    assert!(now.atlas_reset_since(Some(&full)) && !full.atlas_reset_since(Some(&now)));
+}
+
+/// What the column costs (review 1): a frame of the window with the column hidden and shown,
+/// the drawing and the tessellation. Run in release:
+/// `cargo test --release -p orb-ui --lib -- --ignored --nocapture column_cost`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn column_cost() {
+    use std::time::{Duration, Instant};
+    const N: u32 = 300;
+    for (zoom, height) in [(1.0, 1000.0), (1.25, 1000.0), (1.0, SCREEN.y - 20.0)] {
+        let mut w = Win::new(zoom, RackTexture::Grain);
+        let r = w.rect();
+        let edge = pos2(r.center().x, r.bottom());
+        w.drag(edge, pos2(edge.x, r.top() + height));
+        for what in ["hidden", "shown", "shown, nothing kept"] {
+            if what == "shown" {
+                // the measured frames' shapes went to the tessellator
+                w.frames(1);
+                w.toggle();
+            }
+            w.frames(20);
+            let (mut draw, mut tessellate) = (Duration::ZERO, Duration::ZERO);
+            for _ in 0..N {
+                if what == "shown, nothing kept" {
+                    w.rack.column.drawn.clear();
+                }
+                let t = Instant::now();
+                w.frame(vec![]);
+                draw += t.elapsed();
+                let shapes = std::mem::take(&mut w.shapes);
+                let t = Instant::now();
+                std::hint::black_box(w.ctx.tessellate(shapes, 1.0));
+                tessellate += t.elapsed();
+            }
+            let ms = |d: Duration| d.as_secs_f64() * 1e3 / f64::from(N);
+            eprintln!(
+                "zoom {zoom}, {:.0} points high, column {what}: {:.3} ms to draw, {:.3} ms to \
+                 tessellate",
+                w.rect().height(),
+                ms(draw),
+                ms(tessellate)
+            );
+        }
+    }
+}

@@ -8,9 +8,10 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, Painter, Pos2, Shape, Stroke, Ui};
+use orb_engine::master_rack::CvSource;
 
 use super::MasterRack;
-use super::lfo::cv_name;
+use super::lfo::source_name;
 use crate::behavior;
 
 /// The ring's and the dot's color: teal, apart from the amber of the knob's own scale.
@@ -19,8 +20,8 @@ pub(super) const RING: Color32 = Color32::from_rgb(0x3c, 0xd6, 0xd0);
 /// One modulated control in this frame.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Live {
-    /// The registry key of the control.
-    pub key: &'static str,
+    /// The registry key of the control, with its instance (`eq#2.band3.freq`).
+    pub key: String,
     /// The address of the settings field the control reads, when it has one.
     addr: Option<usize>,
     /// The effective value's position on the control's curve (0 to 1).
@@ -45,21 +46,18 @@ pub(super) fn list(rack: &MasterRack) -> Vec<Live> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for (jack, m) in rack.meters.cv.iter().enumerate() {
-        let (Some(m), Some(from)) = (m, orb_engine::master_rack::CvOutput::from_index(jack)) else {
+    for from in CvSource::all() {
+        let lfo = &rack.meters.modules.lfo[usize::from(from.inst())];
+        let Some(m) = lfo.cv[from.out().index()] else {
             continue;
         };
-        // the panel shows instance #1 of each unit (task-205: a cable may go into another)
-        if m.to.inst() != 0 {
-            continue;
-        }
         let p = m.to.param();
         out.push(Live {
-            key: p.key,
-            addr: p.field_addr(&rack.settings),
+            key: m.to.key(),
+            addr: p.field_addr(&rack.settings.banks[usize::from(m.to.inst())]),
             norm: m.norm.clamp(0.0, 1.0),
             effective: p.from_norm(f64::from(m.norm)) as f32,
-            driver: cv_name(from),
+            driver: source_name(from),
         });
     }
     out

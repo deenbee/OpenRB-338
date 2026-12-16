@@ -17,27 +17,24 @@
 //! and no cables. A cable that cannot be plugged is dropped and a trim out of range is clamped;
 //! [`CableReport`] counts both so the status bar can say so. An optional `cv_trim` table keeps
 //! the trim knobs of the CV inputs that are not at the default 50 % (`"eq.band3.freq" =
-//! 0.25`, by registry key; [`CvTrims`]): without it every input is at 50 %.
+//! 0.25`, by registry key; [`RackCvTrims`]): without it every input is at 50 %.
 //!
 //! Version 3 (task-206, docs/modular_rack.md 8, docs/master_rack.md 2) is the modular patch: a
 //! `rack` array of the movable modules by instance key (`"eq"`, `"eq#2"`, `"splitter"`), one
 //! table per instance in the layout of version 2 (`["eq#2"]`), the `[[audio]]` cables
 //! (`from`, `to` as `<instance>.<port>`) and instance keys in `[[cv]]` and `[cv_trim]`. A file
 //! without `rack` (versions 1 and 2) is the default patch with its tables as the settings of
-//! instance #1. The writer always writes version 3. The whole patch is [`RackSettings`]
-//! ([`to_text_rack`], [`from_text_rack`]); the single-bank panel of orb-ui keeps its
-//! [`MasterRackSettings`] entry points ([`to_text`], [`from_text_full`]), which read and write
-//! the default patch's instance #1 until the UI edits the patch.
+//! instance #1. The writer always writes version 3. The app reads and writes the whole rack,
+//! [`RackSettings`] with the trims of every instance ([`read_rack`], [`write_rack`], task-207).
 
 use std::path::{Path, PathBuf};
 
 use orb_engine::master_rack::{
-    CLASSCOMP_RATIO_INF, CV_DEFAULT_TRIM, Cartridge, CrushMode, CvCable, CvPatch, CvSource,
-    EQ_BANDS, EqTarget, KeySource, LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ, LFO_SHUFFLE_MAX,
-    LfoUnitSettings, MAX_COPIES, MIXER_MAX_DB, MIXER_OFF_DB, MasterRackSettings, ModuleKind,
-    ModuleRef, PortRef, RackCvCable, RackCvPatch, RackPatch, RackSettings, RotorSpeed,
-    SYNC_DIVISIONS, Waveform,
-    params::{self, ParamId, ParamRef, Unit},
+    CLASSCOMP_RATIO_INF, CV_DEFAULT_TRIM, Cartridge, CrushMode, CvSource, EQ_BANDS, EqTarget,
+    KeySource, LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ, LFO_SHUFFLE_MAX, LfoUnitSettings, MAX_COPIES,
+    MIXER_MAX_DB, MIXER_OFF_DB, MasterRackSettings, ModuleKind, ModuleRef, PortRef, RackCvCable,
+    RackCvPatch, RackPatch, RackSettings, RotorSpeed, SYNC_DIVISIONS, Waveform,
+    params::{self, ParamRef, Unit},
 };
 use toml::{Table, Value};
 
@@ -53,19 +50,11 @@ pub fn sibling_path(song: &Path) -> PathBuf {
     song.with_extension(EXTENSION)
 }
 
-/// The text of the preset file for `settings`, with every input's trim at 50 % (but the
-/// plugged cables').
-pub fn to_text(settings: &MasterRackSettings) -> String {
-    to_text_with_trims(settings, &CvTrims::default())
-}
-
-/// The text of the preset file for `settings` and the CV inputs' `trims` (the plugged
-/// cables' trims are their inputs').
-pub fn to_text_with_trims(settings: &MasterRackSettings, trims: &CvTrims) -> String {
-    to_text_rack(
-        &RackSettings::from_panel(settings),
-        &RackCvTrims::from_panel(trims),
-    )
+/// The text of the preset file for one bank (tests): the default patch with `settings` in
+/// bank 1, every input's trim at 50 % (but the plugged cables').
+#[cfg(test)]
+pub(crate) fn to_text(settings: &MasterRackSettings) -> String {
+    to_text_rack(&RackSettings::from_panel(settings), &RackCvTrims::default())
 }
 
 /// The tables of one instance's settings (`sub_clean`, `eq`, ..., `mixer`, `lfo`), by unit
@@ -264,86 +253,43 @@ pub fn to_text_rack(settings: &RackSettings, trims: &RackCvTrims) -> String {
     format!("# OpenRB-F38 Master Rack preset (.rbr). Edit with care: values are clamped.\n{body}")
 }
 
-/// The settings a preset file holds, with the rack on (`active`). An error says why the text is
-/// not a rack preset. Cables that were dropped are not reported: see [`from_text_report`].
-pub fn from_text(text: &str) -> Result<MasterRackSettings, String> {
-    from_text_report(text).map(|(s, _)| s)
-}
-
-/// [`from_text`] with the count of the cables that were dropped or clamped.
-pub fn from_text_report(text: &str) -> Result<(MasterRackSettings, CableReport), String> {
-    from_text_full(text).map(|(s, _, r)| (s, r))
-}
-
-/// [`from_text_report`] with the CV inputs' trims (the `cv_trim` table; a plugged cable's trim
-/// is its input's, so it wins over the table's).
-pub fn from_text_full(text: &str) -> Result<(MasterRackSettings, CvTrims, CableReport), String> {
-    let (rack, trims, mut report) = from_text_rack(text)?;
-    report.panel_unsupported = panel_unsupported(&rack, &trims);
-    let (panel, trims) = panel_of(&rack, &trims);
-    Ok((panel, trims, report))
-}
-
-/// How many things of the file's patch the single-bank panel cannot hold: the modules that are
-/// not the default patch's (or are missing from it, or in another order), the audio cables
-/// that are not the default patch's, the CV cables that are not between instances #1 and the
-/// CV inputs' trims (`cv_trim`) of the other instances.
-/// Zero when the panel shows the whole patch. This goes away with the panel (task-207/208).
-pub fn panel_unsupported(rack: &RackSettings, trims: &RackCvTrims) -> usize {
-    let default = RackPatch::default();
-    let (have, want) = (rack.patch.modules(), default.modules());
-    let mut n = have.iter().filter(|m| !want.contains(m)).count()
-        + want.iter().filter(|m| !have.contains(m)).count();
-    if n == 0 && have != want {
-        n = 1;
-    }
-    let cables: Vec<_> = rack.patch.cables().collect();
-    let default_cables: Vec<_> = default.cables().collect();
-    n += cables
-        .iter()
-        .filter(|c| !default_cables.contains(c))
-        .count()
-        + default_cables
-            .iter()
-            .filter(|c| !cables.contains(c))
-            .count();
-    n += rack
-        .cv
-        .cables()
-        .filter(|c| c.from.inst() != 0 || c.to.inst() != 0)
-        .count();
-    // the CV inputs' trims of the other instances
-    n + params::refs()
-        .filter(|r| r.inst() != 0 && trims.get(*r) != CV_DEFAULT_TRIM)
-        .count()
-}
-
-/// The panel's state when the rack is new (File > New, a song without a rack preset, the
-/// app's start): every control at its default, the cables and trims gone and both LFOs off, as
-/// a fresh install's rack. The one meaning of "default" for the app (task-215).
-pub fn default_panel() -> MasterRackSettings {
-    MasterRackSettings {
-        lfo: lfo_off(),
-        ..Default::default()
-    }
-}
-
-/// The single-bank panel's view of the rack: instance #1's bank with the rack on, and the CV
-/// cables and trims between the instances #1.
-fn panel_of(rack: &RackSettings, trims: &RackCvTrims) -> (MasterRackSettings, CvTrims) {
-    let mut panel = rack.banks[0];
-    panel.active = true;
-    panel.cables = CvPatch::default();
+/// Bank 1 of a preset file with the rack on and the CV cables between the instances #1, as a
+/// one-bank `MasterRackSettings` (tests of the bank layout), with the count of what was
+/// dropped or clamped.
+#[cfg(test)]
+pub(crate) fn from_text_report(text: &str) -> Result<(MasterRackSettings, CableReport), String> {
+    use orb_engine::master_rack::{CvCable, CvPatch};
+    let (rack, _, report) = from_text_rack(text)?;
+    let mut bank = rack.banks[0];
+    bank.active = true;
+    bank.cables = CvPatch::default();
     for c in rack.cv.cables() {
         if c.from.inst() == 0 && c.to.inst() == 0 {
-            let _ = panel.cables.plug(CvCable {
+            let _ = bank.cables.plug(CvCable {
                 from: c.from.out(),
                 to: c.to.id(),
                 trim: c.trim,
             });
         }
     }
-    (panel, trims.panel())
+    Ok((bank, report))
+}
+
+/// [`from_text_report`] without the report (tests).
+#[cfg(test)]
+pub(crate) fn from_text(text: &str) -> Result<MasterRackSettings, String> {
+    from_text_report(text).map(|(s, _)| s)
+}
+
+/// The rack when it is new (File > New, a song without a rack preset, the app's start): the
+/// default patch, no copies, every control at its default, no CV cable, both LFOs off and the
+/// rack in bypass, as a fresh install's rack. The one meaning of "default" for the app
+/// (task-215). Its CV inputs' trims are [`RackCvTrims::default`].
+pub fn default_rack() -> RackSettings {
+    RackSettings::from_panel(&MasterRackSettings {
+        lfo: lfo_off(),
+        ..Default::default()
+    })
 }
 
 /// The whole rack of a preset file (versions 1 to 3), with the rack on, the CV inputs' trims
@@ -634,10 +580,6 @@ pub struct CableReport {
     /// The `[[audio]]` cables dropped: an unknown port, a port that already has a cable, a
     /// cycle, a module that is not in the rack.
     pub audio_dropped: usize,
-    /// Set by the panel's readers ([`from_text_full`]): the things of the file's patch the
-    /// single-bank panel cannot hold ([`panel_unsupported`]). The app then leaves the file as
-    /// it is instead of writing the panel's patch over it.
-    pub panel_unsupported: usize,
 }
 
 impl CableReport {
@@ -645,13 +587,6 @@ impl CableReport {
     pub fn note(&self) -> String {
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         let mut parts = Vec::new();
-        let u = self.panel_unsupported;
-        if u > 0 {
-            parts.push(format!(
-                "{u} patch item{} this panel cannot show, kept in the file",
-                plural(u)
-            ));
-        }
         let m = self.modules_dropped;
         if m > 0 {
             parts.push(format!("{m} module{} dropped", plural(m)));
@@ -814,41 +749,6 @@ pub fn cables_from_value(
     (patch, report)
 }
 
-/// The trim knobs of the CV inputs, one per control of the registry (by `ParamId::index`):
-/// task-191 makes the trim the input's own setting, -1 to 1 (-100 to +100 %), 50 % by default.
-/// A cable carries its input's trim (`CvCable::trim`); the knob of an input without a cable
-/// keeps its value here, for the files and the settings.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CvTrims(Vec<f32>);
-
-impl Default for CvTrims {
-    fn default() -> Self {
-        Self(vec![CV_DEFAULT_TRIM; params::params().len()])
-    }
-}
-
-impl CvTrims {
-    /// The trim of `id`'s input.
-    pub fn get(&self, id: ParamId) -> f32 {
-        self.0[id.index()]
-    }
-
-    /// Sets the trim of `id`'s input, clamped to -1..1 (NaN is ignored).
-    pub fn set(&mut self, id: ParamId, trim: f32) {
-        if !trim.is_nan() {
-            self.0[id.index()] = trim.clamp(-1.0, 1.0);
-        }
-    }
-
-    /// The trims with each plugged cable's trim on its input: a cable's trim is its input's.
-    pub fn with_cables(mut self, patch: &CvPatch) -> Self {
-        for c in patch.cables() {
-            self.set(c.to, c.trim);
-        }
-        self
-    }
-}
-
 /// The `cv_trim` table: the inputs whose trim is not the default 50 %, by registry key, or
 /// none when every trim is the default.
 pub fn cv_trims_to_value(trims: &RackCvTrims) -> Option<Value> {
@@ -862,8 +762,10 @@ pub fn cv_trims_to_value(trims: &RackCvTrims) -> Option<Value> {
     (!w.0.is_empty()).then_some(Value::Table(w.0))
 }
 
-/// The trim knobs of the CV inputs of every module instance (`CvTrims` for the panel's
-/// instance #1): one per control of the registry and instance.
+/// The trim knobs of the CV inputs of every module instance: one per control of the registry
+/// and instance. Task-191 makes the trim the input's own setting, -1 to 1 (-100 to +100 %),
+/// 50 % by default. A cable carries its input's trim (`RackCvCable::trim`); the knob of an
+/// input without a cable keeps its value here, for the files.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RackCvTrims(Vec<f32>);
 
@@ -896,24 +798,6 @@ impl RackCvTrims {
             self.set(c.to, c.trim);
         }
         self
-    }
-
-    /// The panel's trims: those of instance #1.
-    pub fn panel(&self) -> CvTrims {
-        let mut t = CvTrims::default();
-        for id in params::ids() {
-            t.set(id, self.get(ParamRef::first(id)));
-        }
-        t
-    }
-
-    /// The trims of the panel as the instance #1's, the others at 50 %.
-    pub fn from_panel(panel: &CvTrims) -> Self {
-        let mut t = Self::default();
-        for id in params::ids() {
-            t.set(ParamRef::first(id), panel.get(id));
-        }
-        t
     }
 }
 
@@ -1098,24 +982,6 @@ pub fn patch_from_values(
     patch
 }
 
-/// Reads the preset file at `path`.
-pub fn read(path: &Path) -> Result<MasterRackSettings, String> {
-    read_report(path).map(|(s, _)| s)
-}
-
-/// [`read`] with the count of the cables that were dropped or clamped.
-pub fn read_report(path: &Path) -> Result<(MasterRackSettings, CableReport), String> {
-    read_full(path).map(|(s, _, r)| (s, r))
-}
-
-/// [`read_report`] with the CV inputs' trims (see [`from_text_full`]).
-pub fn read_full(path: &Path) -> Result<(MasterRackSettings, CvTrims, CableReport), String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let text = String::from_utf8(bytes)
-        .map_err(|_| format!("{}: not a rack preset (not UTF-8 text)", path.display()))?;
-    from_text_full(&text).map_err(|e| format!("{}: {e}", path.display()))
-}
-
 /// Reads the preset file at `path` as the whole rack (see [`from_text_rack`]).
 pub fn read_rack(path: &Path) -> Result<(RackSettings, RackCvTrims, CableReport), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1127,21 +993,6 @@ pub fn read_rack(path: &Path) -> Result<(RackSettings, RackCvTrims, CableReport)
 /// Writes the whole rack as the preset file at `path` (see [`to_text_rack`]).
 pub fn write_rack(path: &Path, settings: &RackSettings, trims: &RackCvTrims) -> Result<(), String> {
     std::fs::write(path, to_text_rack(settings, trims))
-        .map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// Writes the preset file at `path` (every input's trim at 50 % but the plugged cables').
-pub fn write(path: &Path, settings: &MasterRackSettings) -> Result<(), String> {
-    write_with_trims(path, settings, &CvTrims::default())
-}
-
-/// Writes the preset file at `path` with the CV inputs' `trims`.
-pub fn write_with_trims(
-    path: &Path,
-    settings: &MasterRackSettings,
-    trims: &CvTrims,
-) -> Result<(), String> {
-    std::fs::write(path, to_text_with_trims(settings, trims))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -1194,7 +1045,8 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests {
-    use orb_engine::master_rack::CvOutput;
+    use orb_engine::master_rack::params::ParamId;
+    use orb_engine::master_rack::{CvCable, CvOutput};
 
     use super::*;
 
@@ -1405,40 +1257,39 @@ mod tests {
     /// are dropped or clamped and counted.
     #[test]
     fn the_inputs_trims_are_written_and_read() {
-        let id = |k: &str| ParamId::from_key(k).unwrap();
-        let mut s = MasterRackSettings::default();
-        let mut trims = CvTrims::default();
+        let id = |k: &str| ParamRef::from_key(k).unwrap();
+        let mut s = RackSettings::default();
+        let mut trims = RackCvTrims::default();
         trims.set(id("eq.band3.freq"), 0.25);
         trims.set(id("limiter.ceiling_db"), -1.0);
-        s.cables
-            .plug(CvCable {
-                from: CvOutput::from_key("lfo2.inv1").unwrap(),
-                to: id("vinyl.wow"),
-                trim: -0.5,
-            })
-            .unwrap();
-        let text = to_text_with_trims(&s, &trims);
+        s.cv.plug(RackCvCable {
+            from: CvSource::from_key("lfo2.inv1").unwrap(),
+            to: id("vinyl.wow"),
+            trim: -0.5,
+        })
+        .unwrap();
+        let text = to_text_rack(&s, &trims);
         let t: Table = text.parse().unwrap();
         let ct = t["cv_trim"].as_table().unwrap();
         assert_eq!(ct.len(), 3, "{ct:?}");
         assert_eq!(ct["eq.band3.freq"].as_float(), Some(0.25));
         assert_eq!(ct["vinyl.wow"].as_float(), Some(-0.5), "the cable's trim");
-        let (back, read, report) = from_text_full(&text).unwrap();
+        let (back, read, report) = from_text_rack(&text).unwrap();
         assert_eq!(report, CableReport::default());
-        assert_eq!(back.cables, s.cables);
-        assert_eq!(read, trims.clone().with_cables(&s.cables));
+        assert_eq!(back.cv, s.cv);
+        assert_eq!(read, trims.clone().with_cables(&s.cv));
         assert_eq!(read.get(id("eq.band3.freq")), 0.25);
         assert_eq!(read.get(id("eq.band3.q")), CV_DEFAULT_TRIM);
         // all at the default: no table, and none read back as all 50 %
         let plain = to_text(&MasterRackSettings::default());
         assert!(!plain.contains("cv_trim"));
-        assert_eq!(from_text_full(&plain).unwrap().1, CvTrims::default());
+        assert_eq!(from_text_rack(&plain).unwrap().1, RackCvTrims::default());
         // bad entries
         let text = format!(
             "{HEAD}[cv_trim]\n\"eq.band3.freq\" = 7\n\"eq.bandX.q\" = 0.1\n\
              \"active\" = 0.2\n\"eq.band2.q\" = \"x\"\n\"eq.band4.q\" = -0.75\n"
         );
-        let (_, read, report) = from_text_full(&text).unwrap();
+        let (_, read, report) = from_text_rack(&text).unwrap();
         assert_eq!(
             report,
             CableReport {
@@ -1457,7 +1308,7 @@ mod tests {
              [cv_trim]\n\"eq.band3.freq\" = 0.9\n"
         );
         assert_eq!(
-            from_text_full(&text).unwrap().1.get(id("eq.band3.freq")),
+            from_text_rack(&text).unwrap().1.get(id("eq.band3.freq")),
             0.1
         );
     }
@@ -1583,9 +1434,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orb_rbr_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("x.rbr");
-        write(&path, &busy()).unwrap();
-        assert_eq!(read(&path).unwrap(), busy());
-        assert!(read(&dir.join("missing.rbr")).is_err());
+        let mut rack = RackSettings::from_panel(&busy());
+        rack.active = true;
+        write_rack(&path, &rack, &RackCvTrims::default()).unwrap();
+        let (back, _, _) = read_rack(&path).unwrap();
+        assert_eq!(back.banks[0], rack.banks[0]);
+        assert_eq!((back.patch, back.cv), (rack.patch, rack.cv));
+        assert!(read_rack(&dir.join("missing.rbr")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1666,14 +1521,10 @@ mod tests {
         assert_eq!(back.banks[0].input_trim_db, s.banks[0].input_trim_db);
         // writing what was read gives the same text
         assert_eq!(to_text_rack(&back, &read), text);
-        // the panel's view of the file: instance #1 and the cables between the instances #1
-        let (panel, panel_trims, _) = from_text_full(&text).unwrap();
-        assert_eq!(panel.eq, s.banks[0].eq);
-        assert_eq!(panel.cables, busy().cables);
-        assert_eq!(
-            panel_trims.get(ParamId::from_key("eq.band2.q").unwrap()),
-            0.125
-        );
+        // the trims of both instances
+        let q = |k: &str| ParamRef::from_key(k).unwrap();
+        assert_eq!(read.get(q("eq.band2.q")), 0.125);
+        assert_eq!(read.get(q("eq#2.band2.q")), -0.75);
     }
 
     /// Files of versions 1 and 2 are the default patch with their tables in bank #1.
@@ -1795,23 +1646,6 @@ mod tests {
         let (s, _, report) = from_text_rack(&rbr("rack = [\"eq\"]\naudio = []\n")).unwrap();
         assert_eq!(s.patch.cables().count(), 0);
         assert_eq!(report, CableReport::default());
-    }
-
-    /// What the one-bank panel cannot hold is counted: copies, audio cables, CV cables between
-    /// copies and the `cv_trim` entries of other instances.
-    #[test]
-    fn the_panel_counts_what_it_cannot_hold() {
-        let panel = |text: &str| from_text_full(text).unwrap().2.panel_unsupported;
-        let plain = to_text(&busy());
-        assert_eq!(panel(&plain), 0);
-        // a trim of another instance, on its own
-        assert_eq!(panel(&rbr("[cv_trim]\n\"eq#2.band3.q\" = 0.1\n")), 1);
-        // a trim of instance #1 is the panel's
-        let own = rbr("[cv_trim]\n\"eq.band3.q\" = 0.1\n");
-        assert_eq!(panel(&own), 0);
-        // a copy of a module, and a cable of a copy
-        let (s, trims) = modular();
-        assert!(panel(&to_text_rack(&s, &trims)) >= 4);
     }
 
     #[test]
@@ -2006,14 +1840,15 @@ mod tests {
         );
         let (rack, fresh) = (&app.master_rack, &fresh.master_rack);
         assert_eq!(rack.settings, fresh.settings);
-        assert_eq!(rack.settings, default_panel());
-        assert!(rack.settings.cables.is_empty());
-        assert_eq!(rack.cv_trims(), fresh.cv_trims());
-        assert_eq!(*rack.cv_trims(), CvTrims::default());
+        assert_eq!(rack.settings, default_rack());
+        assert_eq!(rack.settings.patch, RackPatch::default());
+        assert!(rack.settings.cv.is_empty());
+        assert_eq!(rack.rack_trims(), fresh.rack_trims());
+        assert_eq!(*rack.rack_trims(), RackCvTrims::default());
         assert_eq!(rack.bypass, fresh.bypass);
         assert!(rack.bypass && !rack.settings.active);
-        assert!(rack.settings.lfo.lfo.iter().all(|l| !l.on));
-        assert_eq!(rack.settings.eq.output_db, 0.0);
+        assert!(rack.settings.banks[0].lfo.lfo.iter().all(|l| !l.on));
+        assert_eq!(rack.settings.banks[0].eq.output_db, 0.0);
         assert_eq!(rack.user_presets, fresh.user_presets);
         // the window preferences are restored
         assert_eq!(rack.zoom, 1.25);

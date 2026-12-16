@@ -612,11 +612,10 @@ impl App {
         // task-215), not the previous song's; one with a `NAME.rbr` gets that rack.
         self.reset_rack();
         if let Some(file) = rack_file.filter(|f| f.is_file()) {
-            match rack_file::read_full(&file) {
+            match rack_file::read_rack(&file) {
                 Ok((settings, trims, report)) => {
-                    self.master_rack.apply(settings);
-                    self.master_rack.set_cv_trims(trims);
-                    self.rack_kept = (report.panel_unsupported > 0).then_some(file.clone());
+                    self.master_rack.apply_rack(settings);
+                    self.master_rack.set_rack_trims(trims);
                     self.status = Some(rack_file::loaded_message(&file, &report));
                 }
                 // a broken preset never blocks the song: it plays in bypass
@@ -624,7 +623,7 @@ impl App {
             }
         }
         if let Some(link) = &mut self.link {
-            let _ = link.player().set_master_rack(self.master_rack.settings);
+            let _ = link.player().set_rack(self.master_rack.settings);
         }
         self.events_seen = 0;
     }
@@ -774,18 +773,9 @@ impl App {
             return;
         }
         let file = rack_file::sibling_path(song);
-        if self.rack_kept.as_ref() == Some(&file) {
-            self.status = Some(format!(
-                "Saved {}; the rack preset {} was left as it is: its patch is more than this \
-                 panel can hold",
-                song.display(),
-                file.display()
-            ));
-            return;
-        }
         let rack = &self.master_rack;
         self.status = Some(
-            match rack_file::write_with_trims(&file, &rack.settings, rack.cv_trims()) {
+            match rack_file::write_rack(&file, &rack.settings, rack.rack_trims()) {
                 Ok(()) => format!(
                     "Saved {} and the rack preset {}",
                     song.display(),
@@ -809,11 +799,10 @@ impl App {
 
     /// Loads the `.rbr` preset file at `path` into the rack (it turns the rack on).
     pub fn load_rack_file(&mut self, path: &Path) {
-        match rack_file::read_full(path) {
+        match rack_file::read_rack(path) {
             Ok((settings, trims, report)) => {
-                self.master_rack.apply(settings);
-                self.master_rack.set_cv_trims(trims);
-                self.rack_kept = (report.panel_unsupported > 0).then_some(path.to_path_buf());
+                self.master_rack.apply_rack(settings);
+                self.master_rack.set_rack_trims(trims);
                 self.send_rack();
                 self.status = Some(rack_file::loaded_message(path, &report));
             }
@@ -822,27 +811,20 @@ impl App {
     }
 
     /// The rack's default state, for File > New, a song without a saved rack and the app's
-    /// start (task-215): bypass, every control at its default, no cable, default trims, both
-    /// LFOs off ([`rack_file::default_panel`]). The window preferences (skin, zoom, cable
-    /// animation) and the session's presets stay. The caller sends it to the player.
+    /// start (task-215): bypass, the default patch without copies, every control at its
+    /// default, no CV cable, the trims of every instance at 50 %, both LFOs off
+    /// ([`rack_file::default_rack`]); a module or a cable in the hand is let go
+    /// ([`MasterRack::apply_rack`](crate::masterrack::MasterRack::apply_rack)). The window
+    /// preferences (skin, zoom, cable animation, whether the module column is shown) and the
+    /// session's presets stay. The caller sends it to the player.
     pub(crate) fn reset_rack(&mut self) {
-        self.master_rack.apply(rack_file::default_panel());
-        self.master_rack.set_cv_trims(rack_file::CvTrims::default());
-        self.rack_kept = None;
+        self.master_rack.apply_rack(rack_file::default_rack());
     }
 
-    /// Saves the rack as the `.rbr` preset file at `path`.
+    /// Saves the whole rack as the `.rbr` preset file at `path`.
     pub fn save_rack_file(&mut self, path: &Path) {
-        if self.rack_kept.as_deref() == Some(path) {
-            self.status = Some(format!(
-                "The rack preset {} was left as it is: its patch is more than this panel \
-                 can hold",
-                path.display()
-            ));
-            return;
-        }
         let rack = &self.master_rack;
-        match rack_file::write_with_trims(path, &rack.settings, rack.cv_trims()) {
+        match rack_file::write_rack(path, &rack.settings, rack.rack_trims()) {
             Ok(()) => self.status = Some(format!("Master Rack preset saved: {}", path.display())),
             Err(e) => self.fail(e),
         }
@@ -851,7 +833,7 @@ impl App {
     /// Sends the rack's settings to the player.
     pub fn send_rack(&mut self) {
         if let Some(link) = &mut self.link {
-            let _ = link.player().set_master_rack(self.master_rack.settings);
+            let _ = link.player().set_rack(self.master_rack.settings);
         }
     }
 
@@ -1060,7 +1042,7 @@ impl App {
             Cmd::MasterRack => {
                 self.master_rack.open = true;
                 if let Some(link) = &mut self.link {
-                    let _ = link.player().set_master_rack(self.master_rack.settings);
+                    let _ = link.player().set_rack(self.master_rack.settings);
                 }
             }
             Cmd::Tracker => self.open_tracker(),
@@ -1843,7 +1825,7 @@ fn render_through_rack(
     renderer: &mut Renderer,
     label: &str,
     song: &orb_engine::song::Song,
-    rack: &orb_engine::master_rack::MasterRackSettings,
+    rack: &orb_engine::master_rack::RackSettings,
     format: Format,
     output: &Path,
 ) -> Result<(), orb_cli::Fail> {
@@ -1851,9 +1833,8 @@ fn render_through_rack(
     let (samples, keys) = renderer.render_keyed(label, song, DEFAULT_IDLE_BLOCKS)?;
     // the song's tempo and loop start, for a synced LFO of ORB-LFO2000
     let transport = orb_engine::master_rack::SongTransport::export(&song.globals);
-    let rack = orb_engine::master_rack::RackSettings::from_panel(rack);
     let samples =
-        orb_engine::master_rack::process_interleaved_i16_keyed(&rack, &samples, &keys, transport);
+        orb_engine::master_rack::process_interleaved_i16_keyed(rack, &samples, &keys, transport);
     let bytes = orb_cli::encode::encode(format, &samples, DEFAULT_QUALITY)
         .map_err(|e| orb_cli::fail(1, format!("encoding failed: {e}")))?;
     std::fs::write(output, bytes)
@@ -1866,15 +1847,14 @@ fn render_hires(
     renderer: &mut Renderer,
     label: &str,
     song: &orb_engine::song::Song,
-    rack: &orb_engine::master_rack::MasterRackSettings,
+    rack: &orb_engine::master_rack::RackSettings,
     rate: u32,
     output: &Path,
 ) -> Result<(), orb_cli::Fail> {
     let (samples, keys) = renderer.render_keyed(label, song, DEFAULT_IDLE_BLOCKS)?;
     let transport = orb_engine::master_rack::SongTransport::export(&song.globals);
-    let rack = orb_engine::master_rack::RackSettings::from_panel(rack);
     let samples =
-        orb_engine::master_rack::process_interleaved_f32_keyed(&rack, &samples, &keys, transport);
+        orb_engine::master_rack::process_interleaved_f32_keyed(rack, &samples, &keys, transport);
     let bytes = crate::hires::encode(&samples, rate);
     std::fs::write(output, bytes)
         .map_err(|e| orb_cli::fail(1, format!("{}: cannot write: {e}", output.display())))
@@ -1939,74 +1919,123 @@ mod tests {
     }
 }
 
-/// The rack when the song changes (task-215) and the files the panel cannot hold (task-206).
+/// The rack through the app's own paths: the song's `NAME.rbr`, Load and Save `.rbr`, the
+/// export, and its default state when the song changes (task-215, task-207).
 #[cfg(test)]
 mod rack_tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
-    use orb_cli::mods::{Kit, STANDARD};
-    use orb_engine::master_rack::params::ParamId;
-    use orb_engine::master_rack::{CvCable, CvOutput, ModuleKind, RackSettings};
+    use eframe::egui;
+    use orb_cli::mods::{Kit, ModOpts, STANDARD};
+    use orb_cli::render::{DEFAULT_IDLE_BLOCKS, Renderer, load_song};
+    use orb_engine::master_rack::params::ParamRef;
+    use orb_engine::master_rack::{
+        CV_DEFAULT_TRIM, CvSource, MasterRackSettings, ModuleKind, ModuleRef, RackCvCable,
+        RackPatch, RackSettings, SongTransport,
+    };
 
+    use super::Mode;
     use crate::app::App;
+    use crate::link::Link;
     use crate::model::Panel;
-    use crate::rack_file::{self, CvTrims, RackCvTrims};
+    use crate::rack_file::{self, RackCvTrims};
     use crate::settings::Settings;
 
     fn app() -> App {
         App::with_settings(Panel::new(), None, Settings::default())
     }
 
-    /// Changes everything the rack keeps: knobs, an LFO, a cable, a trim, the power.
-    fn dirty(app: &mut App) {
-        let mut s = rack_file::default_panel();
-        s.active = true;
-        s.eq.output_db = 3.0;
-        s.saturation.drive = 6.0;
-        s.compressor.ratio = 8.0;
-        s.lfo.lfo[0].on = true;
-        s.lfo.lfo[0].rate_hz = 5.0;
-        let to = ParamId::from_key("eq.band3.freq").unwrap();
-        let cable = CvCable {
-            from: CvOutput::normal(0, 0),
-            to,
-            trim: 0.75,
-        };
-        s.cables.plug(cable).unwrap();
-        app.master_rack.apply(s);
-        let mut trims = CvTrims::default();
-        trims.set(ParamId::from_key("limiter.ceiling_db").unwrap(), -0.5);
-        app.master_rack.set_cv_trims(trims);
-        app.master_rack.zoom = 1.25;
-        if app.master_rack.user_presets.is_empty() {
-            let preset = ("mine".into(), rack_file::default_panel());
-            app.master_rack.user_presets.push(preset);
-        }
+    fn key(k: &str) -> ParamRef {
+        ParamRef::from_key(k).unwrap()
     }
 
+    /// A busy modular rack: a second ORB-EQ1 and a second ORB-LFO2000 with a CV cable from
+    /// LFO #2 to EQ #2, a splitter and a mixer, ORB-Vinyl moved to the top, and trims on
+    /// instance #2.
+    fn busy() -> (RackSettings, RackCvTrims) {
+        let mut s = rack_file::default_rack();
+        s.active = true;
+        let eq = s.patch.position(ModuleRef::new(ModuleKind::Eq, 0)).unwrap();
+        s.insert(ModuleKind::Eq, eq + 1).unwrap();
+        s.insert(ModuleKind::Lfo, 0).unwrap();
+        let end = s.patch.len();
+        s.insert(ModuleKind::Splitter, end).unwrap();
+        let end = s.patch.len();
+        s.insert(ModuleKind::Mixer, end).unwrap();
+        s.move_to(ModuleRef::new(ModuleKind::Vinyl, 0), 0).unwrap();
+        s.banks[0].eq.enabled = true;
+        s.banks[1].eq.enabled = true;
+        s.banks[1].eq.output_db = -3.0;
+        s.banks[1].eq.bands[2].enabled = true;
+        s.banks[1].eq.bands[2].gain_db = 6.0;
+        s.banks[1].lfo.lfo[0].on = true;
+        s.banks[1].lfo.lfo[0].rate_hz = 2.5;
+        s.banks[0].mixer.ch[0].level_db = -6.0;
+        let cable = RackCvCable {
+            from: CvSource::from_key("lfo#2.lfo1.out1").unwrap(),
+            to: key("eq#2.band3.gain_db"),
+            trim: 0.75,
+        };
+        s.cv.plug(cable).unwrap();
+        let mut trims = RackCvTrims::default();
+        trims.set(key("eq#2.output_db"), -0.6);
+        trims.set(key("lfo#2.cross"), 0.3);
+        (s, trims.with_cables(&s.cv))
+    }
+
+    /// The rack `app` holds is `want`: the same patch, CV cables, settings of every module
+    /// in it (its file's text) and trims of every instance.
+    fn assert_rack(app: &App, want: &(RackSettings, RackCvTrims)) {
+        let r = &app.master_rack;
+        assert_eq!(r.settings.patch, want.0.patch);
+        assert_eq!(r.settings.cv, want.0.cv);
+        assert_eq!(r.settings.active, want.0.active);
+        assert_eq!(*r.rack_trims(), want.1);
+        let text = |s, t| rack_file::to_text_rack(s, t);
+        assert_eq!(text(&r.settings, r.rack_trims()), text(&want.0, &want.1));
+        assert!(!r.bypass);
+    }
+
+    /// Makes the rack busy, takes a module and a cable in the hand, shows the module column,
+    /// and changes the window's preferences and the session's presets.
+    fn dirty(app: &mut App) {
+        let (s, t) = busy();
+        app.master_rack.apply_rack(s);
+        app.master_rack.set_rack_trims(t);
+        app.master_rack.zoom = 1.25;
+        if app.master_rack.user_presets.is_empty() {
+            app.master_rack.store("mine".into());
+        }
+        app.master_rack.show_column(true);
+        app.master_rack
+            .take_in_hand(ModuleRef::new(ModuleKind::Eq, 1));
+        assert!(app.master_rack.holding());
+    }
+
+    /// The default rack (task-215), with the window's preferences and the session's presets
+    /// left as they were.
     fn assert_default(app: &App, fresh: &App) {
         let (r, f) = (&app.master_rack, &fresh.master_rack);
         assert_eq!(r.settings, f.settings);
-        assert!(r.settings.cables.is_empty() && !r.settings.active);
-        // the expected values, not only "the same as a fresh app": bypass, both LFOs off,
-        // no cable, the unit controls at their defaults, trims at 50 %
-        assert!(r.bypass && r.settings.lfo.lfo.iter().all(|l| !l.on));
-        assert_eq!(r.settings.eq.output_db, 0.0);
-        assert_eq!(r.settings.saturation, rack_file::default_panel().saturation);
-        assert_ne!(r.settings.compressor.ratio, 8.0);
-        assert_eq!(r.settings.lfo, rack_file::lfo_off());
-        let id = ParamId::from_key("limiter.ceiling_db").unwrap();
-        assert_eq!(
-            r.cv_trims().get(id),
-            orb_engine::master_rack::CV_DEFAULT_TRIM
-        );
-        assert_eq!(r.cv_trims(), f.cv_trims());
-        assert_eq!(*r.cv_trims(), CvTrims::default());
+        assert_eq!(r.settings, rack_file::default_rack());
+        // the expected values, not only "the same as a fresh app": the default patch without
+        // copies, no CV cable, bypass, both LFOs off, the controls at their defaults, the
+        // trims of every instance at 50 %
+        assert_eq!(r.settings.patch, RackPatch::default());
+        assert!(r.settings.cv.is_empty() && !r.settings.active && r.bypass);
+        assert_eq!(r.settings.banks[0].lfo, rack_file::lfo_off());
+        assert_eq!(r.settings.banks[0].eq, MasterRackSettings::default().eq);
+        assert_eq!(r.settings.banks[1], MasterRackSettings::default());
+        assert_eq!(r.rack_trims().get(key("eq#2.output_db")), CV_DEFAULT_TRIM);
+        assert_eq!(*r.rack_trims(), RackCvTrims::default());
+        assert_eq!(r.rack_trims(), f.rack_trims());
         assert_eq!((r.bypass, r.selected_preset), (f.bypass, f.selected_preset));
+        assert!(!r.holding(), "what was in the hand is let go");
         // the window preferences and the session's presets stay
         assert_eq!(r.zoom, 1.25);
         assert_eq!(r.user_presets.len(), 1);
-        assert!(app.rack_kept.is_none());
+        assert!(r.column_shown());
     }
 
     fn song(app: &mut App, path: Option<&Path>) {
@@ -2014,6 +2043,8 @@ mod rack_tests {
         app.settle(path, rbs::Song::empty(), None, STANDARD.into(), kit);
     }
 
+    /// File > New, a song without a `NAME.rbr` and one with a broken one give the default
+    /// rack; a song with a `NAME.rbr` gets the whole rack of it.
     #[test]
     fn the_rack_returns_to_its_default_state_when_the_song_changes() {
         let dir = tempfile::tempdir().unwrap();
@@ -2035,84 +2066,184 @@ mod rack_tests {
         song(&mut app, Some(&broken));
         assert_default(&app, &fresh);
         assert!(app.status.as_deref().unwrap().contains("not loaded"));
-        // a song with a NAME.rbr gets that rack
-        let mut saved = rack_file::default_panel();
-        saved.active = true;
-        saved.eq.output_db = -2.0;
-        saved.lfo.lfo[1].on = true;
-        let to = ParamId::from_key("saturation.drive").unwrap();
-        let from = CvOutput::inverted(1, 2);
-        saved
-            .cables
-            .plug(CvCable {
-                from,
-                to,
-                trim: -0.25,
-            })
-            .unwrap();
-        let mut trims = CvTrims::default();
-        trims.set(ParamId::from_key("limiter.ceiling_db").unwrap(), 0.125);
+        // a song with a NAME.rbr gets that rack, copies, cables and trims
         let kept = dir.path().join("kept.rbs");
-        let text = rack_file::to_text_with_trims(&saved, &trims);
-        std::fs::write(rack_file::sibling_path(&kept), text).unwrap();
-        dirty(&mut app);
+        let want = busy();
+        rack_file::write_rack(&rack_file::sibling_path(&kept), &want.0, &want.1).unwrap();
+        app.new_now();
         song(&mut app, Some(&kept));
-        assert_eq!(app.master_rack.settings, saved);
-        assert!(!app.master_rack.bypass);
-        let want = trims.with_cables(&saved.cables);
-        assert_eq!(*app.master_rack.cv_trims(), want);
+        assert_rack(&app, &want);
         // and the next song without one is back to the default
+        dirty(&mut app);
         song(&mut app, Some(&dir.path().join("plain.rbs")));
         assert_default(&app, &fresh);
     }
 
-    fn modular_text() -> String {
-        let mut s = RackSettings::from_panel(&rack_file::default_panel());
-        s.active = true;
-        let pos = s.patch.len();
-        s.insert(ModuleKind::Eq, pos).unwrap();
-        s.banks[1].eq.output_db = -4.0;
-        rack_file::to_text_rack(&s, &RackCvTrims::default())
+    /// An old `.rbr` (version 2) beside a song loads as the default patch with its settings in
+    /// bank #1, its LFO and its CV cable.
+    #[test]
+    fn an_old_version_2_rbr_loads_as_the_default_patch() {
+        let dir = tempfile::tempdir().unwrap();
+        let tune = dir.path().join("old.rbs");
+        let text = "format = \"OpenRB-F38 Master Rack\"\nversion = 2\n\
+                    [eq]\nenabled = true\noutput_db = 2.5\n\
+                    [lfo.lfo1]\non = true\nrate_hz = 3\n\
+                    [[cv]]\nfrom = \"lfo1.out1\"\nto = \"eq.output_db\"\ntrim = -0.5\n";
+        std::fs::write(rack_file::sibling_path(&tune), text).unwrap();
+        let mut app = app();
+        dirty(&mut app);
+        song(&mut app, Some(&tune));
+        let r = &app.master_rack;
+        assert_eq!(r.settings.patch, RackPatch::default());
+        assert!(r.settings.active && !r.bypass && !r.holding());
+        assert_eq!(r.settings.banks[0].eq.output_db, 2.5);
+        assert!(r.settings.banks[0].lfo.lfo[0].on);
+        let cable = r.settings.cv.cable_into(key("eq.output_db")).unwrap();
+        assert_eq!(cable.trim, -0.5);
+        assert_eq!(r.settings.cv.cables().count(), 1);
+        assert_eq!(r.rack_trims().get(key("eq#2.output_db")), CV_DEFAULT_TRIM);
     }
 
+    /// The app with a player, as `tests/menu.rs`'s harness: its window drawn headless, the
+    /// audio callback run by hand.
+    struct Live {
+        app: App,
+        audio: orb_player::Audio,
+        ctx: egui::Context,
+    }
+
+    impl Live {
+        fn new() -> Self {
+            let samples = rbm::standard::builtin_samples();
+            let tables = Arc::new(orb_engine::tables::Tables::new());
+            let (link, audio) = Link::new(tables, Some(samples.clone()));
+            let mut app = App::with_link(Panel::new(), link, None);
+            app.samples = Some(samples);
+            let ctx = egui::Context::default();
+            egui_extras::install_image_loaders(&ctx);
+            let mut l = Self { app, audio, ctx };
+            l.calls(1);
+            l
+        }
+
+        /// `n` engine calls, then a frame of the window.
+        fn calls(&mut self, n: usize) {
+            let mut out = vec![0i16; 2 * orb_player::CALL_FRAMES * n];
+            for c in out.chunks_mut(2 * orb_player::CALL_FRAMES) {
+                self.audio.render_i16(c);
+            }
+            let size = egui::vec2(crate::layout::PANEL_W, crate::layout::PANEL_H);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let app = &mut self.app;
+            let mut out = self.ctx.run_ui(input, |ui| app.show(ui));
+            out.textures_delta.clear();
+        }
+
+        fn open(&mut self, path: &Path) {
+            self.app.open_song(path);
+            assert!(self.app.errors.is_empty(), "{:?}", self.app.errors);
+            self.calls(2);
+        }
+
+        fn export(&mut self, path: PathBuf) {
+            self.app.chosen(Mode::Export, path);
+            for _ in 0..6000 {
+                if !self.app.exporting() {
+                    assert!(self.app.errors.is_empty(), "{:?}", self.app.errors);
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                self.app.poll_export(&self.ctx);
+            }
+            panic!("the export did not finish");
+        }
+    }
+
+    fn diag_song() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/songs/diag/songs/303_saw_lowcut.rbs")
+    }
+
+    /// A busy modular rack saved with the song comes back when the song is opened again; the
+    /// same through Save and Load `.rbr`; File > New and a song without a `.rbr` after it give
+    /// the default rack; the export renders the modular patch, as the engine does.
     #[test]
-    fn a_file_the_panel_cannot_hold_is_reported_and_never_overwritten() {
+    fn the_whole_rack_is_saved_with_the_song_and_exported() {
         let dir = tempfile::tempdir().unwrap();
-        let mut app = app();
+        let mut l = Live::new();
+        l.open(&diag_song());
+        let want = busy();
+        l.app.master_rack.apply_rack(want.0);
+        l.app.master_rack.set_rack_trims(want.1.clone());
+        l.app.send_rack();
+        // the song saved with the rack on: NAME.rbr beside it
         let tune = dir.path().join("tune.rbs");
-        let file = rack_file::sibling_path(&tune);
-        let text = modular_text();
-        std::fs::write(&file, &text).unwrap();
-        song(&mut app, Some(&tune));
-        let status = app.status.clone().unwrap();
-        assert!(status.contains("cannot show"), "{status}");
-        assert!(app.master_rack.settings.active);
-        // saving the song leaves the file as it is and says so
-        app.save_rack_beside(&tune);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
-        assert!(app.status.as_deref().unwrap().contains("left as it is"));
-        // so does a save by hand to the same file; another file is written
-        app.save_rack_file(&file);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
-        let other = dir.path().join("other.rbr");
-        app.save_rack_file(&other);
-        assert!(other.is_file());
-        // a file the panel holds is written as before
+        l.app.save_to(&tune);
+        assert!(l.app.errors.is_empty(), "{:?}", l.app.errors);
+        assert!(rack_file::sibling_path(&tune).is_file());
+        let fresh = app();
+        // File > New: the default rack
+        l.app.new_now();
+        l.calls(1);
+        let r = &l.app.master_rack;
+        assert_eq!(r.settings, rack_file::default_rack());
+        assert_eq!(*r.rack_trims(), RackCvTrims::default());
+        // the song again: the whole rack
+        l.open(&tune);
+        assert_rack(&l.app, &want);
+        // Save .rbr and Load .rbr by hand
+        let hand = dir.path().join("hand.rbr");
+        l.app.chosen(Mode::SaveRack, hand.clone());
+        assert!(l.app.errors.is_empty(), "{:?}", l.app.errors);
+        l.app.new_now();
+        l.calls(1);
+        assert_eq!(l.app.master_rack.settings, fresh.master_rack.settings);
+        l.app.chosen(Mode::OpenRack, hand);
+        assert_rack(&l.app, &want);
+        // a song without a .rbr after it: the default rack
         let plain = dir.path().join("plain.rbs");
-        let plain_file = rack_file::sibling_path(&plain);
-        let mut s = rack_file::default_panel();
-        s.active = true;
-        std::fs::write(&plain_file, rack_file::to_text(&s)).unwrap();
-        song(&mut app, Some(&plain));
-        assert!(app.rack_kept.is_none());
-        app.master_rack.settings.eq.output_db = 5.0;
-        app.save_rack_beside(&plain);
-        let back = rack_file::read(&plain_file).unwrap();
-        assert_eq!(back.eq.output_db, 5.0);
-        // loading the big file by hand marks it too, and New forgets it
-        app.load_rack_file(&file);
-        assert_eq!(app.rack_kept.as_deref(), Some(file.as_path()));
-        app.new_now();
-        assert!(app.rack_kept.is_none());
+        std::fs::copy(diag_song(), &plain).unwrap();
+        l.open(&plain);
+        assert_eq!(l.app.master_rack.settings, rack_file::default_rack());
+        // the export of the song with the busy rack is the engine's render through it
+        l.open(&tune);
+        assert_rack(&l.app, &want);
+        let song = load_song(&tune).unwrap_or_else(|_| panic!("the saved song"));
+        let (samples, keys) = Renderer::new(ModOpts::default())
+            .render_keyed("x", &song, DEFAULT_IDLE_BLOCKS)
+            .unwrap_or_else(|orb_cli::Fail(_, m)| panic!("{m}"));
+        let transport = SongTransport::export(&song.globals);
+        let rack = |s: &RackSettings| {
+            orb_engine::master_rack::process_interleaved_i16_keyed(s, &samples, &keys, transport)
+        };
+        let through = rack(&want.0);
+        // the copies are heard: only the first instances would sound otherwise
+        let mut first = want.0;
+        first.patch = RackPatch::default();
+        first.cv = Default::default();
+        assert_ne!(through, rack(&first));
+        let flac = dir.path().join("tune.flac");
+        l.export(flac.clone());
+        let encoded = orb_cli::encode::encode(
+            orb_cli::encode::Format::Flac,
+            &through,
+            orb_cli::render::DEFAULT_QUALITY,
+        )
+        .unwrap();
+        assert!(std::fs::read(&flac).unwrap() == encoded, "the FLAC export");
+        // and the 24-bit WAV (the rack's float output)
+        let wav = dir.path().join("tune.wav");
+        l.export(wav.clone());
+        let f32s = orb_engine::master_rack::process_interleaved_f32_keyed(
+            &want.0, &samples, &keys, transport,
+        );
+        let want_wav = crate::hires::encode(&f32s, 44_100);
+        assert!(
+            std::fs::read(&wav).unwrap() == want_wav,
+            "the 24-bit WAV export"
+        );
     }
 }

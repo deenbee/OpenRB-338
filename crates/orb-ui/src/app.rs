@@ -256,10 +256,6 @@ pub struct App {
     pub(crate) drum_editor_serial: [u32; 2],
     /// The visual prototype of the stereo output mastering rack.
     pub(crate) master_rack: crate::masterrack::MasterRack,
-    /// The `.rbr` the rack was loaded from when its patch is more than the single-bank panel
-    /// holds (copies, audio cables, cables between copies): saving never overwrites that
-    /// file with the panel's patch. Goes away with the panel (task-207/208).
-    pub(crate) rack_kept: Option<PathBuf>,
     /// ORB-TKR, the tracker-style editor of the song.
     pub(crate) tracker: crate::tracker::Tracker,
     /// What the info window drew last (`App::info_shown`).
@@ -351,7 +347,6 @@ impl App {
             drum_editor: [None, None],
             drum_editor_serial: [0, 0],
             master_rack: crate::masterrack::MasterRack::default(),
-            rack_kept: None,
             tracker: crate::tracker::Tracker::default(),
             info_shown: None,
             events_seen: 0,
@@ -1112,6 +1107,16 @@ pub(crate) fn part_texture(
     Some(texture)
 }
 
+/// Whether the frame's parts are drawn from textures of their own size: not in the window's
+/// first frame (a missing part is not drawn) nor during a resize (the last size's is).
+pub(crate) fn parts_settled(ctx: &egui::Context) -> bool {
+    let now = ctx.input(|i| i.time);
+    ctx.data(|d| {
+        now >= d.get_temp(resize_id()).unwrap_or(f64::NEG_INFINITY)
+            && !d.get_temp(first_frame_id()).unwrap_or(false)
+    })
+}
+
 /// The physical pixels per point of what `ui` paints: the window's density times the scale of
 /// its layer's transform (the zoomed Master Rack's, task-209), so a part drawn in a scaled
 /// layer is rasterized at its size on the screen. The window's density in a layer without one.
@@ -1504,6 +1509,9 @@ impl App {
         let panel = View::fit(panel_area, ctx.pixels_per_point()).rect(0.0, 0.0, PANEL_W, PANEL_H);
         if crate::masterrack::show(&ctx, &mut self.master_rack, panel) {
             self.send_rack();
+        }
+        if let Some(text) = self.master_rack.notice.take() {
+            self.status = Some(text);
         }
         // the rack's top bar: its skin, zoom and cable animation (the zoom once the slider is
         // let go, so a drag writes the file once)
