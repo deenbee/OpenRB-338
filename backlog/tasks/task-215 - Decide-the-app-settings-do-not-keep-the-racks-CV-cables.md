@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@pingw33n'
 created_date: '2026-12-16T01:22:46Z'
-updated_date: '2026-12-16T01:22:54Z'
+updated_date: '2026-12-16T01:24:55Z'
 labels:
   - decision
   - ui
@@ -40,5 +40,5 @@ B. Keep restoring the last session (as today).
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Decided by @pingw33n on 2026-12-15: option A for the CV cables, in the user's own words. The supervisor extends it to the rest of the patch (trims, LFO controls, modules, audio cables) from 'the default rack when the app opens'; told to the user the same day. Applied by task-206.
+Decided by @pingw33n on 2026-12-15: option A, for the whole rack. At start the app loads no knob and no setting of the rack (CV cables, trims, LFO controls, modules, audio cables, unit controls); only the visual preferences are restored, such as the chosen skin (rack_texture; also rack_zoom and rack_cable_anim). The rack's state is kept only with a saved song (NAME.rbr) or a .rbr saved by hand. Applied by task-206.
 <!-- SECTION:FINAL_SUMMARY:END -->
