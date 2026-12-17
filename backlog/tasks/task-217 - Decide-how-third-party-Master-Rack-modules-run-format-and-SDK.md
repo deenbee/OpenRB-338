@@ -1,10 +1,11 @@
 ---
 id: TASK-217
 title: 'Decide: how third-party Master Rack modules run (format and SDK)'
-status: To Do
+status: Done
 assignee:
   - '@pingw33n'
 created_date: '2026-12-17T23:19:53Z'
+updated_date: '2026-12-17T23:21:27Z'
 labels:
   - decision
   - engine
@@ -81,6 +82,12 @@ A, in the folder layout above, as milestone m-10 after m-9. It is the only optio
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The user chose how a third-party module's code runs (A WebAssembly, B native libraries, C source only)
-- [ ] #2 A design task for m-10 exists, depends on this decision, and covers the folder layout, the manifest, the SDK and the orb module commands
+- [x] #1 The user chose how a third-party module's code runs (A WebAssembly, B native libraries, C source only)
+- [x] #2 A design task for m-10 exists, depends on this decision, and covers the folder layout, the manifest, the SDK and the orb module commands
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Decided by @pingw33n on 2026-12-17: option A, WebAssembly. Third-party modules run as WebAssembly in a sandbox embedded in orb, one folder per module (module.toml, panel.svg, dsp.wasm, presets, LICENSE), with an orb-module-sdk crate and orb module new, check and pack commands. The built-in modules stay compiled in. The design is task-218.
+<!-- SECTION:FINAL_SUMMARY:END -->
