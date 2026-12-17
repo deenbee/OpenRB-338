@@ -1,10 +1,11 @@
 ---
 id: TASK-225
-title: 'Tracker UI: VU meters in dB with a peak hold and smooth release'
+title: 'Tracker UI: VU meters in dB, PEAK and AVERAGE modes, peak hold'
 status: To Do
 assignee:
   - '@agent-worker'
 created_date: '2026-12-17T23:57:20Z'
+updated_date: '2026-12-17T23:57:39Z'
 labels:
   - ui
 milestone: m-5
@@ -65,4 +66,15 @@ The user (2026-12-17) finds that the tracker's VU meters barely move and often s
 - [ ] #3 The shown level rises at once and falls smoothly at a time-based rate independent of the frame rate; stop clears meters and holds (tests)
 - [ ] #4 The panel's meters and ReBirth's master meters are unchanged (link::meter_state untouched for them); no engine or audio-thread change
 - [ ] #5 The bars scale with the tracker's zoom (task-223); docs describe the scale and the hold
+- [ ] #6 A PEAK / AVG switch beside the VU checkbox: PEAK as described, AVG with about 300 ms averaging on the same dB scale; both keep the peak hold (tests of both ballistics)
+- [ ] #7 The mode is stored as tracker_vu_mode in ui.toml and restored at start; missing or bad gives peak (test)
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Added by the supervisor from the user's answer (2026-12-17, "agrega promedio y modo peak"): a mode switch beside the tracker's VU checkbox, PEAK and AVG.
+- PEAK: the behavior in the description (dB scale, the shown level rises at once and falls at about 20 dB/s, peak-hold mark).
+- AVG: the same dB scale with VU-like ballistics, slower and averaged. The meter byte is a decaying peak, not the signal, so the average is computed from it: an integration of about 300 ms toward the level, both rising and falling. Do not add an engine or audio-thread RMS for this. Say in the docs that AVG is an average of the channel's meter, not a true RMS. Keep the peak-hold mark in both modes.
+- The mode is a visual preference: store it in ui.toml as tracker_vu_mode (peak or avg; missing or bad gives peak), as task-215 allows for visual preferences.
+<!-- SECTION:NOTES:END -->
