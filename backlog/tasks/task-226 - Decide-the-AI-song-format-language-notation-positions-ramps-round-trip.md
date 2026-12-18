@@ -1,10 +1,11 @@
 ---
 id: TASK-226
 title: 'Decide: the AI song format (language, notation, positions, ramps, round trip)'
-status: To Do
+status: Done
 assignee:
   - '@pingw33n'
 created_date: '2026-12-18T00:17:59Z'
+updated_date: '2026-12-18T00:22:09Z'
 labels:
   - decision
   - cli
@@ -44,5 +45,11 @@ Everything an .rbs holds (docs/RBS42.txt; crates/rbs/src/lib.rs models it) excep
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The user chose an option for each of the 8 points
+- [x] #1 The user chose an option for each of the 8 points
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Decided by @pingw33n on 2026-12-17: all eight recommendations. 1A JSON with a published JSON Schema; 2A TB-303 steps as short strings ("C2 acc slide", "tie", "-"); 3A drum rows as one character per step ("x" hit, "." rest, "f" flam on the 909) with an ACC row; 4A positions "bar.beat.16th" from 1 with an optional fourth field for the 32nd; 5A ramps expand to one event per 32nd note, repeated values dropped; 6A pattern names A1..D8 as on the panel; 7A extension .orb.json; 8A an optional "preserve" object makes the .rbs round trip byte for byte. Applied by task-227 onward.
+<!-- SECTION:FINAL_SUMMARY:END -->
