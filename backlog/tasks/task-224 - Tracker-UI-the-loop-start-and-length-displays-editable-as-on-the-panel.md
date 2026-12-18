@@ -5,6 +5,7 @@ status: To Do
 assignee:
   - '@agent-worker'
 created_date: '2026-12-17T23:54:11Z'
+updated_date: '2026-12-18T23:29:13Z'
 labels:
   - ui
 milestone: m-5
@@ -57,4 +58,11 @@ The user (2026-12-17) wants the tracker window (ORB-TKR) to let them change the 
 - [ ] #2 A change from the tracker shows on the panel and reaches the player on the same frame, and a change from the panel shows in the tracker; the song is marked modified as from the panel (tests through the app)
 - [ ] #3 In pattern mode the tracker's loop displays behave as the panel's do (test)
 - [ ] #4 The displays scale with the tracker's zoom (task-223) and docs describe them
+- [ ] #5 The tracker has no LED and no LOOP START LEN caption over its loop displays; a Loop lever with its LED like the panel's sits at their right, and toggling it from either window shows in the other, reaches the player and marks the song modified (tests through the app)
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Added by the supervisor from the user's request of 2026-12-18: the green LED and the "LOOP START  LEN" caption above the tracker's loop display look wrong. Replace them: no LED and no caption over the displays. Instead, at the right of the two displays, a Loop lever like the panel's original transport.loop switch (the small toggle with its LED, the control id transport.loop, Slash key), drawn with the panel's own art and behavior. Clicking it turns Loop on and off exactly like the panel's switch: the panel's lever follows on the same frame, the player gets it, and the song is marked modified. Each display keeps a small label like the panel's (Start, Length) only if the panel has one.
+<!-- SECTION:NOTES:END -->
