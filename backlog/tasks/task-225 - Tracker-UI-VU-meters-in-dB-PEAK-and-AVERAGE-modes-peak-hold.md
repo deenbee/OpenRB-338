@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@agent-worker'
 created_date: '2026-12-17T23:57:20Z'
-updated_date: '2026-12-17T23:57:39Z'
+updated_date: '2026-12-18T23:52:45Z'
 labels:
   - ui
 milestone: m-5
@@ -68,6 +68,7 @@ The user (2026-12-17) finds that the tracker's VU meters barely move and often s
 - [ ] #5 The bars scale with the tracker's zoom (task-223); docs describe the scale and the hold
 - [ ] #6 A PEAK / AVG switch beside the VU checkbox: PEAK as described, AVG with about 300 ms averaging on the same dB scale; both keep the peak hold (tests of both ballistics)
 - [ ] #7 The mode is stored as tracker_vu_mode in ui.toml and restored at start; missing or bad gives peak (test)
+- [ ] #8 With a machine switched off (each of the four) or its mixer level at 0, the tracker lights none of its meters, LEDs or holds while playing (tests through the app)
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -77,4 +78,6 @@ Added by the supervisor from the user's answer (2026-12-17, "agrega promedio y m
 - PEAK: the behavior in the description (dB scale, the shown level rises at once and falls at about 20 dB/s, peak-hold mark).
 - AVG: the same dB scale with VU-like ballistics, slower and averaged. The meter byte is a decaying peak, not the signal, so the average is computed from it: an integration of about 300 ms toward the level, both rising and falling. Do not add an engine or audio-thread RMS for this. Say in the docs that AVG is an average of the channel's meter, not a true RMS. Keep the peak-hold mark in both modes.
 - The mode is a visual preference: store it in ui.toml as tracker_vu_mode (peak or avg; missing or bad gives peak), as task-215 allows for visual preferences.
+
+Bug added by the supervisor from the user's report of 2026-12-18: with the TR-909 switched off, the tracker's meters for it still light. Likely causes, to confirm: (a) drum_led (crates/orb-ui/src/tracker.rs about line 417) returns meters[r].max(1) on any hit of the playing step, so a drum LED shows at least the first green while the machine is off; (b) the PAT bar takes mixer{r+1}.meter, which may not be 0 for a channel that is off (the engine's meter uses T[level] with level 0 when the channel is off, crates/orb-engine/src/frame/mod.rs about line 999; check what T[0] is), or the byte is stale. Check the same for the TB-303s and the TR-808, and for the mixer channel's own mute (level 0). Fix so a machine that is off (or silent) lights nothing in the tracker, in both PEAK and AVG and for the hold.
 <!-- SECTION:NOTES:END -->
