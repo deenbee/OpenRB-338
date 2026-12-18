@@ -1,5 +1,5 @@
 //! The ORB-ClassComp unit's front: a stereo compressor laid out after the classic mastering
-//! rack compressors. Left to right: the scribble strip, INPUT GAIN, THRESHOLD with SOFT KNEE,
+//! rack compressors. Left to right: the unit's name, INPUT GAIN, THRESHOLD with SOFT KNEE,
 //! RATIO (1:1 to ∞:1, its scale printed around the knob), the GAIN reduction meter, the
 //! SIDECHAIN (the key: MIX, or the whole 808 or 909 channel; the ACTIVE light while a drum
 //! machine is the key; HPF, the key filter; SOLO, listen to the key), ATTACK, RELEASE with
@@ -82,9 +82,10 @@ fn divider(ui: &mut Ui, h: f32) {
     );
 }
 
-/// The scribble strip: the unit's name printed over it and a strip of white tape for the
-/// user's name for it.
-fn scribble_strip(ui: &mut Ui) {
+/// The unit's name: "ClassComp" in large type over the two lines of its kind. The 104 x 22
+/// space under them is left empty, as the tape it held was, so the other controls keep their
+/// places.
+fn unit_name(ui: &mut Ui) {
     ui.vertical(|ui| {
         ui.add_space(6.0);
         ui.label(
@@ -96,21 +97,7 @@ fn scribble_strip(ui: &mut Ui) {
         ui.label(RichText::new("STEREO COMPRESSOR").size(8.5).color(LABEL));
         ui.label(RichText::new("WITH SIDECHAIN").size(8.5).color(LABEL));
         ui.add_space(6.0);
-        let (r, _) = ui.allocate_exact_size(vec2(104.0, 22.0), Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(
-            r.translate(vec2(0.5, 1.0)),
-            1.0,
-            Color32::from_black_alpha(90),
-        );
-        p.rect_filled(r, 1.0, Color32::from_rgb(0xec, 0xe8, 0xdc));
-        p.text(
-            r.center(),
-            Align2::CENTER_CENTER,
-            "ORB COMP 1",
-            FontId::monospace(11.0),
-            Color32::from_rgb(0x2a, 0x2a, 0x30),
-        );
+        let _ = ui.allocate_exact_size(vec2(104.0, 22.0), Sense::hover());
     });
 }
 
@@ -233,7 +220,7 @@ pub(super) fn classcomp_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) ->
         let mut changed = false;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            scribble_strip(ui);
+            unit_name(ui);
             divider(ui, CELL.y + 26.0);
             let spec = Spec::lin("INPUT GAIN", -12.0, 12.0, 0.0, db_fmt);
             changed |= knob(ui, &spec, &mut c.input_db, None, false);
