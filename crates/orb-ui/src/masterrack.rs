@@ -33,9 +33,11 @@ mod live;
 mod patch;
 mod plate;
 mod rotary;
-mod zoom;
 
 use plate::{Plate, numbered};
+
+// the ZOOM's range and steps, shared with ORB-TKR (task-223)
+use crate::zoom::{self, ZOOM_MAX, ZOOM_MIN, clamp_zoom, zoom_step};
 
 use crate::app::{paint_part, paint_part_rotated};
 use crate::settings::RackTexture;
@@ -1658,27 +1660,6 @@ const WINDOW_H: f32 = 780.0;
 const WINDOW_MIN_H: f32 = 420.0;
 /// The window's least width: the top bar fits at any zoom.
 const WINDOW_MIN_W: f32 = 600.0;
-/// The rack's least and greatest zoom (the top bar's ZOOM).
-pub const ZOOM_MIN: f32 = 0.75;
-pub const ZOOM_MAX: f32 = 1.5;
-
-/// The step of the top bar's − and + buttons.
-const ZOOM_STEP: f32 = 0.25;
-
-/// The zoom one − (`dir` -1) or + (1) step from `z`, on the grid of [`ZOOM_STEP`]s.
-fn zoom_step(z: f32, dir: f32) -> f32 {
-    let k = (z / ZOOM_STEP).round() + dir;
-    clamp_zoom(k * ZOOM_STEP)
-}
-
-/// `z` as a zoom the rack takes: within [`ZOOM_MIN`]..=[`ZOOM_MAX`], 1 for no number.
-pub fn clamp_zoom(z: f32) -> f32 {
-    if z.is_finite() {
-        z.clamp(ZOOM_MIN, ZOOM_MAX)
-    } else {
-        1.0
-    }
-}
 /// How far left of the panel's center the window first opens, in points: centered exactly, it
 /// would sit too squarely on the panel.
 pub const WINDOW_LEFT_OF_CENTER: f32 = 38.0;
@@ -2921,20 +2902,6 @@ mod tests {
     use orb_engine::master_rack::{ModuleKind, ModuleRef};
 
     use super::*;
-
-    /// − and + walk 0.75x to 1.5x in quarter steps, stop at the ends, and snap a stored zoom
-    /// off the grid onto it.
-    #[test]
-    fn zoom_buttons_step_by_a_quarter() {
-        assert_eq!(zoom_step(1.0, 1.0), 1.25);
-        assert_eq!(zoom_step(1.0, -1.0), 0.75);
-        assert_eq!(zoom_step(1.5, 1.0), 1.5);
-        assert_eq!(zoom_step(0.75, -1.0), 0.75);
-        assert_eq!(zoom_step(1.1, 1.0), 1.25);
-        assert_eq!(clamp_zoom(f32::NAN), 1.0);
-        assert_eq!(clamp_zoom(9.0), 1.5);
-        assert_eq!(clamp_zoom(0.5), 0.75);
-    }
 
     #[test]
     fn the_factory_presets_are_in_range_and_the_first_is_the_bypass() {

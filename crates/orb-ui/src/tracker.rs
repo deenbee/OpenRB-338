@@ -18,6 +18,11 @@
 //!
 //! An edit of a step changes the pattern that row plays, wherever the song plays it, as in the
 //! original; an automation value replaces the events of its controller in that row's 48 ticks.
+//!
+//! The toolbar's ZOOM (task-223; Ctrl + mouse wheel too; the setting `tracker_zoom`) sizes the
+//! position strip and the grid from 0.75x to 1.5x in the Master Rack's steps
+//! ([`crate::zoom`]): each is laid out at 1x in a layer egui scales, with its text laid out
+//! again at the size on the screen; the toolbar stays at 1x, as the rack's top bar does.
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
@@ -35,6 +40,7 @@ use crate::link::ROW_DEVICES;
 use crate::model::{BAR, Event, Step303};
 use crate::palette::{AMBER, INK, INK_DIM};
 use crate::tb303_editor::{pitch_name, step_to_pitch};
+use crate::zoom::{ZOOM_MAX, ZOOM_MIN, clamp_zoom, zoom_step};
 
 /// The ticks of a row: a sixteenth.
 pub const STEP_TICKS: i32 = BAR / 16;
@@ -174,6 +180,14 @@ pub struct Tracker {
     pub pinned: HashSet<ColKey>,
     /// The grid has the keyboard: the panel's keys are off.
     pub has_keys: bool,
+    /// The zoom of the position strip and the grid, [`ZOOM_MIN`] to [`ZOOM_MAX`] (the toolbar's
+    /// ZOOM; the setting `tracker_zoom`).
+    pub zoom: f32,
+    /// Ctrl + mouse wheel over the window: the log of the zoom asked for and not yet stepped.
+    wheel: f32,
+    /// The grid's zoom and scroll offset as last drawn: a new zoom scales the offset, so the
+    /// same rows stay in sight.
+    scrolled: Option<(f32, egui::Vec2)>,
     /// The digits typed into an automation cell: (column, row, value).
     typed: Option<(ColKey, i32, u16)>,
     /// The pattern letter typed in a PAT column: (row, bank 0..=3).
@@ -203,6 +217,9 @@ impl Default for Tracker {
             fullscreen: false,
             pinned: HashSet::new(),
             has_keys: false,
+            zoom: 1.0,
+            wheel: 0.0,
+            scrolled: None,
             typed: None,
             letter: None,
             scroll_to_cursor: false,
@@ -822,37 +839,53 @@ impl App {
                 .min_size(vec2(640.0, 360.0))
                 .resizable(true)
         };
+        t.zoom = clamp_zoom(t.zoom);
         let shown = window.show(ctx, |ui| {
             crate::wood::cheeks(ui, |ui| {
                 toolbar(ui, &mut t, &sheet);
                 let readout = Readout::of(&self.panel.transport);
                 // both draw through the app, one after the other
                 let app = std::cell::RefCell::new(&mut *self);
-                position_strip(
-                    ui,
-                    &mut t,
-                    readout,
-                    |ui, lit| {
-                        app.borrow_mut()
-                            .transport_bar_control_lit(ui, ("orb_tkr", serial), lit)
-                    },
-                    |ui| {
-                        app.borrow_mut()
-                            .transport_buttons(ui, ("orb_tkr", serial), TRANSPORT_SCALE)
-                    },
-                );
+                // the strip and the grid at the zoom (task-223); the toolbar stays at 1x
+                zoomed_strip(ui, t.zoom, serial, |ui| {
+                    position_strip(
+                        ui,
+                        &mut t,
+                        readout,
+                        |ui, lit| {
+                            app.borrow_mut()
+                                .transport_bar_control_lit(ui, ("orb_tkr", serial), lit)
+                        },
+                        |ui| {
+                            app.borrow_mut().transport_buttons(
+                                ui,
+                                ("orb_tkr", serial),
+                                TRANSPORT_SCALE,
+                            )
+                        },
+                    );
+                });
                 grid(ui, &mut t, &sheet, &mut edits);
             })
         });
-        // a press outside the window takes the keyboard back to the panel
         if let Some(shown) = shown {
             let r = shown.response.rect;
+            // a press outside the window takes the keyboard back to the panel
             let outside = ctx.input(|i| {
                 i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.contains(p))
             });
             if outside {
                 ctx.memory_mut(|m| m.surrender_focus(t.grid_id()));
                 t.has_keys = false;
+            }
+            // Ctrl + mouse wheel over the window steps the zoom
+            let over = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| {
+                r.contains(p) && ctx.layer_id_at(p) == Some(shown.response.layer_id)
+            });
+            if over {
+                wheel_zoom(&mut t, ctx.input(|i| i.zoom_delta()));
+            } else {
+                t.wheel = 0.0;
             }
         }
         if !open {
@@ -972,13 +1005,119 @@ impl App {
     }
 }
 
+// ---- the zoom (task-223) ----------------------------------------------------------------------
+
+/// How much Ctrl + mouse wheel steps the zoom by one step: the log of egui's zoom delta (one
+/// notch of a wheel is 0.2: 40 points at its 1/200 per point), so a notch is a step.
+const WHEEL_STEP: f32 = 0.15;
+
+/// Ctrl + mouse wheel over the window: egui's `zoom_delta` of the frame, gathered until it makes
+/// a step of the ZOOM.
+fn wheel_zoom(t: &mut Tracker, delta: f32) {
+    if !(delta.is_finite() && delta > 0.0) || delta == 1.0 {
+        return;
+    }
+    t.wheel += delta.ln();
+    if t.wheel.abs() >= WHEEL_STEP {
+        t.zoom = zoom_step(t.zoom, t.wheel.signum());
+        t.wheel = 0.0;
+    }
+}
+
+/// A child of `ui` laid out at its 1x size `size` in the layer `id`, above `ui`'s, that egui
+/// scales by `zoom` with its corner at `at` (on a physical pixel): its graphics and the
+/// pointer alike, as the Master Rack zooms (task-209). The parts' textures in it are rasterized
+/// at their size on the screen (`app::layer_pixels_per_point`); [`sharp_text`] lays its text
+/// out again at that size. Gives the child and the layer's transform to the window.
+fn zoomed_child(
+    ui: &mut Ui,
+    id: Id,
+    at: egui::Pos2,
+    size: egui::Vec2,
+    zoom: f32,
+) -> (Ui, egui::emath::TSTransform) {
+    let layer = egui::LayerId::new(ui.layer_id().order, id);
+    ui.ctx().set_sublayer(ui.layer_id(), layer);
+    let origin = egui::emath::GuiRounding::round_to_pixels(at, ui.pixels_per_point());
+    let to_window = egui::emath::TSTransform::new(origin.to_vec2(), zoom);
+    ui.ctx().set_transform_layer(layer, to_window);
+    let mut inner = ui.new_child(
+        egui::UiBuilder::new()
+            .layer_id(layer)
+            .max_rect(Rect::from_min_size(pos2(0.0, 0.0), size)),
+    );
+    inner.set_clip_rect(to_window.inverse() * ui.clip_rect());
+    (inner, to_window)
+}
+
+/// The text of the zoomed layer `ui` laid out again at its size on the screen (glyphs one atlas
+/// texel per physical pixel); nothing to do at 1x.
+fn sharp_text(ui: &Ui, zoom: f32) {
+    if (zoom - 1.0).abs() > 1e-3 {
+        crate::zoom::sharp_text(ui.ctx(), ui.layer_id(), zoom);
+    }
+}
+
+/// The position strip at `zoom`: `add` lays it out at its 1x size, in the width `ui` has
+/// divided by the zoom, in a zoomed layer ([`zoomed_child`]); `ui` gives it its height at the
+/// zoom (as last drawn: a change of it draws the frame again).
+fn zoomed_strip(ui: &mut Ui, zoom: f32, serial: u32, add: impl FnOnce(&mut Ui)) {
+    let id = Id::unique(("orb_tkr_strip_zoom", serial));
+    let height: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height * zoom), Sense::hover());
+    let size = vec2(width / zoom, f32::INFINITY);
+    let (mut inner, _) = zoomed_child(ui, id, rect.min, size, zoom);
+    add(&mut inner);
+    sharp_text(&inner, zoom);
+    let drawn = inner.min_rect().height();
+    if (drawn - height).abs() > 0.01 {
+        ui.data_mut(|d| d.insert_temp(id, drawn));
+        ui.ctx()
+            .request_discard("ORB-TKR: the zoomed strip's height");
+    }
+}
+
+/// The toolbar's ZOOM, as the Master Rack's top bar has it: −, the zoom (a click: 1x) and +.
+fn zoom_control(ui: &mut Ui, t: &mut Tracker) {
+    ui.label(RichText::new("ZOOM").size(10.0).color(INK_DIM));
+    // buttons, not a slider: a slider's value field would take the focus on Tab
+    let out = egui::Button::new(RichText::new("−").size(13.0)).min_size(vec2(24.0, 20.0));
+    if ui
+        .add_enabled(t.zoom > ZOOM_MIN + 1e-3, out)
+        .on_hover_text("Zoom out (Ctrl + mouse wheel)")
+        .clicked()
+    {
+        t.zoom = zoom_step(t.zoom, -1.0);
+    }
+    let value = RichText::new(format!("{:.2}x", t.zoom))
+        .size(11.0)
+        .color(INK);
+    if ui
+        .add(egui::Label::new(value).sense(Sense::click()))
+        .on_hover_text("The size of the displays and the grid, 0.75x to 1.5x (click: 1x)")
+        .clicked()
+    {
+        t.zoom = 1.0;
+    }
+    let zin = egui::Button::new(RichText::new("+").size(13.0)).min_size(vec2(24.0, 20.0));
+    if ui
+        .add_enabled(t.zoom < ZOOM_MAX - 1e-3, zin)
+        .on_hover_text("Zoom in (Ctrl + mouse wheel)")
+        .clicked()
+    {
+        t.zoom = zoom_step(t.zoom, 1.0);
+    }
+}
+
 // ---- the window's parts ---------------------------------------------------------------------
 
 /// The toolbar: the view, the entry settings and the options, the song view's pages and the
 /// cursor's place.
 fn toolbar(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet) {
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    // wrapped: a narrow window takes the rest to a second line rather than cutting it off
+    ui.horizontal_wrapped(|ui| {
         ui.label(
             RichText::new("ORB-TKR")
                 .monospace()
@@ -1038,6 +1177,8 @@ fn toolbar(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet) {
              Space toggles   ·   0..9 values   ·   A..D + 1..8 patterns\n\
              + / - steps   ·   Tab next device",
             );
+        ui.separator();
+        zoom_control(ui, t);
     });
     if sheet.song {
         page_bar(ui, t, sheet);
@@ -1232,7 +1373,8 @@ fn lcd_box_pair(ui: &mut Ui, caption: &str, (a, b): (&str, &str), dim: bool, gap
 /// The strip under the toolbar: the panel's song position display with its arrows (`song_pos`),
 /// then read-only displays: the position to the tick beside the time, the tempo and the loop; at
 /// the right end the transport's four buttons side by side as on the panel (`transport`) and the
-/// window's size.
+/// window's size. When the room right of the displays is less than that right end needs (a
+/// narrow window, or a high zoom), the right end goes to a line of its own under them.
 fn position_strip(
     ui: &mut Ui,
     t: &mut Tracker,
@@ -1240,6 +1382,20 @@ fn position_strip(
     song_pos: impl FnOnce(&mut Ui, bool),
     transport: impl FnOnce(&mut Ui),
 ) {
+    // the right end's width, as last drawn
+    let right_id = ui.make_persistent_id("orb_tkr_strip_right");
+    let right_w: f32 = ui.data(|d| d.get_temp(right_id)).unwrap_or(0.0);
+    let mut transport = Some(transport);
+    fn right_end(ui: &mut Ui, t: &mut Tracker, id: Id, transport: Option<impl FnOnce(&mut Ui)>) {
+        let Some(transport) = transport else {
+            return;
+        };
+        let layout = egui::Layout::right_to_left(Align::Center);
+        let w = ui
+            .with_layout(layout, |ui| strip_right_end(ui, t, transport))
+            .inner;
+        ui.data_mut(|d| d.insert_temp(id, w));
+    }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
         ui.vertical(|ui| {
@@ -1279,24 +1435,44 @@ fn position_strip(
                 "The loop's first bar and its length in bars (Loop off: the LED is dark)"
             });
         });
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                transport(ui);
-            });
-            ui.add_space(6.0);
-            ui.toggle_value(&mut t.fullscreen, "Full screen")
-                .on_hover_text("The tracker fills the screen; Esc leaves full screen");
-            if t.fullscreen {
-                ui.add_enabled(false, egui::Button::selectable(true, "Maximize"));
-            } else {
-                ui.toggle_value(&mut t.maximized, "Maximize")
-                    .on_hover_text("The tracker fills the window");
+        let room = ui.available_width();
+        if room >= right_w {
+            right_end(ui, t, right_id, transport.take());
+            // it grew past the room (the window narrowed, or the first frame): this frame is
+            // drawn again with the right end on its own line, not shown overlapping
+            let drawn: f32 = ui.data(|d| d.get_temp(right_id)).unwrap_or(0.0);
+            if drawn > room + 0.5 {
+                ui.ctx()
+                    .request_discard("ORB-TKR: the strip's right end wraps");
             }
-        });
+        }
     });
+    // too narrow: the right end on a line of its own, still at the right
+    if transport.is_some() {
+        ui.horizontal(|ui| right_end(ui, t, right_id, transport.take()));
+    }
     ui.add_space(3.0);
+}
+
+/// The position strip's right end, laid right to left: the transport's buttons, Full screen
+/// and Maximize. Returns its width.
+fn strip_right_end(ui: &mut Ui, t: &mut Tracker, transport: impl FnOnce(&mut Ui)) -> f32 {
+    let right = ui.cursor().max.x;
+    ui.spacing_mut().item_spacing.x = 4.0;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        transport(ui);
+    });
+    ui.add_space(6.0);
+    ui.toggle_value(&mut t.fullscreen, "Full screen")
+        .on_hover_text("The tracker fills the screen; Esc leaves full screen");
+    if t.fullscreen {
+        ui.add_enabled(false, egui::Button::selectable(true, "Maximize"));
+    } else {
+        ui.toggle_value(&mut t.maximized, "Maximize")
+            .on_hover_text("The tracker fills the window");
+    }
+    right - ui.min_rect().min.x
 }
 
 /// Song view: the bars of a page (4, 8, 16 or All) and, while the transport is stopped, the
@@ -1354,7 +1530,12 @@ fn page_bar(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet) {
     });
 }
 
+/// The grid at the tracker's zoom: its scroll area is the window's, at the size on the screen
+/// (so the wheel and the scroll bars are egui's own), and holds the grid laid out at 1x in a
+/// zoomed layer ([`zoomed_child`]) that follows the scrolling; what the grid asks to bring in
+/// sight is taken to the window's coordinates first.
 fn grid(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet, edits: &mut Vec<Edit>) {
+    let zoom = t.zoom;
     let font = FontId::monospace(FONT);
     let cw = ui
         .painter()
@@ -1373,137 +1554,167 @@ fn grid(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet, edits: &mut Vec<Edit>) {
     let (lo, hi) = page_range(t, sheet);
     t.row = t.row.clamp(lo, hi - 1);
     let total = vec2(total_w, HEAD_H + (hi - lo) as f32 * ROW_H);
-    egui::ScrollArea::both()
+    let mut area = egui::ScrollArea::both()
         .id_salt(("orb_tkr_scroll", t.serial))
-        .auto_shrink([false, false])
-        .show_viewport(ui, |ui, viewport| {
-            let (rect, _) = ui.allocate_exact_size(total, Sense::hover());
-            let resp = ui.interact(rect, t.grid_id(), Sense::click());
-            let vis = viewport.translate(rect.min.to_vec2());
-            // where row 0 would be: the page's first row is at the top
-            let o = rect.min - vec2(0.0, lo as f32 * ROW_H);
-            let col_at = |x: f32| {
-                cols.iter()
-                    .position(|c| (c.x..c.x + c.w).contains(&(x - o.x)))
-            };
+        .auto_shrink([false, false]);
+    // a new zoom: the offset scaled with it, so the same rows stay at the top, and the cursor
+    // brought back in sight if that leaves it out
+    if let Some((was, offset)) = t.scrolled.filter(|(was, _)| *was != zoom) {
+        area = area.scroll_offset(offset * (zoom / was));
+        t.scroll_to_cursor = true;
+    }
+    let layer = Id::unique(("orb_tkr_grid_zoom", t.serial));
+    // solid scroll bars, in a room of their own beside the rows: the zoomed layer is drawn
+    // above the window's, where egui paints the bars, so floating bars (egui's default, laid
+    // over the content) would be under the rows (task-223 review); at the zoom, as the rows
+    let style = ui.spacing().scroll;
+    let mut bars = egui::style::ScrollStyle::solid();
+    bars.bar_width *= zoom;
+    bars.bar_inner_margin *= zoom;
+    bars.bar_outer_margin *= zoom;
+    bars.handle_min_length *= zoom;
+    ui.spacing_mut().scroll = bars;
+    let shown = area.show_viewport(ui, |ui, viewport| {
+        let (outer, _) = ui.allocate_exact_size(total * zoom, Sense::hover());
+        let (mut inner, to_window) = zoomed_child(ui, layer, outer.min, total, zoom);
+        let ui = &mut inner;
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), total);
+        let resp = ui.interact(rect, t.grid_id(), Sense::click());
+        // the viewport in the layer: it is the content's, at the zoom
+        let vis = Rect::from_min_max(
+            pos2(viewport.min.x / zoom, viewport.min.y / zoom),
+            pos2(viewport.max.x / zoom, viewport.max.y / zoom),
+        );
+        // where row 0 would be: the page's first row is at the top
+        let o = rect.min - vec2(0.0, lo as f32 * ROW_H);
+        let col_at = |x: f32| {
+            cols.iter()
+                .position(|c| (c.x..c.x + c.w).contains(&(x - o.x)))
+        };
 
-            // ---- the pointer
-            if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.clicked()) {
-                resp.request_focus();
-                if p.y < vis.min.y + HEAD_H {
-                    if let Some(i) = col_at(p.x).filter(|_| p.x > vis.min.x + ROWNUM_W) {
-                        let key = cols[i].key;
-                        if key.collapsible() && !t.pinned.remove(&key) {
-                            t.pinned.insert(key);
-                        }
+        // ---- the pointer
+        if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.clicked()) {
+            resp.request_focus();
+            if p.y < vis.min.y + HEAD_H {
+                if let Some(i) = col_at(p.x).filter(|_| p.x > vis.min.x + ROWNUM_W) {
+                    let key = cols[i].key;
+                    if key.collapsible() && !t.pinned.remove(&key) {
+                        t.pinned.insert(key);
                     }
-                } else {
-                    let row = ((p.y - o.y - HEAD_H) / ROW_H).floor() as i32;
-                    t.row = row.clamp(lo, hi - 1);
-                    if let Some(i) = col_at(p.x).filter(|_| p.x > vis.min.x + ROWNUM_W) {
-                        let c = &cols[i];
-                        t.col = c.key;
-                        t.sub = match c.key {
-                            ColKey::Synth(_) => {
-                                let ch = ((p.x - o.x - c.x - 5.0) / cw).floor();
-                                if ch >= 5.0 {
-                                    2
-                                } else if ch >= 4.0 {
-                                    1
-                                } else {
-                                    0
-                                }
-                            }
-                            _ => 0,
-                        };
-                    }
-                    t.typed = None;
-                    t.letter = None;
-                }
-            }
-            if resp.double_clicked() {
-                toggle(t, sheet, edits);
-            }
-            if resp.has_focus() {
-                ui.memory_mut(|m| {
-                    m.set_focus_lock_filter(
-                        resp.id,
-                        egui::EventFilter {
-                            tab: true,
-                            horizontal_arrows: true,
-                            vertical_arrows: true,
-                            escape: false,
-                        },
-                    )
-                });
-                keyboard(ui, t, sheet, &cols, &groups, edits);
-            }
-            t.has_keys = resp.has_focus();
-
-            // ---- scrolling
-            let row_rect = |row: i32| {
-                Rect::from_min_size(
-                    pos2(o.x, o.y + HEAD_H + row as f32 * ROW_H),
-                    vec2(total_w, ROW_H),
-                )
-            };
-            if t.scroll_to_cursor {
-                t.scroll_to_cursor = false;
-                if let Some(c) = cols.iter().find(|c| c.key == t.col) {
-                    let r = row_rect(t.row);
-                    let cell = Rect::from_min_max(
-                        pos2(o.x + c.x - ROWNUM_W - 4.0, r.min.y - HEAD_H),
-                        pos2(o.x + c.x + c.w + 4.0, r.max.y + ROW_H),
-                    );
-                    ui.scroll_to_rect(cell, None);
-                }
-            }
-            if let Some(play) = sheet.play_row.filter(|_| t.follow && sheet.playing) {
-                if t.followed_row != Some(play) {
-                    t.followed_row = Some(play);
-                    let r = row_rect(play);
-                    let r = Rect::from_min_max(
-                        pos2(vis.min.x, r.min.y - HEAD_H),
-                        pos2(vis.min.x + 1.0, r.max.y),
-                    );
-                    ui.scroll_to_rect(r, Some(Align::Center));
                 }
             } else {
-                t.followed_row = None;
-            }
-
-            paint(ui, t, sheet, &cols, &groups, o, vis, (lo, hi), cw, &font);
-            if let Some(p) = resp.hover_pos().filter(|p| p.y < vis.min.y + HEAD_H)
-                && let Some(i) = col_at(p.x).filter(|_| p.x > vis.min.x + ROWNUM_W)
-            {
-                let c = &cols[i];
-                let tip = match c.key {
-                    ColKey::Pat(r) => format!("{} pattern", ROW_DEVICES[r].name()),
-                    ColKey::Synth(s) => format!("{} notes, accent, slide", ROW_DEVICES[s].name()),
-                    ColKey::Drum(r, inst) => format!(
-                        "{} {}",
-                        ROW_DEVICES[r].name(),
-                        if r == 2 {
-                            rbs::TR808_COLUMNS[inst]
-                        } else {
-                            rbs::TR909_COLUMNS[inst]
+                let row = ((p.y - o.y - HEAD_H) / ROW_H).floor() as i32;
+                t.row = row.clamp(lo, hi - 1);
+                if let Some(i) = col_at(p.x).filter(|_| p.x > vis.min.x + ROWNUM_W) {
+                    let c = &cols[i];
+                    t.col = c.key;
+                    t.sub = match c.key {
+                        ColKey::Synth(_) => {
+                            let ch = ((p.x - o.x - c.x - 5.0) / cw).floor();
+                            if ch >= 5.0 {
+                                2
+                            } else if ch >= 4.0 {
+                                1
+                            } else {
+                                0
+                            }
                         }
-                    ),
-                    ColKey::Auto(track, ctrl) => format!(
-                        "{} {}",
-                        Device::from_id(track as u8).map_or("?", |d| d.name()),
-                        rbs::controller_name(track, ctrl)
-                            .unwrap_or_else(|| format!("controller {ctrl}"))
-                    ),
-                };
-                let tip = if c.key.collapsible() {
-                    format!("{tip}\nClick to keep it open")
-                } else {
-                    tip
-                };
-                resp.on_hover_text(tip);
+                        _ => 0,
+                    };
+                }
+                t.typed = None;
+                t.letter = None;
             }
-        });
+        }
+        if resp.double_clicked() {
+            toggle(t, sheet, edits);
+        }
+        if resp.has_focus() {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    resp.id,
+                    egui::EventFilter {
+                        tab: true,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: false,
+                    },
+                )
+            });
+            keyboard(ui, t, sheet, &cols, &groups, edits);
+        }
+        t.has_keys = resp.has_focus();
+
+        // ---- scrolling
+        let row_rect = |row: i32| {
+            Rect::from_min_size(
+                pos2(o.x, o.y + HEAD_H + row as f32 * ROW_H),
+                vec2(total_w, ROW_H),
+            )
+        };
+        // not in a pass egui draws again (the zoomed strip's height changed): the rows'
+        // places are the next pass's
+        let settled = !ui.ctx().will_discard();
+        if t.scroll_to_cursor && settled {
+            t.scroll_to_cursor = false;
+            if let Some(c) = cols.iter().find(|c| c.key == t.col) {
+                let r = row_rect(t.row);
+                let cell = Rect::from_min_max(
+                    pos2(o.x + c.x - ROWNUM_W - 4.0, r.min.y - HEAD_H),
+                    pos2(o.x + c.x + c.w + 4.0, r.max.y + ROW_H),
+                );
+                ui.scroll_to_rect(to_window * cell, None);
+            }
+        }
+        if let Some(play) = sheet.play_row.filter(|_| t.follow && sheet.playing) {
+            if t.followed_row != Some(play) && settled {
+                t.followed_row = Some(play);
+                let r = row_rect(play);
+                let r = Rect::from_min_max(
+                    pos2(vis.min.x, r.min.y - HEAD_H),
+                    pos2(vis.min.x + 1.0, r.max.y),
+                );
+                ui.scroll_to_rect(to_window * r, Some(Align::Center));
+            }
+        } else {
+            t.followed_row = None;
+        }
+
+        paint(ui, t, sheet, &cols, &groups, o, vis, (lo, hi), cw, &font);
+        if let Some(p) = resp.hover_pos().filter(|p| p.y < vis.min.y + HEAD_H)
+            && let Some(i) = col_at(p.x).filter(|_| p.x > vis.min.x + ROWNUM_W)
+        {
+            let c = &cols[i];
+            let tip = match c.key {
+                ColKey::Pat(r) => format!("{} pattern", ROW_DEVICES[r].name()),
+                ColKey::Synth(s) => format!("{} notes, accent, slide", ROW_DEVICES[s].name()),
+                ColKey::Drum(r, inst) => format!(
+                    "{} {}",
+                    ROW_DEVICES[r].name(),
+                    if r == 2 {
+                        rbs::TR808_COLUMNS[inst]
+                    } else {
+                        rbs::TR909_COLUMNS[inst]
+                    }
+                ),
+                ColKey::Auto(track, ctrl) => format!(
+                    "{} {}",
+                    Device::from_id(track as u8).map_or("?", |d| d.name()),
+                    rbs::controller_name(track, ctrl)
+                        .unwrap_or_else(|| format!("controller {ctrl}"))
+                ),
+            };
+            let tip = if c.key.collapsible() {
+                format!("{tip}\nClick to keep it open")
+            } else {
+                tip
+            };
+            resp.on_hover_text(tip);
+        }
+        sharp_text(ui, zoom);
+    });
+    ui.spacing_mut().scroll = style;
+    t.scrolled = Some((zoom, shown.state.clamped_offset()));
 }
 
 /// Space and a double click: toggles what is under the cursor.
@@ -2613,5 +2824,733 @@ mod tests {
         pattern.song = false;
         t.row = 3;
         assert_eq!(page_range(&t, &pattern), (0, 16));
+    }
+
+    // ---- the zoom (task-223) ------------------------------------------------------------------
+
+    /// The zooms the tests take: the ZOOM's ends and 1x.
+    const ZOOMS: [f32; 3] = [0.75, 1.0, 1.5];
+    /// Where the zoomed part of the window is on the screen in the tests.
+    const AT: egui::Pos2 = pos2(50.0, 40.0);
+
+    /// A song of `bars` bars with patterns to show: every TB-303 step a note, the 808's BD on
+    /// the beats, and one automation track.
+    fn full_sheet(bars: i32, playing: bool, play_row: Option<i32>) -> Sheet {
+        let mut sheet = song_sheet(bars, playing, play_row);
+        let note = Step303 {
+            rest: false,
+            note: 5,
+            ..Step303::default()
+        };
+        sheet.synth = [vec![[note; 16]; 32], vec![[Step303::default(); 16]; 32]];
+        let mut drums = vec![0u8; 194 * 32];
+        for step in (0..16).step_by(4) {
+            drums[2 + 12 * step + 1] = 1;
+        }
+        sheet.drums = [drums, vec![0u8; 194 * 32]];
+        sheet.auto.insert(
+            (1, 3),
+            vec![TrackEvent {
+                tick: BAR,
+                ctrl: 3,
+                value: 9,
+            }],
+        );
+        sheet
+    }
+
+    /// The position strip (through the app, as in the window) and the grid at `zoom`, in a room
+    /// of `room` points at [`AT`] on the screen, for `frames` frames; `events` go into the last
+    /// one. Gives what the last frame painted, in the screen's coordinates.
+    #[allow(clippy::too_many_arguments)]
+    fn zoom_frames(
+        ctx: &egui::Context,
+        app: &mut App,
+        t: &mut Tracker,
+        sheet: &Sheet,
+        zoom: f32,
+        room: egui::Vec2,
+        frames: usize,
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::Shape> {
+        let shapes = zoom_frames_clipped(ctx, app, t, sheet, zoom, room, frames, events);
+        shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// [`zoom_frames`] with each shape's clip rect.
+    #[allow(clippy::too_many_arguments)]
+    fn zoom_frames_clipped(
+        ctx: &egui::Context,
+        app: &mut App,
+        t: &mut Tracker,
+        sheet: &Sheet,
+        zoom: f32,
+        room: egui::Vec2,
+        frames: usize,
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut shapes = Vec::new();
+        for i in 0..frames {
+            let time = ctx.input(|i| i.time) + 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1500.0, 1100.0))),
+                time: Some(time),
+                events: if i + 1 == frames {
+                    events.clone()
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            };
+            let readout = Readout::of(&app.panel.transport);
+            let app_cell = std::cell::RefCell::new(&mut *app);
+            let mut edits = Vec::new();
+            t.zoom = zoom;
+            let mut out = ctx.run_ui(input, |ui| {
+                // an area, as the window is: the wheel goes to the area under the pointer
+                let area = egui::Area::new(Id::unique("test_tracker"))
+                    .fixed_pos(AT)
+                    .constrain(false)
+                    .fade_in(false);
+                area.show(ui.ctx(), |ui| {
+                    let region = Rect::from_min_size(AT, room);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(region), |ui| {
+                        zoomed_strip(ui, zoom, 1, |ui| {
+                            position_strip(
+                                ui,
+                                t,
+                                readout,
+                                |ui, lit| {
+                                    app_cell
+                                        .borrow_mut()
+                                        .transport_bar_control_lit(ui, "test", lit)
+                                },
+                                |ui| {
+                                    app_cell.borrow_mut().transport_buttons(
+                                        ui,
+                                        "test",
+                                        TRANSPORT_SCALE,
+                                    )
+                                },
+                            );
+                        });
+                        grid(ui, t, sheet, &mut edits);
+                    });
+                });
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        shapes
+    }
+
+    /// An app with the default settings (not the user's file).
+    fn test_app() -> App {
+        App::with_settings(crate::model::Panel::new(), None, Default::default())
+    }
+
+    /// The shapes in painting order, the ones a shape holds in its place.
+    fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
+        let mut all = Vec::new();
+        for s in shapes {
+            match s {
+                egui::Shape::Vec(v) => all.extend(flat(v)),
+                egui::Shape::Noop => {}
+                s => all.push(s),
+            }
+        }
+        all
+    }
+
+    /// The screen rect of the cursor's cell (the CURSOR fill): there is one.
+    #[track_caller]
+    fn cursor_rect(shapes: &[egui::Shape]) -> Rect {
+        let found: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if r.fill == CURSOR => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found.len(), 1, "one cursor: {found:?}");
+        found[0]
+    }
+
+    /// The width of a grid character at 1x, as `grid` measures it.
+    fn char_w(ctx: &egui::Context) -> f32 {
+        ctx.fonts_mut(|f| {
+            f.layout_no_wrap("0".into(), FontId::monospace(FONT), INK)
+                .size()
+                .x
+        })
+    }
+
+    /// The strip and the grid laid out in the same room at 0.75x, 1x and 1.5x (the room on the
+    /// screen times the zoom) paint the same shapes in the same order, each at its 1x place and
+    /// size times the zoom from the zoomed part's corner: the rows, the columns, the head, the
+    /// displays, the transport buttons, the cursor and the text scale together, so nothing
+    /// overlaps or is cut off that is not at 1x. The text is laid out again at its size on the
+    /// screen (sharp, task-209): its font is the 1x font times the zoom.
+    #[test]
+    fn the_strip_and_the_grid_scale_together_at_every_zoom() {
+        let _look = crate::art::LookGuard::take();
+        let sheet = full_sheet(8, false, Some(0));
+        let room = vec2(900.0, 560.0);
+        let mut painted = Vec::new();
+        for zoom in ZOOMS {
+            let ctx = egui::Context::default();
+            let mut app = test_app();
+            let mut t = Tracker {
+                vu: true,
+                ..Tracker::default()
+            };
+            // a half second of frames: the scroll bars open in an animation
+            let shapes = zoom_frames(
+                &ctx,
+                &mut app,
+                &mut t,
+                &sheet,
+                zoom,
+                room * zoom,
+                30,
+                vec![],
+            );
+            // what shows of the strip and the grid: not the scroll bars (the window's, sized by
+            // the zoom but placed by egui's own rounding; `the_scroll_bars_show_above_...`)
+            let visuals = ctx.global_style().visuals.clone();
+            let bar_fills = [visuals.extreme_bg_color, visuals.widgets.inactive.bg_fill];
+            let seen = |s: &egui::Shape| match s {
+                egui::Shape::Rect(r) => {
+                    (r.fill.a() > 0 || r.brush.is_some() || r.stroke.color.a() > 0)
+                        && !(r.brush.is_none() && bar_fills.contains(&r.fill))
+                }
+                egui::Shape::Mesh(m) => m.vertices.iter().any(|v| v.color.a() > 0),
+                _ => true,
+            };
+            painted.push((
+                zoom,
+                flat(shapes).into_iter().filter(seen).collect::<Vec<_>>(),
+            ));
+        }
+        let (_, one) = &painted[1];
+        let texts = one
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::Text(_)))
+            .count();
+        assert!(
+            one.len() > 500 && texts > 200,
+            "{} shapes, {texts} texts",
+            one.len()
+        );
+        let images = |s: &[egui::Shape]| {
+            s.iter()
+                .filter(|s| matches!(s, egui::Shape::Rect(r) if r.brush.is_some()))
+                .count()
+        };
+        // the 30 display cells and arrows, the transport's buttons
+        assert!(images(one) >= 34, "{}", images(one));
+        for (zoom, shapes) in &painted {
+            assert_eq!(shapes.len(), one.len(), "zoom {zoom}: the same shapes");
+            // back to 1x about the zoomed part's corner
+            let back =
+                |r: Rect| Rect::from_min_max(AT + (r.min - AT) / *zoom, AT + (r.max - AT) / *zoom);
+            for (i, (z, s)) in shapes.iter().zip(one).enumerate() {
+                assert_eq!(
+                    std::mem::discriminant(z),
+                    std::mem::discriminant(s),
+                    "zoom {zoom}: shape {i}"
+                );
+                if let (egui::Shape::Text(a), egui::Shape::Text(b)) = (z, s) {
+                    // its 1x place (within a physical pixel: the layers start on one); its
+                    // size within a pixel or two of the 1x layout
+                    let pa = AT + (a.pos - AT) / *zoom;
+                    let off = (pa - b.pos).abs().max_elem();
+                    assert!(
+                        off <= 1.0 / zoom + 0.01,
+                        "zoom {zoom}: {:?}",
+                        b.galley.text()
+                    );
+                    let size = a.galley.size() / *zoom;
+                    assert!(
+                        (size - b.galley.size()).length() < 2.0,
+                        "zoom {zoom}: {:?} {size:?} {:?}",
+                        b.galley.text(),
+                        b.galley.size()
+                    );
+                    for (fa, fb) in a.galley.job.sections.iter().zip(&b.galley.job.sections) {
+                        assert_eq!(
+                            fa.format.font_id.size,
+                            fb.format.font_id.size * zoom,
+                            "zoom {zoom}: the glyphs of {:?} at their size on the screen",
+                            b.galley.text()
+                        );
+                    }
+                    continue;
+                }
+                let (a, b) = (back(z.visual_bounding_rect()), s.visual_bounding_rect());
+                if !b.is_finite() {
+                    // nothing to see (an empty shape)
+                    assert!(!a.is_finite(), "zoom {zoom}: shape {i}");
+                    continue;
+                }
+                // each side within a physical pixel on the screen (the layers start on a
+                // pixel, and the parts' art lands on the pixels of its size)
+                let px = 1.0 / zoom + 0.01;
+                let off = (a.min - b.min).abs().max((a.max - b.max).abs()).max_elem();
+                assert!(off <= px, "zoom {zoom}: shape {i}: {a:?} at 1x is {b:?}");
+            }
+        }
+    }
+
+    /// In the default window's room (its width on the screen, whatever the zoom), the position
+    /// strip's displays, its transport buttons and Maximize and Full screen do not overlap and
+    /// stay inside the room: at 1.5x the right end goes to a line of its own.
+    #[test]
+    fn the_strip_fits_the_default_window_at_every_zoom() {
+        let _look = crate::art::LookGuard::take();
+        let sheet = full_sheet(8, false, None);
+        // the default window's 1120 points, less its margins and the cheeks
+        let room = vec2(1120.0 - 2.0 * (crate::wood::WOOD_W + 8.0) - 12.0, 600.0);
+        for zoom in ZOOMS {
+            let ctx = egui::Context::default();
+            let mut app = test_app();
+            let mut t = Tracker::default();
+            let shapes = flat(zoom_frames(
+                &ctx,
+                &mut app,
+                &mut t,
+                &sheet,
+                zoom,
+                room,
+                3,
+                vec![],
+            ));
+            let images: Vec<Rect> = shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+                    _ => None,
+                })
+                .collect();
+            let (displays, transport) = images.split_at(30);
+            let bound = |rs: &[Rect]| rs.iter().fold(Rect::NOTHING, |a, r| a.union(*r));
+            let buttons: Vec<Rect> = shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Text(t)
+                        if ["Maximize", "Full screen"].contains(&t.galley.text()) =>
+                    {
+                        Some(s.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(buttons.len(), 2, "zoom {zoom}");
+            let right = bound(transport).union(bound(&buttons));
+            for d in displays {
+                assert!(!d.intersects(right), "zoom {zoom}: {d:?} under {right:?}");
+            }
+            // inside the room, the parts' art reaching a little beyond its control (its
+            // bleed; the window has 8 points between the cheeks and the room)
+            let region = Rect::from_min_size(AT, room).expand(3.0);
+            for r in images.iter().chain(&buttons) {
+                assert!(
+                    r.min.x >= region.min.x && r.max.x <= region.max.x,
+                    "zoom {zoom}: {r:?} out of {region:?}"
+                );
+            }
+            // on a line of their own at 1.5x only
+            let own_line = right.min.y > bound(displays).max.y;
+            assert_eq!(own_line, zoom > 1.25, "zoom {zoom}");
+        }
+    }
+
+    /// A click lands on the row, the column and the field under the pointer at every zoom; a
+    /// click on a narrowed column's name opens it.
+    #[test]
+    fn clicks_land_on_the_row_column_and_field_at_every_zoom() {
+        let _look = crate::art::LookGuard::take();
+        let sheet = full_sheet(8, false, None);
+        let room = vec2(900.0, 560.0);
+        for zoom in ZOOMS {
+            let ctx = egui::Context::default();
+            let mut app = test_app();
+            let mut t = Tracker::default();
+            let room = room * zoom;
+            let shapes = flat(zoom_frames(
+                &ctx,
+                &mut app,
+                &mut t,
+                &sheet,
+                zoom,
+                room,
+                3,
+                vec![],
+            ));
+            // the grid's corner on the screen, from the cursor on row 0's note (it starts on
+            // the first TB-303's note: its rect starts 4 points into the cell, 1 down)
+            let cw = char_w(&ctx);
+            let (cols, _, _) = layout(&sheet, &t, cw);
+            let x_of = |k: ColKey| cols.iter().find(|c| c.key == k).unwrap().x;
+            let cursor = cursor_rect(&shapes);
+            let o = cursor.min - vec2(4.0 + x_of(ColKey::Synth(0)), 1.0 + HEAD_H) * zoom;
+            let click = |app: &mut App, t: &mut Tracker, at: egui::Pos2| {
+                let press = |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                for events in [
+                    vec![egui::Event::PointerMoved(at)],
+                    vec![press(true)],
+                    vec![press(false)],
+                ] {
+                    zoom_frames(&ctx, app, t, &sheet, zoom, room, 1, events);
+                }
+            };
+            // row 5 of the second TB-303, on its slide (the sixth character)
+            let x = x_of(ColKey::Synth(1)) + 5.0 + 5.5 * cw;
+            click(&mut app, &mut t, o + vec2(x, HEAD_H + 5.5 * ROW_H) * zoom);
+            assert_eq!(
+                (t.row, t.col, t.sub),
+                (5, ColKey::Synth(1), 2),
+                "zoom {zoom}"
+            );
+            // row 21 of the 808's BD, near the cell's edge
+            let x = x_of(ColKey::Drum(2, 1)) + DRUM_W - 2.0;
+            click(&mut app, &mut t, o + vec2(x, HEAD_H + 21.9 * ROW_H) * zoom);
+            assert_eq!(
+                (t.row, t.col, t.sub),
+                (21, ColKey::Drum(2, 1), 0),
+                "zoom {zoom}"
+            );
+            // the 808's empty SD, narrowed: a click on its name keeps it open
+            let k = ColKey::Drum(2, 2);
+            assert!(cols.iter().any(|c| c.key == k && c.collapsed));
+            let at = o + vec2(x_of(k) + COLLAPSED_W / 2.0, HEAD_H / 2.0) * zoom;
+            click(&mut app, &mut t, at);
+            assert!(t.pinned.contains(&k), "zoom {zoom}");
+            // and the cursor is drawn where it was clicked
+            let shapes = flat(zoom_frames(
+                &ctx,
+                &mut app,
+                &mut t,
+                &sheet,
+                zoom,
+                room,
+                1,
+                vec![],
+            ));
+            let cell = cursor_rect(&shapes);
+            let want = o + vec2(x_of(ColKey::Drum(2, 1)) + 1.0, HEAD_H + 21.0 * ROW_H + 1.0) * zoom;
+            assert!(
+                (cell.min - want).length() < 0.01,
+                "zoom {zoom}: {cell:?} {want:?}"
+            );
+            assert!((cell.height() - (ROW_H - 2.0) * zoom).abs() < 0.01);
+        }
+    }
+
+    /// Scrolling at every zoom: the mouse wheel scrolls the same rows (the layer takes the
+    /// wheel's points as its own), the cursor sent below the room is brought into it, and
+    /// Follow keeps the playing row in the middle of the room.
+    #[test]
+    fn scrolling_and_follow_play_land_on_the_right_rows_at_every_zoom() {
+        let _look = crate::art::LookGuard::take();
+        let room = vec2(900.0, 560.0);
+        for zoom in ZOOMS {
+            let room = room * zoom;
+            let region = Rect::from_min_size(AT, room);
+            let ctx = egui::Context::default();
+            let mut app = test_app();
+            let sheet = full_sheet(32, false, None);
+            let mut t = Tracker {
+                row: 20,
+                ..Tracker::default()
+            };
+            let shapes = flat(zoom_frames(
+                &ctx,
+                &mut app,
+                &mut t,
+                &sheet,
+                zoom,
+                room,
+                3,
+                vec![],
+            ));
+            let before = cursor_rect(&shapes);
+            assert!(region.contains_rect(before), "zoom {zoom}: {before:?}");
+            // the wheel: 10 rows' worth of points, over the grid
+            let over = before.center();
+            let wheel = vec![
+                egui::Event::PointerMoved(over),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -10.0 * ROW_H),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            zoom_frames(&ctx, &mut app, &mut t, &sheet, zoom, room, 1, wheel);
+            let shapes = flat(zoom_frames(
+                &ctx,
+                &mut app,
+                &mut t,
+                &sheet,
+                zoom,
+                room,
+                40,
+                vec![],
+            ));
+            // the wheel's points on the screen, so 10 / zoom rows (within a physical pixel)
+            let after = cursor_rect(&shapes);
+            let moved = before.min.y - after.min.y;
+            assert!(
+                (moved - 10.0 * ROW_H).abs() <= 1.0,
+                "zoom {zoom}: {moved} points"
+            );
+            assert_eq!(after.height(), before.height());
+
+            // the cursor sent to row 300: brought into the room
+            t.row = 300;
+            t.scroll_to_cursor = true;
+            let shapes = flat(zoom_frames(
+                &ctx,
+                &mut app,
+                &mut t,
+                &sheet,
+                zoom,
+                room,
+                40,
+                vec![],
+            ));
+            let cell = cursor_rect(&shapes);
+            assert!(
+                region.contains_rect(cell),
+                "zoom {zoom}: {cell:?} in {region:?}"
+            );
+
+            // playing, followed: row 400 in the middle of the grid's rows
+            let playing = full_sheet(32, true, Some(400));
+            let shapes = flat(zoom_frames(
+                &ctx,
+                &mut app,
+                &mut t,
+                &playing,
+                zoom,
+                room,
+                40,
+                vec![],
+            ));
+            let bands: Vec<Rect> = shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r) if r.fill == PLAY_ROW && r.rect.width() > 300.0 => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bands.len(), 1, "zoom {zoom}: {bands:?}");
+            let band = bands[0];
+            assert!((band.height() - ROW_H * zoom).abs() < 0.01, "zoom {zoom}");
+            assert!(region.contains_rect(band), "zoom {zoom}: {band:?}");
+            // in the middle of the rows under the head, within a row
+            let center = (rows_top(&shapes, zoom) + region.max.y) / 2.0;
+            assert!(
+                (band.center().y - center).abs() <= ROW_H * zoom,
+                "zoom {zoom}: the band {band:?}, the middle {center}"
+            );
+        }
+    }
+
+    /// A zoom change keeps the rows in sight: the scroll offset is scaled with the zoom, so the
+    /// same rows stay at the top (zooming out, the cursor stays as many rows under the head),
+    /// and the cursor is brought back in sight when zooming in would leave it out.
+    #[test]
+    fn a_zoom_change_keeps_the_same_rows_in_sight() {
+        let _look = crate::art::LookGuard::take();
+        let room = vec2(900.0, 560.0);
+        let region = Rect::from_min_size(AT, room);
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let sheet = full_sheet(32, false, None);
+        let mut t = Tracker {
+            row: 200,
+            scroll_to_cursor: true,
+            ..Tracker::default()
+        };
+        let mut rows_down = Vec::new();
+        for zoom in [1.0, 1.5, 0.75, 1.0] {
+            // the scrolling is animated: a half second of frames
+            let shapes = flat(zoom_frames(
+                &ctx,
+                &mut app,
+                &mut t,
+                &sheet,
+                zoom,
+                room,
+                30,
+                vec![],
+            ));
+            let cell = cursor_rect(&shapes);
+            assert!(region.contains_rect(cell), "zoom {zoom}: {cell:?}");
+            rows_down.push((cell.min.y - rows_top(&shapes, zoom)) / (ROW_H * zoom));
+        }
+        // 1.5x to 0.75x and 0.75x to 1x keep the top row
+        assert!((rows_down[2] - rows_down[1]).abs() < 0.1, "{rows_down:?}");
+        assert!((rows_down[3] - rows_down[2]).abs() < 0.1, "{rows_down:?}");
+    }
+
+    /// The grid's scroll bars show above the rows and take a drag, at 1x and zoomed (task-223
+    /// review: the zoomed layer is drawn above the window's, where egui paints the bars): the
+    /// bars are solid, in a room of their own at the right and the bottom edge, and nothing
+    /// painted after a bar's handle shows in its room; dragging the vertical handle scrolls.
+    #[test]
+    fn the_scroll_bars_show_above_the_rows_and_take_a_drag() {
+        let _look = crate::art::LookGuard::take();
+        let style = egui::style::ScrollStyle::solid();
+        for zoom in [1.0, 1.5] {
+            // the bars' room, at the zoom
+            let bar = (style.bar_inner_margin + style.bar_width + style.bar_outer_margin) * zoom;
+            let room = vec2(900.0, 560.0) * zoom;
+            let region = Rect::from_min_size(AT, room);
+            let ctx = egui::Context::default();
+            let handle_fill = ctx.global_style().visuals.widgets.inactive.bg_fill;
+            let mut app = test_app();
+            let sheet = full_sheet(32, false, None);
+            let mut t = Tracker::default();
+            // the bars open in an animation: a half second of frames
+            let all = zoom_frames_clipped(&ctx, &mut app, &mut t, &sheet, zoom, room, 30, vec![]);
+            // the shapes with their clip rects, in painting order
+            let mut clipped = Vec::new();
+            for c in all {
+                for s in flat(vec![c.shape]) {
+                    clipped.push((c.clip_rect, s));
+                }
+            }
+            let shapes: Vec<egui::Shape> = clipped.iter().map(|(_, s)| s.clone()).collect();
+            // the grid's top, within a pixel or two (egui rounds the bars' places)
+            let top = rows_top(&shapes, zoom) - HEAD_H * zoom - 2.0;
+            let rooms = [
+                // the vertical bar's, then the horizontal one's
+                Rect::from_min_max(
+                    pos2(region.max.x - bar, top),
+                    pos2(region.max.x, region.max.y - bar),
+                ),
+                Rect::from_min_max(
+                    pos2(region.min.x, region.max.y - bar),
+                    pos2(region.max.x - bar, region.max.y),
+                ),
+            ];
+            let mut handles = Vec::new();
+            for strip in rooms {
+                // what shows of a shape in the bar's room
+                let shown = |(clip, s): &(Rect, egui::Shape)| {
+                    let r = s.visual_bounding_rect().intersect(*clip).intersect(strip);
+                    r.is_positive().then_some(r)
+                };
+                let handle = clipped
+                    .iter()
+                    .rposition(|c| {
+                        matches!(&c.1, egui::Shape::Rect(r)
+                            if r.fill == handle_fill && strip.contains_rect(r.rect))
+                    })
+                    .unwrap_or_else(|| panic!("zoom {zoom}: a handle in {strip:?}"));
+                for (i, c) in clipped.iter().enumerate().skip(handle + 1) {
+                    assert!(
+                        shown(c).is_none(),
+                        "zoom {zoom}: shape {i} over the bar's room {strip:?}: {:?}",
+                        c.1.visual_bounding_rect()
+                    );
+                }
+                let egui::Shape::Rect(r) = &clipped[handle].1 else {
+                    unreachable!()
+                };
+                handles.push(r.rect);
+            }
+            // drag the vertical handle down: the grid scrolls
+            let from = handles[0].center();
+            let to = from + vec2(0.0, 100.0);
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            for events in [
+                vec![egui::Event::PointerMoved(from)],
+                vec![button(from, true)],
+                vec![egui::Event::PointerMoved(from + vec2(0.0, 14.0))],
+                vec![egui::Event::PointerMoved(to)],
+                vec![button(to, false)],
+                vec![],
+            ] {
+                zoom_frames(&ctx, &mut app, &mut t, &sheet, zoom, room, 1, events);
+            }
+            let offset = t.scrolled.expect("drawn").1;
+            assert!(
+                offset.y > 100.0,
+                "zoom {zoom}: the grid scrolled by {offset:?}"
+            );
+            assert_eq!(
+                t.row, 0,
+                "zoom {zoom}: the drag is the bar's, not a click on a row"
+            );
+        }
+    }
+
+    /// The top of the grid's rows on the screen: the bottom of its head (the head's fill,
+    /// `HEAD_BG`, `HEAD_H` high at the zoom).
+    fn rows_top(shapes: &[egui::Shape], zoom: f32) -> f32 {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r)
+                    if r.fill == HEAD_BG && (r.rect.height() - HEAD_H * zoom).abs() < 0.01 =>
+                {
+                    Some(r.rect.max.y)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("the head")
+    }
+
+    /// Ctrl + mouse wheel: a notch (egui's zoom delta of e^0.2) is a step, smaller deltas add
+    /// up, and the ends hold.
+    #[test]
+    fn ctrl_wheel_steps_the_zoom() {
+        let mut t = Tracker::default();
+        wheel_zoom(&mut t, 0.2f32.exp());
+        assert_eq!(t.zoom, 1.25);
+        wheel_zoom(&mut t, (-0.2f32).exp());
+        assert_eq!(t.zoom, 1.0);
+        for _ in 0..3 {
+            wheel_zoom(&mut t, 0.06f32.exp());
+        }
+        assert_eq!(t.zoom, 1.25, "three small deltas make a step");
+        for _ in 0..10 {
+            wheel_zoom(&mut t, 0.2f32.exp());
+        }
+        assert_eq!(t.zoom, ZOOM_MAX);
+        wheel_zoom(&mut t, 1.0);
+        wheel_zoom(&mut t, f32::NAN);
+        assert_eq!(t.zoom, ZOOM_MAX);
+    }
+
+    /// The app starts with the zoom the settings hold (`tracker_zoom`), 1x by default.
+    #[test]
+    fn the_app_restores_the_tracker_zoom() {
+        let settings = crate::settings::Settings {
+            tracker_zoom: 1.25,
+            ..Default::default()
+        };
+        let app = App::with_settings(crate::model::Panel::new(), None, settings);
+        assert_eq!(app.tracker.zoom, 1.25);
+        let app = App::with_settings(crate::model::Panel::new(), None, Default::default());
+        assert_eq!(app.tracker.zoom, 1.0);
     }
 }

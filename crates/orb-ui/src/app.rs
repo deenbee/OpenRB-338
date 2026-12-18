@@ -369,6 +369,7 @@ impl App {
         this.master_rack.texture = this.settings.rack_texture;
         this.master_rack.zoom = this.settings.rack_zoom;
         this.master_rack.cable_anim = this.settings.rack_cable_anim;
+        this.tracker.zoom = this.settings.tracker_zoom;
         // the rack starts in its default state, as for a new song (task-215)
         this.reset_rack();
         this
@@ -1515,14 +1516,18 @@ impl App {
         }
         // the rack's top bar: its skin, zoom and cable animation (the zoom once the slider is
         // let go, so a drag writes the file once)
+        // and ORB-TKR's zoom (task-223)
         let rack = &self.master_rack;
+        let tracker_zoom = self.tracker.zoom;
         if rack.texture != self.settings.rack_texture
             || rack.cable_anim != self.settings.rack_cable_anim
             || (rack.zoom != self.settings.rack_zoom && !ctx.input(|i| i.pointer.any_down()))
+            || tracker_zoom != self.settings.tracker_zoom
         {
             self.settings.rack_texture = rack.texture;
             self.settings.rack_cable_anim = rack.cable_anim;
             self.settings.rack_zoom = rack.zoom;
+            self.settings.tracker_zoom = tracker_zoom;
             if let Err(e) = self.settings.save() {
                 self.fail(e);
             }

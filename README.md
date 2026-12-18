@@ -111,6 +111,10 @@ ReBirth song.
   - Seven-segment displays like the panel's: the song position, the position to the tick with
     the time (h:mm:ss:ms) beside it, the tempo and the loop.
   - The transport buttons, and Maximize and Full screen (Esc leaves it).
+  - ZOOM (`- 1.00x +` at the end of the toolbar, or Ctrl + mouse wheel over the window): the
+    displays and the grid from 0.75x to 1.5x in steps of 0.25, the Master Rack's range; a click
+    on the value goes back to 1x. The text is drawn at its size on the screen, so it stays sharp,
+    and the zoom is kept in `ui.toml` as `tracker_zoom`.
 
 ## The Master Rack
 

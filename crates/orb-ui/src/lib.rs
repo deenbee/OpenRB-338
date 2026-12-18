@@ -39,3 +39,4 @@ pub mod tb303_editor;
 pub mod tracker;
 pub mod version;
 pub mod wood;
+pub mod zoom;

@@ -1,5 +1,8 @@
-//! The zoomed rack's text (task-209). The rack is laid out at its 1x size in a layer that egui
-//! scales by the zoom; egui lays text out with the font atlas at the window's density, so a
+//! The windows' ZOOM: its range and steps, shared by the Master Rack and ORB-TKR (task-223), and
+//! the zoomed layers' text (task-209).
+//!
+//! The zoomed rack (and the zoomed part of ORB-TKR) is laid out at its 1x size in a layer that
+//! egui scales by the zoom; egui lays text out with the font atlas at the window's density, so a
 //! scaled galley would stretch glyph bitmaps rasterized for 1x. After the rack is drawn, every
 //! text of its layer is laid out again with its sizes times the zoom (glyphs rasterized at their
 //! size on the screen) and scaled back by 1 / zoom in the layer: the layer's transform scales it
@@ -7,7 +10,8 @@
 //! at 1x. The parts' textures follow the zoom on their own (`app::layer_pixels_per_point`).
 //! Only the zoom layer's own text is laid out again: a sublayer of it would keep 1x text (the
 //! rack has none; its tooltips and popups are layers of their own, not zoomed). The module
-//! column's pictures of the fronts (`column.rs`) are a layer scaled down and go the same way.
+//! column's pictures of the fronts (`masterrack/column.rs`) are a layer scaled down and go the
+//! same way.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,6 +21,28 @@ use eframe::egui::{
     epaint::{TextShape, text::LayoutJob},
     layers::ShapeIdx,
 };
+
+/// The least and greatest zoom of the Master Rack's and ORB-TKR's ZOOM.
+pub const ZOOM_MIN: f32 = 0.75;
+pub const ZOOM_MAX: f32 = 1.5;
+
+/// The step of the ZOOM's − and + buttons.
+pub const ZOOM_STEP: f32 = 0.25;
+
+/// The zoom one − (`dir` -1) or + (1) step from `z`, on the grid of [`ZOOM_STEP`]s.
+pub fn zoom_step(z: f32, dir: f32) -> f32 {
+    let k = (z / ZOOM_STEP).round() + dir;
+    clamp_zoom(k * ZOOM_STEP)
+}
+
+/// `z` as a zoom a window takes: within [`ZOOM_MIN`]..=[`ZOOM_MAX`], 1 for no number.
+pub fn clamp_zoom(z: f32) -> f32 {
+    if z.is_finite() {
+        z.clamp(ZOOM_MIN, ZOOM_MAX)
+    } else {
+        1.0
+    }
+}
 
 /// The zoomed galleys of the last two frames (egui temp data), by the address of the 1x galley and
 /// the zoom. egui's galley cache gives an unchanged text the same 1x galley every frame, so its
@@ -39,12 +65,12 @@ struct ZoomedGalley {
 
 /// Lays out again, at `zoom` times its size, the text of the shapes painted so far in `layer`
 /// (the zoomed rack's; see the module).
-pub(super) fn sharp_text(ctx: &egui::Context, layer: egui::LayerId, zoom: f32) {
+pub(crate) fn sharp_text(ctx: &egui::Context, layer: egui::LayerId, zoom: f32) {
     sharp_text_from(ctx, layer, ShapeIdx(0), zoom);
 }
 
 /// [`sharp_text`] of the shapes painted in `layer` from `first` on.
-pub(super) fn sharp_text_from(
+pub(crate) fn sharp_text_from(
     ctx: &egui::Context,
     layer: egui::LayerId,
     first: ShapeIdx,
@@ -61,7 +87,7 @@ pub(super) fn sharp_text_from(
                 .collect()
         })
     });
-    let id = egui::Id::unique("master_rack_zoomed_galleys");
+    let id = egui::Id::unique("zoomed_galleys");
     let mut cache: Zoomed = ctx.data_mut(|d| d.remove_temp(id)).unwrap_or_default();
     let pass = ctx.cumulative_pass_nr();
     let sharp: Vec<(ShapeIdx, Shape)> = ctx.fonts_mut(|fonts| {
@@ -165,6 +191,20 @@ fn scaled_job(job: &LayoutJob, zoom: f32) -> LayoutJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// − and + walk 0.75x to 1.5x in quarter steps, stop at the ends, and snap a stored zoom
+    /// off the grid onto it.
+    #[test]
+    fn zoom_buttons_step_by_a_quarter() {
+        assert_eq!(zoom_step(1.0, 1.0), 1.25);
+        assert_eq!(zoom_step(1.0, -1.0), 0.75);
+        assert_eq!(zoom_step(1.5, 1.0), 1.5);
+        assert_eq!(zoom_step(0.75, -1.0), 0.75);
+        assert_eq!(zoom_step(1.1, 1.0), 1.25);
+        assert_eq!(clamp_zoom(f32::NAN), 1.0);
+        assert_eq!(clamp_zoom(9.0), 1.5);
+        assert_eq!(clamp_zoom(0.5), 0.75);
+    }
 
     /// The zoomed text keeps its place and its size in the layer, and its glyphs are the
     /// atlas's glyphs of the zoomed size.

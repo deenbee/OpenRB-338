@@ -265,3 +265,37 @@ fn an_older_files_rack_patch_keys_are_ignored_and_dropped_at_the_next_write() {
     );
     assert_eq!(Settings::load_from(&file), s);
 }
+
+/// ORB-TKR's zoom is stored as `tracker_zoom` (task-223): it round-trips, a missing key, a
+/// non-number and nan give 1, an integer is a zoom, and a value out of 0.75..=1.5 is held at
+/// the nearest end (as `rack_zoom`).
+#[test]
+fn the_tracker_zoom_is_stored_and_a_missing_or_bad_value_is_1() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("ui.toml");
+    let mut s = Settings::load_from(&file);
+    assert_eq!(s.tracker_zoom, 1.0, "no file");
+    s.tracker_zoom = 1.25;
+    s.save().unwrap();
+    let t: toml::Table = fs::read_to_string(&file).unwrap().parse().unwrap();
+    assert_eq!(t["tracker_zoom"].as_float(), Some(1.25));
+    assert_eq!(Settings::load_from(&file).tracker_zoom, 1.25);
+    for (text, zoom) in [
+        ("startup_sound = false\n", 1.0),
+        ("tracker_zoom = \"big\"\n", 1.0),
+        ("tracker_zoom = nan\n", 1.0),
+        ("tracker_zoom = true\n", 1.0),
+        ("tracker_zoom = 2\n", 1.5),
+        ("tracker_zoom = 0.75\n", 0.75),
+        ("tracker_zoom = 1.5\n", 1.5),
+        ("tracker_zoom = 9.0\n", 1.5),
+        ("tracker_zoom = -inf\n", 1.0),
+        ("tracker_zoom = 0.1\n", 0.75),
+    ] {
+        fs::write(&file, text).unwrap();
+        let s = Settings::load_from(&file);
+        assert_eq!(s.tracker_zoom, zoom, "{text:?}");
+        // a bad value leaves the other keys alone
+        assert_eq!(s.rack_zoom, 1.0, "{text:?}");
+    }
+}
