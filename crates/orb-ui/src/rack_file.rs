@@ -1,15 +1,16 @@
 //! The `.rbr` file (ReBirth Rack): a Master Rack preset.
 //!
 //! A TOML text with a format name and a version, then one table per stage of the rack. The
-//! `.rbs` song is never touched by the rack: when the rack is on, the preset is saved next to
-//! the song with the same name and the extension `.rbr`, and a song opened with a `.rbr` beside
-//! it gets the preset back. The same file is what the rack's Load and Save buttons use for
-//! presets by hand.
+//! `.rbs` song is never touched by the rack: saving a song writes the preset next to it with
+//! the same name and the extension `.rbr` (on or in bypass; not for a song that never used the
+//! rack), and a song opened with a `.rbr` beside it gets the preset back. The same file is
+//! what the rack's Load and Save buttons use for presets by hand.
 //!
 //! The reader starts from the rack's defaults, so a file without a key (an older version, a
 //! hand edit) keeps the default for it, and every number is clamped to the range of its
-//! control, so a hand-edited file cannot put the rack out of range. `active` is not stored: a
-//! preset that is loaded is on.
+//! control, so a hand-edited file cannot put the rack out of range. A version 3 file has an
+//! `active` key (task-220): `false` is a rack saved in bypass; a file without it (versions 1
+//! and 2, or a version 3 written before) is on.
 //!
 //! Version 2 adds ORB-LFO2000: an `lfo` table (`cross` and one table per LFO, `lfo1` and `lfo2`)
 //! and an array of `[[cv]]` tables, one per cable (`from` the output jack's key, `to` the
@@ -229,6 +230,8 @@ pub fn to_text_rack(settings: &RackSettings, trims: &RackCvTrims) -> String {
     let mut root = Table::new();
     root.insert("format".into(), Value::String(FORMAT.into()));
     root.insert("version".into(), Value::Integer(VERSION));
+    // on or in bypass (task-220); a file without the key is on
+    root.insert("active".into(), Value::Boolean(settings.active));
     let mut w = Writer(root);
     w.num("input_trim_db", settings.banks[0].input_trim_db);
     let (rack, audio) = patch_to_values(&settings.patch);
@@ -336,7 +339,8 @@ pub fn from_text_rack(text: &str) -> Result<(RackSettings, RackCvTrims, CableRep
         }
     }
     let mut rack = RackSettings::from_panel(&MasterRackSettings::default());
-    rack.active = true;
+    // on unless a version 3 file says `active = false` (a song saved in bypass, task-220)
+    rack.active = version < 3 || root.get("active").and_then(Value::as_bool).unwrap_or(true);
     rack.patch = patch;
     for inst in 0..MAX_COPIES {
         // the file's tables of this instance, under the unit keys the bank reader knows
@@ -613,13 +617,17 @@ impl CableReport {
 }
 
 /// The status message of a preset loaded from `path`, with the report's note when cables were
-/// dropped or clamped.
-pub fn loaded_message(path: &Path, report: &CableReport) -> String {
+/// dropped or clamped, and "in bypass" when the file says the rack was saved in bypass.
+pub fn loaded_message(path: &Path, report: &CableReport, active: bool) -> String {
     let note = report.note();
+    let state = if active { "" } else { " in bypass" };
     if note.is_empty() {
-        format!("Master Rack preset loaded: {}", path.display())
+        format!("Master Rack preset loaded{state}: {}", path.display())
     } else {
-        format!("Master Rack preset loaded: {} ({note})", path.display())
+        format!(
+            "Master Rack preset loaded{state}: {} ({note})",
+            path.display()
+        )
     }
 }
 
@@ -1345,14 +1353,35 @@ mod tests {
     }
 
     #[test]
-    fn the_file_has_a_format_and_a_version_and_no_active_flag() {
+    fn the_file_has_a_format_a_version_and_the_active_key() {
         let text = to_text(&busy());
         assert!(
             text.contains("format = \"OpenRB-F38 Master Rack\""),
             "{text}"
         );
         assert!(text.contains("version = 3"));
-        assert!(!text.contains("active"));
+        // version 3 keeps whether the rack is on (task-220); `busy` is on
+        assert!(text.contains("active = true"));
+        let mut off = busy();
+        off.active = false;
+        let t = to_text(&off);
+        assert!(t.contains("active = false") && t.contains("version = 3"));
+        assert!(!from_text_rack(&t).unwrap().0.active);
+    }
+
+    /// A file without the key, of any version, is on; `active = false` is read from version 3.
+    #[test]
+    fn a_file_without_the_active_key_is_on() {
+        let head = "format = \"OpenRB-F38 Master Rack\"\n";
+        for v in [1, 2, 3] {
+            let (s, _, _) = from_text_rack(&format!("{head}version = {v}\n")).unwrap();
+            assert!(s.active, "version {v}");
+        }
+        let (s, _, _) = from_text_rack(&format!("{head}version = 3\nactive = false\n")).unwrap();
+        assert!(!s.active);
+        // a version 2 file never held it: a stray key is ignored
+        let (s, _, _) = from_text_rack(&format!("{head}version = 2\nactive = false\n")).unwrap();
+        assert!(s.active);
     }
 
     #[test]

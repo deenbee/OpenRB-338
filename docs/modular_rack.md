@@ -799,6 +799,12 @@ ya no se lee (8.3).
 Lo de la versión 2 sigue igual para la instancia 1 (una tabla por unidad, `[lfo]`, `[[cv]]`,
 `[cv_trim]`), y se agrega:
 
+- `active` (task-220, decisión task-219): `true` si el rack está encendido y `false` si se guardó
+  en bypass; el archivo guarda el rack entero igual en los dos casos y el rack reabre como estaba.
+  Sigue siendo la versión 3: un archivo sin la clave (v1, v2 o una v3 anterior) se carga
+  encendido, como antes, y una versión 1 o 2 ignora la clave. La canción guarda `NOMBRE.rbr` en
+  bypass también, salvo que el rack sea el de por defecto y no exista el archivo; `Load .rbr…`
+  enciende el rack salvo que el archivo diga `active = false`.
 - `rack`: la lista de los módulos movibles de arriba abajo, por clave de instancia (`"eq"`,
   `"eq#2"`, `"splitter"`, `"mixer#2"`, ...).
 - Una tabla por instancia con la forma de la tabla v2 de su unidad: `[eq]` para la #1,
@@ -921,7 +927,7 @@ ni del LFO. Solo quedan las preferencias de ventana: `rack_texture`, `rack_zoom`
 task-215) al estado por defecto de una instalación nueva, `rack_file::default_rack` (por
 `App::reset_rack`, menu.rs): el *patch* por defecto sin copias, sin CV, los trims de todas las
 instancias en 50 %, todo en bypass y con los dos LFO apagados; el cableado se conserva solo
-en el `NOMBRE.rbr` que se escribe junto a una canción guardada con el rack activo o en un `.rbr` guardado a mano (8.1). Las claves `rack_lfo`,
+en el `NOMBRE.rbr` que se escribe junto a una canción guardada (con el rack activo o en bypass, 8.1) o en un `.rbr` guardado a mano. Las claves `rack_lfo`,
 `rack_cv` y `rack_cv_trim` de un `ui.toml` de antes se ignoran al leer y desaparecen en la
 siguiente escritura de los ajustes.
 

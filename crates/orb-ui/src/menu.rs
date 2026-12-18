@@ -614,9 +614,10 @@ impl App {
         if let Some(file) = rack_file.filter(|f| f.is_file()) {
             match rack_file::read_rack(&file) {
                 Ok((settings, trims, report)) => {
+                    let active = settings.active;
                     self.master_rack.apply_rack(settings);
                     self.master_rack.set_rack_trims(trims);
-                    self.status = Some(rack_file::loaded_message(&file, &report));
+                    self.status = Some(rack_file::loaded_message(&file, &report, active));
                 }
                 // a broken preset never blocks the song: it plays in bypass
                 Err(e) => self.status = Some(format!("Master Rack preset not loaded: {e}")),
@@ -765,15 +766,21 @@ impl App {
 
     // ---- the Master Rack's files --------------------------------------------------------
 
-    /// Writes the rack's preset beside the song just saved (`NAME.rbr`), only when the rack is
-    /// on: in bypass nothing is created (and an older `.rbr` is left as it is). The `.rbs` is
-    /// the original format either way. A failure is only reported: the song is saved.
+    /// Writes the rack's preset beside the song just saved (`NAME.rbr`), on or in bypass
+    /// (task-220: the file says which). Nothing is written only for a song that never used the
+    /// rack: in bypass, the default rack and no `NAME.rbr`. An existing `NAME.rbr` is always
+    /// rewritten, so it never holds an older state than the song. The `.rbs` is the original
+    /// format either way. A failure is only reported: the song is saved.
     fn save_rack_beside(&mut self, song: &Path) {
-        if !self.master_rack.settings.active {
-            return;
-        }
         let file = rack_file::sibling_path(song);
         let rack = &self.master_rack;
+        if !rack.settings.active
+            && !file.exists()
+            && rack.settings == rack_file::default_rack()
+            && *rack.rack_trims() == rack_file::RackCvTrims::default()
+        {
+            return;
+        }
         self.status = Some(
             match rack_file::write_rack(&file, &rack.settings, rack.rack_trims()) {
                 Ok(()) => format!(
@@ -801,10 +808,11 @@ impl App {
     pub fn load_rack_file(&mut self, path: &Path) {
         match rack_file::read_rack(path) {
             Ok((settings, trims, report)) => {
+                let active = settings.active;
                 self.master_rack.apply_rack(settings);
                 self.master_rack.set_rack_trims(trims);
                 self.send_rack();
-                self.status = Some(rack_file::loaded_message(path, &report));
+                self.status = Some(rack_file::loaded_message(path, &report, active));
             }
             Err(e) => self.fail(e),
         }
@@ -1994,7 +2002,7 @@ mod rack_tests {
         assert_eq!(*r.rack_trims(), want.1);
         let text = |s, t| rack_file::to_text_rack(s, t);
         assert_eq!(text(&r.settings, r.rack_trims()), text(&want.0, &want.1));
-        assert!(!r.bypass);
+        assert_eq!(r.bypass, !want.0.active);
     }
 
     /// Makes the rack busy, takes a module and a cable in the hand, shows the module column,
@@ -2245,5 +2253,81 @@ mod rack_tests {
             std::fs::read(&wav).unwrap() == want_wav,
             "the 24-bit WAV export"
         );
+    }
+
+    /// A song saved with the rack in bypass reopens in bypass with the same rack (task-220);
+    /// a song that never used the rack gets no `NAME.rbr`; an existing `NAME.rbr` is always
+    /// rewritten; Load `.rbr` by hand turns the rack on unless the file says bypass.
+    #[test]
+    fn a_song_saved_in_bypass_reopens_in_bypass_with_its_rack() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut l = Live::new();
+        l.open(&diag_song());
+        // a song that never used the rack: bypass, the default rack, no NAME.rbr
+        let plain = dir.path().join("plain.rbs");
+        l.app.save_to(&plain);
+        assert!(l.app.errors.is_empty(), "{:?}", l.app.errors);
+        assert!(plain.is_file() && !rack_file::sibling_path(&plain).exists());
+        // the busy rack, in bypass: the file is written and says so
+        let mut want = busy();
+        want.0.active = false;
+        l.app.master_rack.apply_rack(want.0);
+        l.app.master_rack.set_rack_trims(want.1.clone());
+        l.app.send_rack();
+        assert!(l.app.master_rack.bypass);
+        let tune = dir.path().join("tune.rbs");
+        l.app.save_to(&tune);
+        let rbr = rack_file::sibling_path(&tune);
+        assert!(
+            std::fs::read_to_string(&rbr)
+                .unwrap()
+                .contains("active = false")
+        );
+        // File > New, then the song again: the same modules, cables, trims and settings,
+        // in bypass
+        l.app.new_now();
+        l.calls(1);
+        assert_eq!(l.app.master_rack.settings, rack_file::default_rack());
+        l.open(&tune);
+        assert_rack(&l.app, &want);
+        assert!(l.app.master_rack.bypass && !l.app.master_rack.settings.active);
+        assert!(l.app.status.as_deref().unwrap().contains("in bypass"));
+        // the same rack turned on: it reopens on
+        let mut on = want.clone();
+        on.0.active = true;
+        l.app.master_rack.apply_rack(on.0);
+        l.app.master_rack.set_rack_trims(on.1.clone());
+        l.app.save_to(&tune);
+        l.app.new_now();
+        l.open(&tune);
+        assert_rack(&l.app, &on);
+        // an existing NAME.rbr is rewritten even when the rack went back to the default in
+        // bypass: it never holds an older state than the song
+        l.app.new_now();
+        l.app.save_to(&tune);
+        assert!(rbr.is_file());
+        l.open(&tune);
+        assert_eq!(l.app.master_rack.settings, rack_file::default_rack());
+        assert!(l.app.master_rack.bypass);
+        // Load .rbr by hand: a file in bypass loads in bypass, one without the key loads on
+        let hand = dir.path().join("hand.rbr");
+        rack_file::write_rack(&hand, &want.0, &want.1).unwrap();
+        l.app.new_now();
+        l.app.chosen(Mode::OpenRack, hand.clone());
+        assert_rack(&l.app, &want);
+        assert!(l.app.status.as_deref().unwrap().contains("in bypass"));
+        let old = dir.path().join("old.rbr");
+        let text = std::fs::read_to_string(&hand).unwrap();
+        assert!(text.contains("active = false\n"));
+        std::fs::write(&old, text.replace("active = false\n", "")).unwrap();
+        l.app.new_now();
+        l.app.chosen(Mode::OpenRack, old);
+        assert_rack(&l.app, &on);
+        // Save .rbr by hand stores the state too
+        l.app.new_now();
+        l.app.master_rack.apply_rack(want.0);
+        l.app.chosen(Mode::SaveRack, dir.path().join("saved.rbr"));
+        let saved = std::fs::read_to_string(dir.path().join("saved.rbr")).unwrap();
+        assert!(saved.contains("active = false"));
     }
 }

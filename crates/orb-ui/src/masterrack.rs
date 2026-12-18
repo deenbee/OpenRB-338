@@ -2034,8 +2034,9 @@ fn header_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "On: saving the song also saves its rack as NAME.rbr beside it, and opening the \
-                 song loads it. In bypass no file is written and the sound is classic ReBirth.",
+                "Saving the song also saves its rack as NAME.rbr beside it, on or in bypass, and \
+                 opening the song loads it as it was. A song that never used the rack gets no \
+                 file. In bypass the sound is classic ReBirth.",
             )
             .size(9.5)
             .color(LABEL),

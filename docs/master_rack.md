@@ -18,18 +18,24 @@ El motor original de ReBirth es la prioridad y no se toca. El rack es un proceso
 | Archivo | Contenido | Cuándo |
 |---|---|---|
 | `NOMBRE.rbs` | La canción, en el formato original de ReBirth. **Nunca cambia.** | Siempre que se guarda |
-| `NOMBRE.rbr` | El preset del rack ("ReBirth Rack"), texto TOML | Solo si el rack está **activo** al guardar |
+| `NOMBRE.rbr` | El preset del rack ("ReBirth Rack"), texto TOML | Siempre que se guarda, **activo o en bypass** (task-220), salvo una canción que nunca usó el rack |
 
 Reglas:
 
-- Al **guardar** una canción (Guardar o Guardar como) con el rack activo, se escribe
-  `NOMBRE.rbr` en la misma carpeta y con el mismo nombre (`Path::with_extension("rbr")`, igual
-  en Windows y Linux).
-- Con el rack en bypass, o si nunca se usó, **no se crea ningún `.rbr`**. Un `.rbr` viejo que ya
-  exista no se borra ni se modifica (ver "Preguntas abiertas").
-- Al **abrir** una canción, el rack arranca en bypass; si junto a la canción hay un `NOMBRE.rbr`
-  válido, se carga y el rack queda activo. Un `.rbr` roto no impide abrir la canción: suena en
-  bypass y la barra de estado explica el motivo.
+- Al **guardar** una canción (Guardar o Guardar como) se escribe `NOMBRE.rbr` en la misma
+  carpeta y con el mismo nombre (`Path::with_extension("rbr")`, igual en Windows y Linux) con el
+  rack como está, **activo o en bypass** (decisión task-219, el usuario, 2026-12-17; task-220): el
+  archivo lleva `active = true` o `active = false`.
+- **Solo no se escribe nada** cuando el rack está en bypass, es igual al rack por defecto
+  (`rack_file::default_rack`, con los trims por defecto) y no existe ya un `NOMBRE.rbr`: una
+  canción que nunca usó el rack no recibe archivo. Si el `NOMBRE.rbr` existe, **siempre se
+  reescribe**, así nunca guarda un estado más viejo que la canción (`App::save_rack_beside`).
+- Al **abrir** una canción con un `NOMBRE.rbr` válido se carga el rack entero y su estado: activo
+  o en bypass, como se guardó (en bypass, con sus módulos, cables, trims y ajustes; la barra de
+  estado dice "in bypass"). Sin `NOMBRE.rbr` el rack es el de por defecto (bypass). Un `.rbr`
+  roto no impide abrir la canción: suena en bypass y la barra de estado explica el motivo.
+- Un `.rbr` sin la clave `active` (versiones 1 y 2, o una versión 3 escrita antes de task-220) se
+  carga **activo**, como antes.
 - **Cuando cambia la canción y no hay rack guardado para ella** (File > New, abrir una canción
   sin `NOMBRE.rbr`, o con uno roto) el rack vuelve a su **estado por defecto** (task-215, el
   usuario, 2026-12-15), no conserva el de la canción anterior, sin preguntar aunque tuviera
@@ -52,9 +58,10 @@ Reglas:
 - Un error al escribir el `.rbr` no impide guardar la canción (solo se avisa en la barra de
   estado).
 - Los mismos archivos sirven de **presets manuales**: en la ventana del rack, `Load .rbr…` y
-  `Save .rbr…` abren el navegador de archivos (modos `OpenRack` y `SaveRack`). Cargar un `.rbr`
-  enciende el rack. Los presets de fábrica y los de la lista ("Keep in list", solo durante la
-  sesión) conviven con esto.
+  `Save .rbr…` abren el navegador de archivos (modos `OpenRack` y `SaveRack`). `Save` guarda el
+  estado (`active`). Cargar un `.rbr` enciende el rack, como los presets, salvo que el archivo
+  diga `active = false`: entonces carga en bypass y la barra de estado lo dice. Los presets de
+  fábrica y los de la lista ("Keep in list", solo durante la sesión) conviven con esto.
 
 ### Formato `.rbr`
 
@@ -63,11 +70,12 @@ TOML con `format = "OpenRB-F38 Master Rack"` y `version = 1` (la versión 2 va a
 `limiter`; `vinyl.cartridge` es `moving_magnet`, `moving_coil`, `ceramic` o `shellac`,
 `bitcrush.mode` es `bitcrush`, `high_crush` o `sine_crush`, y un preset sin la tabla `vinyl`,
 `bitcrush`, `rotary` o `classcomp` deja esa unidad apagada; `rotary.fast` es la palanca
-SLOW/FAST, `rotary.auto_s` el AUTO en segundos (0 apagado), `classcomp.ratio = 100` es ∞:1 y `classcomp.key` es `mix`, `tr808` o `tr909`). `active` no
-se guarda: un preset cargado está encendido. El lector parte de los valores por defecto (una
-clave que falta los conserva), limita cada número al rango de su control (un archivo editado a
-mano no puede sacar el rack de rango) e ignora los `NaN`. Una versión mayor que la que conoce la
-app se rechaza con un mensaje. Código: `crates/orb-ui/src/rack_file.rs` (con tests).
+SLOW/FAST, `rotary.auto_s` el AUTO en segundos (0 apagado), `classcomp.ratio = 100` es ∞:1 y
+`classcomp.key` es `mix`, `tr808` o `tr909`). `active` no se guarda en las versiones 1 y 2: un
+preset cargado está encendido (la versión 3 sí lo guarda, task-220). El lector parte de los
+valores por defecto (una clave que falta los conserva), limita cada número al rango de su
+control (un archivo editado a mano no puede sacar el rack de rango) e ignora los `NaN`. Una
+versión mayor que la que conoce la app se rechaza con un mensaje. Código: `crates/orb-ui/src/rack_file.rs` (con tests).
 
 ### Formato `.rbr`, versión 2 (ORB-LFO2000 y cables CV, task-197)
 
@@ -142,6 +150,7 @@ La versión actual es `version = 3` y el escritor siempre la escribe. Añade el 
 ```toml
 format = "OpenRB-F38 Master Rack"
 version = 3
+active = true                      # false: el rack se guardó en bypass (task-220)
 input_trim_db = 0.0                # MASTER IN
 rack = ["lfo", "sub_clean", "eq", "splitter", "vinyl", "eq#2", "mixer", "limiter"]
 
@@ -889,7 +898,7 @@ El DSP es Rust puro y determinista (sin dependencias de plataforma).
 
 ## 10. Preguntas abiertas
 
-- Si se guarda en bypass una canción que ya tiene un `.rbr`, hoy el `.rbr` viejo queda como
-  está y volverá a activar el rack al reabrir la canción. Alternativa: borrarlo o preguntar.
+- (Resuelta, task-219 y task-220) Guardar en bypass una canción con `.rbr` reescribe el `.rbr`
+  con `active = false`: la canción reabre en bypass con su rack.
 - Los presets "Keep in list" se pierden al cerrar la app; se puede guardar un `.rbr` o añadir una
   carpeta de presets de usuario.
