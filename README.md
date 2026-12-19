@@ -109,7 +109,11 @@ ReBirth song.
   - Compact narrows empty channels; Hide unused leaves them out.
   - VU meters per channel.
   - Seven-segment displays like the panel's: the song position, the position to the tick with
-    the time (h:mm:ss:ms) beside it, the tempo and the loop.
+    the time (h:mm:ss:ms) beside it and the tempo. The song position and the loop start and
+    loop length displays have the panel's arrows (the same widgets: the loop's start keeps its
+    length, the length is at least a bar, held arrows repeat; off in Pattern mode), and the
+    panel's Loop lever with its LED sits at their right; a change shows in both windows and
+    marks the song modified.
   - The transport buttons, and Maximize and Full screen (Esc leaves it).
   - ZOOM (`- 1.00x +` at the end of the toolbar, or Ctrl + mouse wheel over the window): the
     displays and the grid from 0.75x to 1.5x in steps of 0.25, the Master Rack's range; a click

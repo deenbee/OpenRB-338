@@ -19,6 +19,10 @@
 //! An edit of a step changes the pattern that row plays, wherever the song plays it, as in the
 //! original; an automation value replaces the events of its controller in that row's 48 ticks.
 //!
+//! The position strip reuses the panel's own controls through the app ([`StripPart`], task-224):
+//! the song position, the loop start and the loop length displays with their arrows, and the
+//! Loop lever with its LED (no caption), so a change in either window is the same change.
+//!
 //! The toolbar's ZOOM (task-223; Ctrl + mouse wheel too; the setting `tracker_zoom`) sizes the
 //! position strip and the grid from 0.75x to 1.5x in the Master Rack's steps
 //! ([`crate::zoom`]): each is laid out at 1x in a layer egui scales, with its text laid out
@@ -852,10 +856,7 @@ impl App {
                         ui,
                         &mut t,
                         readout,
-                        |ui, lit| {
-                            app.borrow_mut()
-                                .transport_bar_control_lit(ui, ("orb_tkr", serial), lit)
-                        },
+                        |ui, part| strip_part(&mut app.borrow_mut(), ui, ("orb_tkr", serial), part),
                         |ui| {
                             app.borrow_mut().transport_buttons(
                                 ui,
@@ -1194,9 +1195,6 @@ struct Readout {
     tick: i32,
     /// BPM * 1000.
     tempo: i32,
-    loop_start: i32,
-    loop_end: i32,
-    looping: bool,
     /// Song mode: the song position and the time are lit; in pattern mode they are off.
     song_mode: bool,
 }
@@ -1207,9 +1205,6 @@ impl Readout {
             song_mode: t.song_mode,
             tick: t.position,
             tempo: t.tempo,
-            loop_start: t.loop_start,
-            loop_end: t.loop_end,
-            looping: t.looping,
         }
     }
 
@@ -1259,15 +1254,6 @@ impl Readout {
     fn tempo(&self) -> String {
         let t = self.tempo.max(0);
         format!("{:>3}", (t + 500) / 1000)
-    }
-
-    /// The loop as the panel shows it: its first bar and its length in bars.
-    fn looped(&self) -> String {
-        format!(
-            "{:>3} {:>3}",
-            self.loop_start / BAR + 1,
-            ((self.loop_end - self.loop_start) / BAR).max(0)
-        )
     }
 }
 
@@ -1370,16 +1356,46 @@ fn lcd_box_pair(ui: &mut Ui, caption: &str, (a, b): (&str, &str), dim: bool, gap
     });
 }
 
-/// The strip under the toolbar: the panel's song position display with its arrows (`song_pos`),
-/// then read-only displays: the position to the tick beside the time, the tempo and the loop; at
-/// the right end the transport's four buttons side by side as on the panel (`transport`) and the
-/// window's size. When the room right of the displays is less than that right end needs (a
+/// The panel's own controls the position strip shows, drawn by the app (`panel` of
+/// [`position_strip`]): the same widgets, behavior, repeat and limits as the panel's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum StripPart {
+    /// The song position display and its arrows; lit in song mode only.
+    SongPos(bool),
+    /// The loop start display and its arrows.
+    LoopStart,
+    /// The loop length display and its arrows.
+    LoopLength,
+    /// The Loop lever with its LED.
+    LoopSwitch,
+}
+
+/// Draws a [`StripPart`] with the app's panel controls, for the window `id`.
+fn strip_part(
+    app: &mut App,
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    p: StripPart,
+) {
+    match p {
+        StripPart::SongPos(lit) => app.transport_bar_control_lit(ui, id, lit),
+        StripPart::LoopStart => app.transport_loop_control(ui, id, false),
+        StripPart::LoopLength => app.transport_loop_control(ui, id, true),
+        StripPart::LoopSwitch => app.transport_loop_switch(ui, id),
+    }
+}
+
+/// The strip under the toolbar: the panel's song position display with its arrows (`panel`),
+/// then read-only displays: the position to the tick beside the time and the tempo, then the
+/// panel's Loop start and Loop length displays with their arrows and its Loop lever (`panel`);
+/// at the right end the transport's four buttons side by side as on the panel (`transport`) and
+/// the window's size. When the room right of the displays is less than that right end needs (a
 /// narrow window, or a high zoom), the right end goes to a line of its own under them.
 fn position_strip(
     ui: &mut Ui,
     t: &mut Tracker,
     r: Readout,
-    song_pos: impl FnOnce(&mut Ui, bool),
+    mut panel: impl FnMut(&mut Ui, StripPart),
     transport: impl FnOnce(&mut Ui),
 ) {
     // the right end's width, as last drawn
@@ -1402,7 +1418,7 @@ fn position_strip(
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.label(RichText::new("SONG POS").size(9.0).color(INK_DIM));
             // lit in song mode only; the box is drawn either way, so the layout stays
-            song_pos(ui, r.song_mode);
+            panel(ui, StripPart::SongPos(r.song_mode));
         });
         let (pos, time, dim) = r.shown();
         // one line: the position, then the time a little apart (no second row)
@@ -1416,23 +1432,16 @@ fn position_strip(
              (h:mm:ss:ms)",
         );
         lcd_box(ui, "TEMPO", &[(&r.tempo(), false)], "Beats per minute");
-        // always lit; the LED says whether the transport's Loop is on
+        // the panel's Loop start and Loop length displays with their arrows, then its Loop
+        // lever with the LED (no caption: the panel has none)
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
+            // level with the other displays, which have a caption above
+            ui.add_space(11.0);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                let (led, _) = ui.allocate_exact_size(vec2(9.0, 9.0), Sense::hover());
-                mode_led(ui.painter(), led, r.looping);
-                ui.label(RichText::new("LOOP START  LEN").size(9.0).color(INK_DIM));
-            });
-            let s = r.looped();
-            let (rect, resp) = ui.allocate_exact_size(lcd_size(&s), Sense::hover());
-            lcd_face(ui.painter(), rect);
-            lcd_line(ui, rect.min + vec2(3.0, 3.0), &s, false);
-            resp.on_hover_text(if r.looping {
-                "The loop's first bar and its length in bars (Loop on)"
-            } else {
-                "The loop's first bar and its length in bars (Loop off: the LED is dark)"
+                ui.spacing_mut().item_spacing.x = 6.0;
+                panel(ui, StripPart::LoopStart);
+                panel(ui, StripPart::LoopLength);
+                panel(ui, StripPart::LoopSwitch);
             });
         });
         let room = ui.available_width();
@@ -2607,9 +2616,6 @@ mod tests {
         let mut r = Readout {
             tick: 0,
             tempo: 120_000,
-            loop_start: 4 * BAR,
-            loop_end: 12 * BAR,
-            looping: true,
             song_mode: true,
         };
         assert_eq!(r.position(), "  1.1.1. 1");
@@ -2628,7 +2634,6 @@ mod tests {
         assert_eq!(r.tempo(), "120");
         r.tempo = 99_600;
         assert_eq!(r.tempo(), "100");
-        assert_eq!(r.looped(), "  5   8");
         assert_eq!(lcd_size("  1.1.1. 1").x, 7.0 * 9.0 + 3.0 * 4.0 + 6.0);
     }
 
@@ -2696,7 +2701,7 @@ mod tests {
                 ui,
                 &mut t,
                 r,
-                |ui, lit| app.transport_bar_control_lit(ui, "test", lit),
+                |ui, part| strip_part(app, ui, "test", part),
                 |_| {},
             );
             Rect::from_min_max(top, ui.min_rect().max)
@@ -2708,9 +2713,6 @@ mod tests {
         let mut r = Readout {
             tick: 3 * BAR + 100,
             tempo: 120_000,
-            loop_start: 0,
-            loop_end: 4 * BAR,
-            looping: true,
             song_mode: true,
         };
         // the text: song mode as before, pattern mode blank digits of the same widths
@@ -2751,15 +2753,16 @@ mod tests {
         };
         let digits = |p: &Painted, r: std::ops::Range<usize>| p.images[r].to_vec();
         // image order: SONG POS 0..3, its arrows 3..5, position 5..12, time 12..20,
-        // TEMPO 20..23, loop 23..30
-        let (song_pos, arrows, pos, time, tempo, looped) =
-            (0..3, 3..5, 5..12, 12..20, 20..23, 23..30);
+        // TEMPO 20..23, loop start 23..26 and its arrows 26..28, loop length 28..31 and its
+        // arrows 31..33, the Loop lever 33
+        let (song_pos, arrows, pos, time, tempo) = (0..3, 3..5, 5..12, 12..20, 20..23);
+        let (loop_digits, loop_rest) = ([23..26, 28..31], [26..28, 31..34]);
 
         for playing in [false, true] {
             let t = &mut app.panel.transport;
             (t.song_mode, t.playing, t.position, t.looping) = (true, playing, 3 * BAR + 100, true);
             let song = strip_frame(&ctx, &mut app);
-            assert_eq!(song.images.len(), 30, "{song:?}");
+            assert_eq!(song.images.len(), 34, "{song:?}");
             // song mode: digits and lit dots (the position's 3 and the time's 3 colons x 2)
             assert_eq!(
                 (song.lit_dots, song.unlit_dots),
@@ -2773,7 +2776,7 @@ mod tests {
             // pattern mode, the next frame: only unlit faces, same tint, unlit dots
             app.panel.set_switch("transport.mode", 0);
             let off = strip_frame(&ctx, &mut app);
-            assert_eq!(off.images.len(), 30);
+            assert_eq!(off.images.len(), 34);
             assert_eq!((off.lit_dots, off.unlit_dots), (0, 9), "playing {playing}");
             for (name, range) in [("song pos", &song_pos), ("pos", &pos), ("time", &time)] {
                 assert_eq!(
@@ -2787,8 +2790,13 @@ mod tests {
             }
             // the layout and everything else stay put
             assert_eq!(off.rect, song.rect);
-            for r in [&arrows, &tempo, &looped] {
+            for r in [&arrows, &tempo].into_iter().chain(&loop_rest) {
                 assert_eq!(digits(&off, r.clone()), digits(&song, r.clone()));
+            }
+            // the loop displays are off in pattern mode too, as the panel's (`Panel::display`)
+            for r in &loop_digits {
+                assert_eq!(blanks(&song, r.clone()), 2, "bar 1: two blank cells");
+                assert_eq!(blanks(&off, r.clone()), 3, "the loop digits are blank");
             }
             for r in [&song_pos, &pos, &time] {
                 let cells = |p: &Painted| -> Vec<Rect> {
@@ -2801,6 +2809,150 @@ mod tests {
             let back = strip_frame(&ctx, &mut app);
             assert_eq!(back, song);
         }
+    }
+
+    /// The strip at `zoom` and a click on the part image `index` (its order is in the test of
+    /// the displays above), as in the window: gives the app after the click, with the panel's
+    /// edits noted as the app's frame does (`note_edits`).
+    fn click_strip_part(app: &mut App, zoom: f32, index: usize) {
+        let sheet = full_sheet(8, false, None);
+        let room = vec2(1100.0, 300.0) * zoom;
+        let ctx = egui::Context::default();
+        let mut t = Tracker::default();
+        let shapes = flat(zoom_frames(
+            &ctx,
+            app,
+            &mut t,
+            &sheet,
+            zoom,
+            room,
+            3,
+            vec![],
+        ));
+        let images: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        let at = images[index].center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![press(true)],
+            vec![press(false)],
+        ] {
+            zoom_frames(&ctx, app, &mut t, &sheet, zoom, room, 1, events);
+        }
+        app.note_edits();
+    }
+
+    /// The loop's start, its length and Loop, as the panel's displays and lever show them.
+    fn loop_state(app: &App) -> (i32, i32, bool) {
+        let p = &app.panel;
+        (
+            p.display("transport.loop_start").unwrap_or(-1),
+            p.display("transport.loop_length").unwrap_or(-1),
+            p.transport.looping,
+        )
+    }
+
+    /// The strip's Loop start and Loop length arrows and its Loop lever, clicked at every zoom,
+    /// do what the panel's do (task-224): the panel's displays and the transport change, the
+    /// panel's events carry the change to the player, the song is marked modified, and the
+    /// limits hold (start 1 to the last bar, length at least 1 bar).
+    #[test]
+    fn the_loop_arrows_and_lever_change_the_panels_loop_at_every_zoom() {
+        let _look = crate::art::LookGuard::take();
+        // image order: loop start's arrows 26 (up) and 27 (down), loop length's 31 and 32,
+        // the Loop lever 33
+        let (start_up, start_down, len_up, len_down, lever) = (26, 27, 31, 32, 33);
+        for zoom in ZOOMS {
+            let mut app = test_app();
+            let t = &mut app.panel.transport;
+            (t.song_mode, t.loop_start, t.loop_end, t.looping) = (true, 2 * BAR, 6 * BAR, false);
+            assert_eq!(loop_state(&app), (3, 4, false));
+            let events = app.panel.events.len();
+            // the start moves and keeps the length
+            click_strip_part(&mut app, zoom, start_up);
+            assert_eq!(loop_state(&app), (4, 4, false), "zoom {zoom}");
+            assert_eq!(app.panel.transport.loop_end, 7 * BAR);
+            assert!(
+                app.panel.events.len() > events,
+                "zoom {zoom}: the player is told"
+            );
+            assert!(app.doc.modified, "zoom {zoom}: marked modified");
+            click_strip_part(&mut app, zoom, start_down);
+            assert_eq!(loop_state(&app), (3, 4, false), "zoom {zoom}");
+            // the length changes the end
+            click_strip_part(&mut app, zoom, len_up);
+            assert_eq!(loop_state(&app), (3, 5, false), "zoom {zoom}");
+            for _ in 0..8 {
+                click_strip_part(&mut app, zoom, len_down);
+            }
+            assert_eq!(
+                loop_state(&app),
+                (3, 1, false),
+                "zoom {zoom}: at least 1 bar"
+            );
+            // the start stops at bar 1
+            for _ in 0..5 {
+                click_strip_part(&mut app, zoom, start_down);
+            }
+            assert_eq!(loop_state(&app).0, 1, "zoom {zoom}: bar 1");
+            // the lever: Loop on and off, as the panel's switch
+            let events = app.panel.events.len();
+            app.doc.modified = false;
+            click_strip_part(&mut app, zoom, lever);
+            assert!(app.panel.transport.looping, "zoom {zoom}: Loop on");
+            assert!(
+                app.panel.events.len() > events,
+                "zoom {zoom}: the player is told"
+            );
+            assert!(app.doc.modified, "zoom {zoom}: marked modified");
+            click_strip_part(&mut app, zoom, lever);
+            assert!(!app.panel.transport.looping, "zoom {zoom}: Loop off");
+        }
+    }
+
+    /// The loop's length stops at the end's limit, and in pattern mode the arrows do nothing
+    /// (blank displays) while the lever still toggles Loop, as on the panel.
+    #[test]
+    fn the_loop_length_stops_at_the_limit_and_the_arrows_are_inert_in_pattern_mode() {
+        let _look = crate::art::LookGuard::take();
+        let (start_up, len_up, lever) = (26, 31, 33);
+        let mut app = test_app();
+        let t = &mut app.panel.transport;
+        (t.song_mode, t.loop_start, t.loop_end) = (true, 0, BAR);
+        // from the bar before the end's limit: the length stops there, as the panel's
+        app.panel.transport.loop_start = 0;
+        app.panel.transport.loop_end = 997 * BAR;
+        for _ in 0..4 {
+            click_strip_part(&mut app, 1.0, len_up);
+        }
+        assert_eq!(app.panel.transport.loop_end, 999 * BAR, "the last bar");
+        assert_eq!(loop_state(&app), (1, 999, app.panel.transport.looping));
+        // pattern mode: blank displays, the arrows change nothing, the lever works
+        app.panel.set_switch("transport.mode", 0);
+        assert_eq!(loop_state(&app).0, -1);
+        let before = (app.panel.transport.loop_start, app.panel.transport.loop_end);
+        let events = app.panel.events.len();
+        click_strip_part(&mut app, 1.0, start_up);
+        click_strip_part(&mut app, 1.0, len_up);
+        assert_eq!(
+            (app.panel.transport.loop_start, app.panel.transport.loop_end),
+            before
+        );
+        assert_eq!(app.panel.events.len(), events, "nothing is sent");
+        let on = app.panel.transport.looping;
+        click_strip_part(&mut app, 1.0, lever);
+        assert_eq!(app.panel.transport.looping, !on);
     }
 
     #[test]
@@ -2920,11 +3072,7 @@ mod tests {
                                 ui,
                                 t,
                                 readout,
-                                |ui, lit| {
-                                    app_cell
-                                        .borrow_mut()
-                                        .transport_bar_control_lit(ui, "test", lit)
-                                },
+                                |ui, part| strip_part(&mut app_cell.borrow_mut(), ui, "test", part),
                                 |ui| {
                                     app_cell.borrow_mut().transport_buttons(
                                         ui,
@@ -3047,8 +3195,8 @@ mod tests {
                 .filter(|s| matches!(s, egui::Shape::Rect(r) if r.brush.is_some()))
                 .count()
         };
-        // the 30 display cells and arrows, the transport's buttons
-        assert!(images(one) >= 34, "{}", images(one));
+        // the 34 display cells, arrows and the Loop lever, the transport's buttons
+        assert!(images(one) >= 38, "{}", images(one));
         for (zoom, shapes) in &painted {
             assert_eq!(shapes.len(), one.len(), "zoom {zoom}: the same shapes");
             // back to 1x about the zoomed part's corner
@@ -3132,7 +3280,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            let (displays, transport) = images.split_at(30);
+            let (displays, transport) = images.split_at(34);
             let bound = |rs: &[Rect]| rs.iter().fold(Rect::NOTHING, |a, r| a.union(*r));
             let buttons: Vec<Rect> = shapes
                 .iter()

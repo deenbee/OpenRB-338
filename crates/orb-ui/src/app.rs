@@ -1926,9 +1926,81 @@ impl App {
         window: impl std::hash::Hash + std::fmt::Debug,
         lit: bool,
     ) {
+        let value = lit.then(|| self.panel.transport.bar_display());
+        self.display_with_arrows(ui, &window, value, "transport.bar_up", "transport.bar_down");
+    }
+
+    /// The transport's Loop start (`which` false) or Loop length (true) display with its two
+    /// original skin arrows, as on the panel (`Panel::display`, `Panel::arrow` and the held-
+    /// button repeat): blank in pattern mode, where the panel's are off and inert.
+    pub(crate) fn transport_loop_control(
+        &mut self,
+        ui: &mut Ui,
+        window: impl std::hash::Hash + std::fmt::Debug,
+        length: bool,
+    ) {
+        let (display, up, down) = if length {
+            (
+                "transport.loop_length",
+                "transport.loop_length_up",
+                "transport.loop_length_down",
+            )
+        } else {
+            (
+                "transport.loop_start",
+                "transport.loop_start_up",
+                "transport.loop_start_down",
+            )
+        };
+        let value = self.panel.display(display);
+        self.display_with_arrows(ui, &window, value, up, down);
+    }
+
+    /// The transport's Loop switch (`transport.loop`) in a window: the panel's own part (the
+    /// lever and its LED, at its size), doing what the panel's does at mouse down
+    /// (`Panel::press`).
+    pub(crate) fn transport_loop_switch(
+        &mut self,
+        ui: &mut Ui,
+        window: impl std::hash::Hash + std::fmt::Debug,
+    ) {
+        let Some(c) = self.ctls.iter().find(|c| c.id == "transport.loop").cloned() else {
+            return;
+        };
+        let now = ui.input(|i| i.time);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(c.w, c.h), Sense::hover());
+        let response = ui.interact(
+            rect,
+            egui::Id::unique(("window_transport_loop", &window)),
+            Sense::click_and_drag(),
+        );
+        let gesture_id = egui::Id::unique(("window_transport_loop_gesture", &window));
+        let down = Self::primary_pointer_down(ui, &response);
+        let mut g = ui
+            .data(|d| d.get_temp::<Gesture>(gesture_id))
+            .unwrap_or_default();
+        if down && !g.down {
+            self.panel.press(&c.id, now);
+        }
+        g.down = down;
+        ui.data_mut(|d| d.insert_temp(gesture_id, g));
+        let name = self.panel.part_name(&c, down, now);
+        paint_part(ui, &name, rect);
+        response.on_hover_text("Loop on or off");
+    }
+
+    /// A three-digit display (`value`, blank when None) with the up and down arrows of the
+    /// panel's skin at its right, each acting as the panel's control `up` and `down`.
+    fn display_with_arrows(
+        &mut self,
+        ui: &mut Ui,
+        window: &(impl std::hash::Hash + std::fmt::Debug),
+        value: Option<i32>,
+        up: &str,
+        down: &str,
+    ) {
         let size = Vec2::new(39.0, 19.0);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let value = lit.then(|| self.panel.transport.bar_display());
         for (i, frame) in behavior::digit_frames(value, 3).into_iter().enumerate() {
             let digit_rect = Rect::from_min_size(
                 rect.min + Vec2::new(i as f32 * 9.0, 1.5),
@@ -1938,28 +2010,18 @@ impl App {
         }
 
         for (control_id, rest, pressed, y) in [
-            (
-                "transport.bar_up",
-                "arrow_inc_rest",
-                "arrow_inc_pressed",
-                0.0,
-            ),
-            (
-                "transport.bar_down",
-                "arrow_dec_rest",
-                "arrow_dec_pressed",
-                9.0,
-            ),
+            (up, "arrow_inc_rest", "arrow_inc_pressed", 0.0),
+            (down, "arrow_dec_rest", "arrow_dec_pressed", 9.0),
         ] {
             let part = art::part(rest).expect("the transport arrow SVG is embedded");
             let arrow_rect =
                 Rect::from_min_size(rect.min + Vec2::new(27.0, y), Vec2::new(part.w, part.h));
             let response = ui.interact(
                 arrow_rect,
-                egui::Id::unique(("window_transport_bar", &window, control_id)),
+                egui::Id::unique(("window_transport_bar", window, control_id)),
                 Sense::click_and_drag(),
             );
-            let gesture_id = egui::Id::unique(("window_transport_bar_repeat", &window, control_id));
+            let gesture_id = egui::Id::unique(("window_transport_bar_repeat", window, control_id));
             self.repeat_with_id(ui, control_id, &response, gesture_id);
             let name = if Self::primary_pointer_down(ui, &response) {
                 pressed
