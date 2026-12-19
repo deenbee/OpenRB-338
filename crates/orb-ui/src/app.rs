@@ -370,6 +370,7 @@ impl App {
         this.master_rack.zoom = this.settings.rack_zoom;
         this.master_rack.cable_anim = this.settings.rack_cable_anim;
         this.tracker.zoom = this.settings.tracker_zoom;
+        this.tracker.vu_mode = this.settings.tracker_vu_mode;
         // the rack starts in its default state, as for a new song (task-215)
         this.reset_rack();
         this
@@ -1523,7 +1524,9 @@ impl App {
             || rack.cable_anim != self.settings.rack_cable_anim
             || (rack.zoom != self.settings.rack_zoom && !ctx.input(|i| i.pointer.any_down()))
             || tracker_zoom != self.settings.tracker_zoom
+            || self.tracker.vu_mode != self.settings.tracker_vu_mode
         {
+            self.settings.tracker_vu_mode = self.tracker.vu_mode;
             self.settings.rack_texture = rack.texture;
             self.settings.rack_cable_anim = rack.cable_anim;
             self.settings.rack_zoom = rack.zoom;

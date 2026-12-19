@@ -7,7 +7,9 @@
 //! or Export, and of the last mod; task-144), `startup_sound` (a bool), `rack_texture` (`off`,
 //! `grain` or `desk`: the Master Rack's module plates), `rack_zoom` (0.75 to 1.5: the Master
 //! Rack's zoom), `rack_cable_anim` (a bool: the cables swing after a flip), `tracker_zoom`
-//! (0.75 to 1.5: ORB-TKR's zoom, task-223; a missing or non-number value is 1). Nothing of the
+//! (0.75 to 1.5: ORB-TKR's zoom, task-223; a missing or non-number value is 1) and
+//! `tracker_vu_mode` (`peak` or `avg`: ORB-TKR's VU ballistics, task-225; a missing or bad
+//! value is `peak`). Nothing of the
 //! rack's patch is stored (task-215): the rack starts as the default patch with no CV cable,
 //! and the `rack_lfo`, `rack_cv` and `rack_cv_trim` of an older file are ignored and gone at
 //! the next write. The patch lives in the `.rbr` beside a saved song or one saved by hand.
@@ -36,6 +38,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::tracker_vu::VuMode;
 
 /// How many recent folders are kept.
 pub const MAX_RECENT: usize = 8;
@@ -180,6 +184,8 @@ pub struct Settings {
     pub rack_cable_anim: bool,
     /// ORB-TKR's zoom, 0.75 to 1.5 (its toolbar's ZOOM). Stored as `tracker_zoom`.
     pub tracker_zoom: f32,
+    /// ORB-TKR's VU ballistics (its toolbar's PEAK / AVG). Stored as `tracker_vu_mode`.
+    pub tracker_vu_mode: VuMode,
     /// Whether the TR-808 step editor previews hits while editing.
     pub drum_auto_play_808: bool,
     /// Whether the TR-909 step editor previews hits while editing.
@@ -237,6 +243,7 @@ impl Default for Settings {
             rack_zoom: 1.0,
             rack_cable_anim: true,
             tracker_zoom: 1.0,
+            tracker_vu_mode: VuMode::Peak,
             drum_auto_play_808: false,
             drum_auto_play_909: false,
             tb303_auto_play_1: false,
@@ -314,6 +321,7 @@ struct Stored<'a> {
     rack_zoom: f32,
     rack_cable_anim: bool,
     tracker_zoom: f32,
+    tracker_vu_mode: VuMode,
     drum_auto_play_808: bool,
     drum_auto_play_909: bool,
     tb303_auto_play_1: bool,
@@ -407,6 +415,14 @@ impl Settings {
         let number = |v: &toml::Value| v.as_float().or_else(|| v.as_integer().map(|i| i as f64));
         if let Some(z) = table.get("tracker_zoom").and_then(number) {
             s.tracker_zoom = crate::zoom::clamp_zoom(z as f32);
+        }
+        // a missing, bad or unknown mode is peak (task-225)
+        if let Some(m) = table
+            .get("tracker_vu_mode")
+            .and_then(|v| v.as_str())
+            .and_then(VuMode::parse)
+        {
+            s.tracker_vu_mode = m;
         }
         // `rack_lfo`, `rack_cv` and `rack_cv_trim` of an older file are ignored (task-215)
         if let Some(b) = table.get("drum_auto_play_808").and_then(|v| v.as_bool()) {
@@ -551,6 +567,7 @@ impl Settings {
             rack_zoom: self.rack_zoom,
             rack_cable_anim: self.rack_cable_anim,
             tracker_zoom: self.tracker_zoom,
+            tracker_vu_mode: self.tracker_vu_mode,
             drum_auto_play_808: self.drum_auto_play_808,
             drum_auto_play_909: self.drum_auto_play_909,
             tb303_auto_play_1: self.tb303_auto_play_1,

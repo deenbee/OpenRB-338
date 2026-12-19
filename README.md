@@ -107,7 +107,12 @@ ReBirth song.
     pattern section is on.
   - Pages of 4, 8 or 16 bars, and Follow, which keeps the playing row in sight.
   - Compact narrows empty channels; Hide unused leaves them out.
-  - VU meters per channel.
+  - VU meters per channel, on a dB scale: ten segments from -36 dB (-36, -30, -24, -18, -12,
+    -9, -6, -3, -1, 0), green, yellow from -9 dB, orange from -3 dB and red at the clip. A thin
+    mark holds the highest level for 1 s, then falls. PEAK (the default) rises at once and falls
+    at 20 dB per second; AVG is a 300 ms average of the channel's meter (not a true RMS). The
+    choice is kept in `ui.toml` as `tracker_vu_mode`. A machine that is off, or whose mixer
+    channel is muted or at level 0, lights nothing, and stopping clears the meters.
   - Seven-segment displays like the panel's: the song position, the position to the tick with
     the time (h:mm:ss:ms) beside it and the tempo. The song position and the loop start and
     loop length displays have the panel's arrows (the same widgets: the loop's start keeps its

@@ -288,6 +288,11 @@ pub struct Panel {
     pub comp_id: u8,
     /// Meter states 0..=10 by control id (mixer, master, effect input); engine-fed.
     pub meters: HashMap<String, u8>,
+    /// The mixer channels' meter bytes 0..=127 as the engine has them (ORB-TKR's dB meters;
+    /// the panel uses `meters`).
+    pub channel_bytes: [u8; 4],
+    /// Whether each mixer channel passes sound: enabled, and its level above 0.
+    pub channel_audible: [bool; 4],
     /// The compressor's nine gain-reduction LEDs: 0 off, 1 green, 2 amber, 3 red.
     pub gr_leds: [u8; 9],
     /// The song's sound model: the Options menu's "Vintage ReBirth Synth Sound" (GLOB byte 482,
@@ -352,6 +357,8 @@ impl Panel {
             pcf_id: 0,
             comp_id: 0,
             meters: HashMap::new(),
+            channel_bytes: [0; 4],
+            channel_audible: [true; 4],
             gr_leds: [0; 9],
             vintage: false,
             events: Vec::new(),

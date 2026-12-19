@@ -37,6 +37,7 @@ pub mod settings;
 pub mod shortcuts;
 pub mod tb303_editor;
 pub mod tracker;
+pub mod tracker_vu;
 pub mod version;
 pub mod wood;
 pub mod zoom;

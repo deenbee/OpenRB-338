@@ -299,3 +299,33 @@ fn the_tracker_zoom_is_stored_and_a_missing_or_bad_value_is_1() {
         assert_eq!(s.rack_zoom, 1.0, "{text:?}");
     }
 }
+
+/// ORB-TKR's VU mode is stored as `tracker_vu_mode` (task-225): it round-trips, and a missing
+/// key, a bad type or an unknown name gives peak.
+#[test]
+fn the_tracker_vu_mode_is_stored_and_a_missing_or_bad_value_is_peak() {
+    use orb_ui::tracker_vu::VuMode;
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("ui.toml");
+    let mut s = Settings::load_from(&file);
+    assert_eq!(s.tracker_vu_mode, VuMode::Peak, "no file");
+    s.tracker_vu_mode = VuMode::Avg;
+    s.save().unwrap();
+    let t: toml::Table = fs::read_to_string(&file).unwrap().parse().unwrap();
+    assert_eq!(t["tracker_vu_mode"].as_str(), Some("avg"));
+    assert_eq!(Settings::load_from(&file).tracker_vu_mode, VuMode::Avg);
+    for (text, mode) in [
+        ("startup_sound = false\n", VuMode::Peak),
+        ("tracker_vu_mode = \"avg\"\n", VuMode::Avg),
+        ("tracker_vu_mode = \"peak\"\n", VuMode::Peak),
+        ("tracker_vu_mode = \"AVG\"\n", VuMode::Peak),
+        ("tracker_vu_mode = \"rms\"\n", VuMode::Peak),
+        ("tracker_vu_mode = 1\n", VuMode::Peak),
+        ("tracker_vu_mode = true\n", VuMode::Peak),
+    ] {
+        fs::write(&file, text).unwrap();
+        let s = Settings::load_from(&file);
+        assert_eq!(s.tracker_vu_mode, mode, "{text:?}");
+        assert_eq!(s.tracker_zoom, 1.0, "{text:?}");
+    }
+}

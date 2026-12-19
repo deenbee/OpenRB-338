@@ -1181,6 +1181,12 @@ impl Link {
                 meter_state(s.channel_meters[c]),
             );
         }
+        // the raw bytes and the mixer's switches, for ORB-TKR's dB meters (task-225)
+        panel.channel_bytes = s.channel_meters;
+        panel.channel_audible = std::array::from_fn(|c| {
+            let ch = s.mixer.channels[c];
+            ch.enabled != 0 && ch.level != 0
+        });
         panel
             .meters
             .insert("master.meter_l".into(), meter_state(s.master_meters[0]));

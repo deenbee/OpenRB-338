@@ -44,6 +44,7 @@ use crate::link::ROW_DEVICES;
 use crate::model::{BAR, Event, Step303};
 use crate::palette::{AMBER, INK, INK_DIM};
 use crate::tb303_editor::{pitch_name, step_to_pitch};
+use crate::tracker_vu::{self, VuMode, VuState};
 use crate::zoom::{ZOOM_MAX, ZOOM_MIN, clamp_zoom, zoom_step};
 
 /// The ticks of a row: a sixteenth.
@@ -176,6 +177,11 @@ pub struct Tracker {
     /// VU meters in the heads, as in the classic trackers: a segmented bar for the TB-303s'
     /// notes, the drum machines' PAT and the automation tracks, one LED for a drum channel.
     pub vu: bool,
+    /// The meters' ballistics, PEAK or AVG (the toolbar's switch; the setting
+    /// `tracker_vu_mode`).
+    pub vu_mode: VuMode,
+    /// What the meters show now: the levels and the holds ([`VuState`]).
+    vu_state: VuState,
     /// The window fills the app's window (under the menu bar).
     pub maximized: bool,
     /// As maximized, with the app's window in full screen; Esc leaves it.
@@ -217,6 +223,8 @@ impl Default for Tracker {
             compact: true,
             hide_unused: false,
             vu: false,
+            vu_mode: VuMode::Peak,
+            vu_state: VuState::default(),
             maximized: false,
             fullscreen: false,
             pinned: HashSet::new(),
@@ -334,9 +342,17 @@ struct Sheet {
     /// Pattern view: the playing step of each section.
     play_steps: [Option<usize>; 4],
     /// The VU meters (any view, while playing): the playing step of each section, the mixer
-    /// channel meters (states 0..=10, `link::meter_state`) and the song position.
+    /// channel meters (the engine's bytes 0..=127, 0 for a channel that is [`Sheet::silent`])
+    /// and the song position.
     vu_steps: [Option<usize>; 4],
     meters: [u8; 4],
+    /// The machines that make no sound: switched off, or their mixer channel muted or at
+    /// level 0. Nothing of them lights (task-225).
+    silent: [bool; 4],
+    /// The lit segments (0..=10) of each channel and the segment of its hold mark (0: none),
+    /// from [`VuState`] ([`Sheet::apply_vu`]).
+    levels: [u8; 4],
+    holds: [u8; 4],
     play_tick: Option<i32>,
     view_pats: [u8; 4],
     init_pat: [u8; 4],
@@ -415,8 +431,8 @@ impl Sheet {
     /// automation track; `None`: no bar (the TB-303s' PAT and the drum channels, which have LEDs).
     fn vu_level(&self, key: ColKey) -> Option<u8> {
         match key {
-            ColKey::Synth(r) => Some(self.meters[r]),
-            ColKey::Pat(r) if r >= 2 => Some(self.meters[r]),
+            ColKey::Synth(r) => Some(self.levels[r]),
+            ColKey::Pat(r) if r >= 2 => Some(self.levels[r]),
             ColKey::Pat(_) | ColKey::Drum(..) => None,
             ColKey::Auto(track, ctrl) => {
                 let Some(tick) = self.play_tick else {
@@ -435,9 +451,32 @@ impl Sheet {
         }
     }
 
+    /// The hold mark's segment (1..=10) of a column's bar, 0 for none (an automation track and
+    /// the drum LEDs have no hold).
+    fn vu_hold(&self, key: ColKey) -> u8 {
+        match key {
+            ColKey::Synth(r) => self.holds[r],
+            ColKey::Pat(r) if r >= 2 => self.holds[r],
+            _ => 0,
+        }
+    }
+
+    /// Advances the channels' meters to `now` ([`VuState::update`]) and takes the levels and
+    /// the holds. A silent machine's bytes count as 0 and its state is cleared.
+    fn apply_vu(&mut self, state: &mut VuState, mode: VuMode, now: f64) {
+        let bytes = std::array::from_fn(|r| if self.silent[r] { 0 } else { self.meters[r] });
+        state.update(now, mode, bytes, self.silent, self.playing);
+        self.levels = state.levels();
+        self.holds = state.holds();
+    }
+
     /// The level 0..=10 of a drum channel's LED: the machine's meter (at least the first green)
-    /// while the playing step of the playing pattern hits the instrument, else 0.
+    /// while the playing step of the playing pattern hits the instrument, else 0. A machine
+    /// that is off or silent never lights (the step still runs while it is off).
     fn drum_led(&self, r: usize, inst: usize) -> u8 {
+        if self.silent[r] {
+            return 0;
+        }
         let Some(step) = self.vu_steps[r] else {
             return 0;
         };
@@ -448,7 +487,7 @@ impl Sheet {
         if self.drum(r, pattern, step, inst) == 0 {
             return 0;
         }
-        self.meters[r].max(1)
+        self.levels[r].max(1)
     }
 
     /// The first event of an automation track in `row` and how many there are.
@@ -766,10 +805,12 @@ impl App {
                 [None; 4]
             },
             vu_steps: if playing { vu_steps } else { [None; 4] },
-            meters: std::array::from_fn(|r| {
-                let id = format!("mixer{}.meter", r + 1);
-                self.panel.meters.get(&id).copied().unwrap_or(0).min(10)
+            meters: self.panel.channel_bytes,
+            silent: std::array::from_fn(|r| {
+                !self.panel.rows[r].enabled || !self.panel.channel_audible[r]
             }),
+            levels: [0; 4],
+            holds: [0; 4],
             play_tick: playing.then_some(t.position),
             view_pats: std::array::from_fn(|r| self.panel.rows[r].pattern.min(31)),
             init_pat: std::array::from_fn(|r| {
@@ -815,10 +856,11 @@ impl App {
         let mut t = std::mem::take(&mut self.tracker);
         // the view is the transport's mode (the panel's MODE switch, the keys, the menu)
         t.set_view(TrackerView::of_mode(self.panel.transport.song_mode));
-        let Some(sheet) = self.tracker_sheet(t.view) else {
+        let Some(mut sheet) = self.tracker_sheet(t.view) else {
             self.tracker = t;
             return;
         };
+        sheet.apply_vu(&mut t.vu_state, t.vu_mode, ctx.input(|i| i.time));
         let mut edits = Vec::new();
         let mut open = true;
         let serial = t.serial;
@@ -1169,8 +1211,18 @@ fn toolbar(ui: &mut Ui, t: &mut Tracker, sheet: &Sheet) {
         ui.checkbox(&mut t.compact, "Compact");
         ui.checkbox(&mut t.hide_unused, "Hide unused")
             .on_hover_text("Hide the drum channels and automation tracks that hold nothing");
-        ui.checkbox(&mut t.vu, "VU")
-            .on_hover_text("VU meters per channel; a drum channel's LED lights on its hits");
+        ui.checkbox(&mut t.vu, "VU").on_hover_text(concat!(
+            "VU meters per channel on a dB scale (-36 to 0 dB, red at the clip); ",
+            "a drum channel's LED lights on its hits"
+        ));
+        ui.add_enabled_ui(t.vu, |ui| {
+            ui.selectable_value(&mut t.vu_mode, VuMode::Peak, "PEAK")
+                .on_hover_text("Rises at once, falls at 20 dB per second; the mark holds 1 s");
+            ui.selectable_value(&mut t.vu_mode, VuMode::Avg, "AVG")
+                .on_hover_text(
+                    "A 300 ms average of the channel's meter (not a true RMS); the mark holds 1 s",
+                );
+        });
         ui.separator();
         ui.label(RichText::new("⌨ Keys").color(INK_DIM))
             .on_hover_text(
@@ -2364,7 +2416,7 @@ fn paint(
                     pos2(cell.max.x - 7.0, cell.min.y + 4.0),
                     pos2(cell.max.x - 3.0, label_bottom - 16.0),
                 );
-                vu_bar(&hp, bar, level);
+                vu_bar(&hp, bar, level, sheet.vu_hold(c.key));
             }
         }
         hp.line_segment(
@@ -2398,16 +2450,20 @@ fn paint(
 
 /// The color of a meter level 1..=10: green, yellow, orange, red.
 fn vu_color(level: u8) -> Color32 {
-    match level {
-        0..=5 => VU_GREEN,
-        6..=7 => VU_YELLOW,
-        8..=9 => VU_ORANGE,
-        _ => VU_RED,
+    if level >= tracker_vu::RED_FROM {
+        VU_RED
+    } else if level >= tracker_vu::ORANGE_FROM {
+        VU_ORANGE
+    } else if level >= tracker_vu::YELLOW_FROM {
+        VU_YELLOW
+    } else {
+        VU_GREEN
     }
 }
 
-/// A segmented VU bar, filled upward: ten segments, the lit ones of `level` (0..=10).
-fn vu_bar(p: &egui::Painter, bar: Rect, level: u8) {
+/// A segmented VU bar, filled upward: ten segments, the lit ones of `level` (0..=10), and a
+/// thin hold mark across the segment `hold` (1..=10; 0: none).
+fn vu_bar(p: &egui::Painter, bar: Rect, level: u8, hold: u8) {
     p.rect_filled(bar.expand(1.0), 1.0, VU_OFF.gamma_multiply(0.6));
     let seg_h = bar.height() / 10.0;
     for i in 1..=10u8 {
@@ -2419,6 +2475,11 @@ fn vu_bar(p: &egui::Painter, bar: Rect, level: u8) {
             vu_color(i).gamma_multiply(0.12)
         };
         p.rect_filled(seg, 0.0, color);
+    }
+    if hold > 0 {
+        let y = bar.max.y - hold as f32 * seg_h + 0.5;
+        let mark = [pos2(bar.min.x - 1.0, y), pos2(bar.max.x + 1.0, y)];
+        p.line_segment(mark, Stroke::new(1.5, vu_color(hold)));
     }
 }
 
@@ -2508,6 +2569,9 @@ mod tests {
             play_steps: [None; 4],
             vu_steps: [None; 4],
             meters: [0; 4],
+            silent: [false; 4],
+            levels: [0; 4],
+            holds: [0; 4],
             play_tick: None,
             view_pats: [0; 4],
             init_pat: [0; 4],
@@ -2561,7 +2625,7 @@ mod tests {
     #[test]
     fn vu_meters_follow_the_mixer_the_hits_and_the_automation() {
         let mut sheet = song_sheet(4, true, Some(16 + 2));
-        sheet.meters = [3, 0, 9, 0];
+        sheet.levels = [3, 0, 9, 0];
         let mut drums = vec![0u8; 194];
         drums[2 + 12 * 2 + 1] = 1; // BD on step 3 of pattern 0
         sheet.drums[0] = drums;
@@ -2588,6 +2652,117 @@ mod tests {
         assert_eq!(vu_color(7), VU_YELLOW);
         assert_eq!(vu_color(8), VU_ORANGE);
         assert_eq!(vu_color(10), VU_RED);
+    }
+
+    /// The tracker's sheet from an app with a player and a panel in the given state, at
+    /// 0.5 s intervals of `frames` updates of the VU state.
+    fn vu_sheet_of(app: &mut App, mode: VuMode, frames: usize) -> Sheet {
+        let mut state = VuState::default();
+        let mut sheet = app.tracker_sheet(TrackerView::Pattern).unwrap();
+        for k in 0..frames {
+            sheet = app.tracker_sheet(TrackerView::Pattern).unwrap();
+            sheet.apply_vu(&mut state, mode, k as f64 * 0.05);
+        }
+        sheet
+    }
+
+    /// A machine switched off (each of the four), or its mixer channel muted or at level 0,
+    /// lights none of its meters, LEDs or holds while playing, in both modes (the user's bug of
+    /// 2026-12-18: the sequencer's step runs while a machine is off, so its LED lit at the first
+    /// green on every hit); the others stay lit.
+    #[test]
+    fn a_machine_that_is_off_or_silent_lights_nothing_in_the_tracker() {
+        use orb_engine::tables::Tables;
+        let (link, _audio) = crate::link::Link::new(std::sync::Arc::new(Tables::new()), None);
+        let mut app = App::with_link(crate::model::Panel::new(), link, None);
+        let mut hit = vec![0u8; 194 * 32];
+        for step in 0..16 {
+            hit[2 + 12 * step + 1] = 1;
+        }
+        for mode in [VuMode::Peak, VuMode::Avg] {
+            for off in 0..4 {
+                for how in 0..3 {
+                    let p = &mut app.panel;
+                    p.transport.playing = true;
+                    p.playing_step303 = [Some(3); 2];
+                    p.playing_step808 = Some(3);
+                    p.playing_step909 = Some(3);
+                    p.channel_bytes = [120; 4];
+                    p.channel_audible = [true; 4];
+                    for r in 0..4 {
+                        p.rows[r].enabled = true;
+                    }
+                    match how {
+                        0 => p.rows[off].enabled = false,
+                        1 => p.channel_audible[off] = false,
+                        // the bytes are stale (not decayed yet) with the machine off
+                        _ => p.rows[off].enabled = false,
+                    }
+                    let mut sheet = vu_sheet_of(&mut app, mode, 40);
+                    sheet.drums = [hit.clone(), hit.clone()];
+                    assert!(sheet.silent[off]);
+                    for r in 0..4 {
+                        let lit = r != off;
+                        // the bars: the TB-303s' notes and the drum machines' PAT
+                        let key = if r < 2 {
+                            ColKey::Synth(r)
+                        } else {
+                            ColKey::Pat(r)
+                        };
+                        assert_eq!(
+                            sheet.vu_level(key).unwrap() > 0,
+                            lit,
+                            "{mode:?} off {off} how {how}: bar {r}"
+                        );
+                        assert_eq!(sheet.vu_hold(key) > 0, lit, "{mode:?} off {off}: hold {r}");
+                        if r >= 2 {
+                            assert_eq!(
+                                sheet.drum_led(r, 1) > 0,
+                                lit,
+                                "{mode:?} off {off} how {how}: LED {r}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The bars and the hold marks are painted in the zoomed layer: a hold mark is a line over
+    /// the bar, in the color of its segment, and the bar has ten segments at any size.
+    #[test]
+    fn the_bar_paints_ten_segments_and_a_hold_mark() {
+        let ctx = egui::Context::default();
+        let mut shapes = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter().clone();
+            let bar = Rect::from_min_max(pos2(10.0, 10.0), pos2(14.0, 110.0));
+            vu_bar(&p, bar, 5, 8);
+            vu_bar(&p, bar, 5, 0);
+            shapes = ui.ctx().graphics_mut(|g| {
+                g.entry(ui.layer_id())
+                    .all_entries()
+                    .map(|c| c.shape.clone())
+                    .collect()
+            });
+        });
+        out.textures_delta.clear();
+        let lines: Vec<_> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::LineSegment { points, stroke } => Some((*points, stroke.color)),
+                _ => None,
+            })
+            .collect();
+        // one hold mark, across the top of segment 8 (10 high each), in orange
+        assert_eq!(lines.len(), 1);
+        assert!((lines[0].0[0].y - (110.0 - 80.0 + 0.5)).abs() < 1e-3);
+        assert_eq!(lines[0].1, VU_ORANGE);
+        let rects = shapes
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::Rect(_)))
+            .count();
+        assert_eq!(rects, 2 * 11);
     }
 
     #[test]
@@ -3700,5 +3875,18 @@ mod tests {
         assert_eq!(app.tracker.zoom, 1.25);
         let app = App::with_settings(crate::model::Panel::new(), None, Default::default());
         assert_eq!(app.tracker.zoom, 1.0);
+    }
+
+    /// The app starts with the VU mode the settings hold (`tracker_vu_mode`), peak by default.
+    #[test]
+    fn the_app_restores_the_tracker_vu_mode() {
+        let settings = crate::settings::Settings {
+            tracker_vu_mode: VuMode::Avg,
+            ..Default::default()
+        };
+        let app = App::with_settings(crate::model::Panel::new(), None, settings);
+        assert_eq!(app.tracker.vu_mode, VuMode::Avg);
+        let app = App::with_settings(crate::model::Panel::new(), None, Default::default());
+        assert_eq!(app.tracker.vu_mode, VuMode::Peak);
     }
 }
