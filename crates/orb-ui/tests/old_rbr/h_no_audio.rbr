@@ -1,0 +1,20 @@
+format = "OpenRB-F38 Master Rack"
+version = 3
+rack = ["lfo", "sub_clean", "eq", "compressor", "sub_clean#3", "stereo"]
+[sub_clean]
+cutoff_hz = 33
+[eq]
+enabled = true
+[[eq.bands]]
+enabled = true
+freq = 120
+gain_db = 5
+q = 1
+[compressor]
+enabled = true
+threshold_db = -30
+["sub_clean#3"]
+cutoff_hz = 21
+[stereo]
+enabled = true
+width = 0.3

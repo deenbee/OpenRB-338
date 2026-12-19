@@ -2,9 +2,9 @@
 //!
 //! Provides optional post-master processing, in this signal order:
 //! - Input trim
-//! - Sub-clean infrasonic high-pass filter (24 dB/oct, 20-40 Hz)
 //! - 6-band parametric mastering EQ (low shelf, four bells with Q, high shelf; each band works on
-//!   the stereo signal, the mid or the side), low and high cut filters (12/24 dB/oct), output gain
+//!   the stereo signal, the mid or the side), low and high cut filters (12/24 dB/oct), output gain,
+//!   with the sub-clean infrasonic high-pass filter (24 dB/oct, 20-40 Hz) at its input (task-235)
 //! - Stereo management (bass mono maker with a 24 dB/oct crossover + stereo width 0..200%)
 //! - Vinyl simulator (off by default): wow and flutter, crackle, hiss and rumble from a fixed-seed
 //!   generator (renders are repeatable), and a choice of four cartridges
@@ -95,7 +95,7 @@ use modules::{
     BitcrushModule, ClassCompModule, CompressorModule, EqModule, LfoModule, LimiterModule,
     MasterInModule, MetersModule, MixerModule, ModuleAcc, OutAcc, RackModule, RotaryModule,
     SILENCE, SLICE, SaturationModule, SliceCtx, SplitterModule, StereoBuf, StereoModule,
-    SubCleanModule, VinylModule, run_module,
+    VinylModule, run_module,
 };
 use params::{CvHold, ParamRef};
 pub use patch::{
@@ -1647,7 +1647,6 @@ fn duck_turn(k: usize) -> usize {
 #[derive(Debug, Clone)]
 struct Slots {
     lfo: Box<[LfoModule; MAX_COPIES]>,
-    sub_clean: Box<[SubCleanModule; MAX_COPIES]>,
     eq: Box<[EqModule; MAX_COPIES]>,
     stereo: Box<[StereoModule; MAX_COPIES]>,
     vinyl: Box<[VinylModule; MAX_COPIES]>,
@@ -1678,10 +1677,6 @@ macro_rules! with_slot {
             ModuleKind::MasterIn | ModuleKind::MasterOut => {}
             ModuleKind::Lfo => {
                 let $x = &mut $slots.lfo[i];
-                $body
-            }
-            ModuleKind::SubClean => {
-                let $x = &mut $slots.sub_clean[i];
                 $body
             }
             ModuleKind::Eq => {
@@ -1736,7 +1731,6 @@ impl Slots {
     fn new() -> Self {
         Self {
             lfo: slots(),
-            sub_clean: slots(),
             eq: slots(),
             stereo: slots(),
             vinyl: slots(),
@@ -2035,7 +2029,7 @@ impl MasterRack {
         self.metering.set_filters();
     }
 
-    /// Sets the coefficients of the filters of the modules in the rack (sub clean, the EQ's
+    /// Sets the coefficients of the filters of the modules in the rack (the EQ's sub clean,
     /// cuts and bands, bass mono, the compressor's sidechain) from their banks, keeping their
     /// state: all of them with `force`, else only those whose parameters differ from the ones
     /// each module computed them for.

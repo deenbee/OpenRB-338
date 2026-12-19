@@ -328,7 +328,6 @@ fn unit_name(unit: Unit) -> &'static str {
     match unit {
         Unit::Lfo => "LFO",
         Unit::Input => "Input",
-        Unit::SubClean => "Sub clean",
         Unit::Eq => "EQ",
         Unit::Stereo => "Stereo",
         Unit::Vinyl => "Vinyl",
@@ -836,7 +835,8 @@ mod tests {
         patch.insert(ModuleKind::Eq, 0).unwrap();
         patch.insert(ModuleKind::Mixer, 0).unwrap();
         let with_copy = inputs(&patch);
-        assert_eq!(with_copy.len(), first.len() + 38);
+        // ORB-EQ1's 38 and SUB CLEAN's 2 (task-235)
+        assert_eq!(with_copy.len(), first.len() + 40);
         for id in params::refs_of(Unit::Eq, 1) {
             assert!(with_copy.contains(&id), "{}", id.key());
         }
@@ -857,7 +857,11 @@ mod tests {
         assert_eq!(control_name(id("lfo.lfo1.rate_hz")), "LFO 1 rate");
         assert_eq!(control_name(id("lfo.cross")), "LFO cross");
         assert_eq!(control_name(id("eq.low_cut.steep")), "EQ low cut steep");
-        assert_eq!(control_name(id("sub_clean.enabled")), "Sub clean on");
+        assert_eq!(control_name(id("eq.sub_clean.enabled")), "EQ sub clean on");
+        assert_eq!(
+            control_name(id("eq#2.sub_clean.cutoff_hz")),
+            "EQ #2 sub clean cutoff"
+        );
         assert_eq!(control_name(id("eq#2.band3.freq")), "EQ #2 band 3 freq");
         assert_eq!(control_name(id("lfo#2.lfo1.rate_hz")), "LFO #2 LFO 1 rate");
         assert_eq!(source_name(out(17)), "ORB-LFO2000 #2 LFO 1 OUT 1");
@@ -1015,13 +1019,15 @@ mod tests {
         assert_eq!(strip_height(13, w), STRIP_HEAD + ROW_H + STRIP_FOOT);
         assert_eq!(strip_height(14, w), STRIP_HEAD + 2.0 * ROW_H + STRIP_FOOT);
         let eq = module(ModuleKind::Eq, 0);
-        assert_eq!(needed_height(eq, w), UPPER_MIN + strip_height(38, w));
+        // ORB-EQ1's 40 jacks (SUB CLEAN's 2 among them, task-235): four rows
+        assert_eq!(strip_height(40, w), STRIP_HEAD + 4.0 * ROW_H + STRIP_FOOT);
+        assert_eq!(needed_height(eq, w), UPPER_MIN + strip_height(40, w));
         assert_eq!(needed_height(Plate::Header, w), 0.0);
         let r = Rect::from_min_size(Pos2::ZERO, vec2(w, 300.0));
-        assert_eq!(upper_rect(eq, r).height(), 300.0 - strip_height(38, w));
+        assert_eq!(upper_rect(eq, r).height(), 300.0 - strip_height(40, w));
         // the cells stay inside the plate's strip
         let strip = strip_rect(eq, r);
-        for k in 0..38 {
+        for k in 0..40 {
             let c = input_pos(strip, k);
             assert!(strip.contains(c) && c.x + TRIM_DX + TRIM_SIZE / 2.0 < strip.right() - 16.0);
         }

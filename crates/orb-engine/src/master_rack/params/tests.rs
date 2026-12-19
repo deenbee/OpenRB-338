@@ -3,11 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 
 /// Every key the registry has ever had, in the order they were added. A key never changes or
-/// goes away (files and cables store it); a new control appends its key here.
+/// goes away (files and cables store it); a new control appends its key here. The one change:
+/// SUB CLEAN's `sub_clean.enabled` and `sub_clean.cutoff_hz` became ORB-EQ1's
+/// `eq.sub_clean.*` (task-235, decided in task-234); the `.rbr` reader maps the old keys.
 const FROZEN_KEYS: &[&str] = &[
     "input.trim_db",
-    "sub_clean.enabled",
-    "sub_clean.cutoff_hz",
+    "eq.sub_clean.enabled",
+    "eq.sub_clean.cutoff_hz",
     "eq.enabled",
     "eq.low_cut.enabled",
     "eq.low_cut.freq",
@@ -780,7 +782,7 @@ fn instance_keys_print_and_parse() {
     assert_eq!(pref("eq.band3.freq"), ParamRef::first(freq));
     // the design's examples
     for (key, unit_key, inst) in [
-        ("sub_clean#3.cutoff_hz", "sub_clean.cutoff_hz", 2),
+        ("eq#3.sub_clean.cutoff_hz", "eq.sub_clean.cutoff_hz", 2),
         ("lfo#2.lfo1.rate_hz", "lfo.lfo1.rate_hz", 1),
         ("mixer#2.ch1.pan", "mixer.ch1.pan", 1),
         ("limiter#4.ceiling_db", "limiter.ceiling_db", 3),

@@ -33,8 +33,8 @@ pub(super) fn plates(patch: &RackPatch) -> Vec<Plate> {
 }
 
 /// The least height of a rear plate above its CV strip: the vents, the name and the audio
-/// jacks; less on the small plates (MASTER IN, MASTER OUT, SUB CLEAN, STEREO, the splitter and
-/// the mixer), which have little more than their jacks.
+/// jacks; less on the small plates (MASTER IN, MASTER OUT, STEREO, the splitter and the mixer),
+/// which have little more than their jacks.
 pub(super) const UPPER_MIN: f32 = 100.0;
 pub(super) const UPPER_MIN_SMALL: f32 = 78.0;
 
@@ -76,10 +76,7 @@ impl Plate {
             Plate::Header | Plate::Meters => 0.0,
             Plate::MasterIn | Plate::MasterOut => UPPER_MIN_SMALL,
             Plate::Module(m) => match m.kind {
-                ModuleKind::SubClean
-                | ModuleKind::Stereo
-                | ModuleKind::Splitter
-                | ModuleKind::Mixer => UPPER_MIN_SMALL,
+                ModuleKind::Stereo | ModuleKind::Splitter | ModuleKind::Mixer => UPPER_MIN_SMALL,
                 _ => UPPER_MIN,
             },
         }
@@ -94,7 +91,7 @@ impl Plate {
             Plate::MasterOut => 84.0,
             Plate::Module(m) => match m.kind {
                 ModuleKind::Lfo => 190.0,
-                ModuleKind::SubClean | ModuleKind::Stereo => 136.0,
+                ModuleKind::Stereo => 136.0,
                 ModuleKind::Eq => 260.0,
                 ModuleKind::Vinyl => 230.0,
                 ModuleKind::Bitcrush => 200.0,
@@ -136,7 +133,6 @@ pub(super) fn kind_name(kind: ModuleKind) -> &'static str {
     match kind {
         ModuleKind::MasterIn => MASTER_IN,
         ModuleKind::Lfo => "ORB-LFO2000",
-        ModuleKind::SubClean => "SUB CLEAN",
         ModuleKind::Eq => "ORB-EQ1",
         ModuleKind::Stereo => "STEREO",
         ModuleKind::Vinyl => "ORB-Vinyl",
@@ -183,7 +179,6 @@ pub(super) fn module_front(ui: &mut Ui, rack: &mut MasterRack, m: ModuleRef) -> 
     let i = usize::from(m.inst);
     match m.kind {
         ModuleKind::Lfo => lfo::lfo_unit(ui, rack, i),
-        ModuleKind::SubClean => sub_clean_unit(ui, rack, i),
         ModuleKind::Eq => eq_unit(ui, rack, i),
         ModuleKind::Stereo => stereo_unit(ui, rack, i),
         ModuleKind::Vinyl => vinyl_unit(ui, rack, i),
@@ -221,23 +216,6 @@ fn master_in_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
         });
         changed
     })
-}
-
-fn sub_clean_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
-    let s = &mut rack.settings.banks[inst].sub_clean;
-    let mut enabled = s.enabled;
-    let title = numbered(kind_name(ModuleKind::SubClean), inst as u8);
-    let changed = unit(ui, &title, Some(&mut enabled), |ui| {
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let spec = Spec::lin("CUTOFF", 20.0, 40.0, 25.0, fmt_hz);
-            changed |= knob(ui, &spec, &mut s.cutoff_hz, None, !s.enabled);
-        });
-        changed
-    });
-    s.enabled = enabled;
-    changed
 }
 
 fn stereo_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
@@ -294,7 +272,6 @@ mod tests {
             names,
             [
                 "ORB-LFO2000",
-                "SUB CLEAN",
                 "ORB-EQ1",
                 "STEREO",
                 "ORB-Vinyl",
@@ -320,7 +297,7 @@ mod tests {
     fn a_copy_has_its_number_after_its_name() {
         assert_eq!(numbered("ORB-EQ1  (6-BAND)", 0), "ORB-EQ1  (6-BAND)");
         assert_eq!(numbered("ORB-EQ1  (6-BAND)", 1), "ORB-EQ1 #2  (6-BAND)");
-        assert_eq!(numbered("SUB CLEAN", 3), "SUB CLEAN #4");
+        assert_eq!(numbered("STEREO", 3), "STEREO #4");
         let eq2 = Plate::Module(ModuleRef::new(ModuleKind::Eq, 1));
         assert_eq!(eq2.back_name(), "ORB-EQ1 #2");
         assert_eq!(eq2.cv_unit(), Some((Unit::Eq, 1)));

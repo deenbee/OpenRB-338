@@ -118,7 +118,8 @@ fn rack_all_on() -> MasterRackSettings {
         ..MasterRackSettings::default()
     };
     for unit in [
-        "sub_clean",
+        // SUB CLEAN's switch is ORB-EQ1's (task-235)
+        "eq.sub_clean",
         "eq",
         "stereo",
         "vinyl",

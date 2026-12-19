@@ -25,8 +25,18 @@
 //! table per instance in the layout of version 2 (`["eq#2"]`), the `[[audio]]` cables
 //! (`from`, `to` as `<instance>.<port>`) and instance keys in `[[cv]]` and `[cv_trim]`. A file
 //! without `rack` (versions 1 and 2) is the default patch with its tables as the settings of
-//! instance #1. The writer always writes version 3. The app reads and writes the whole rack,
-//! [`RackSettings`] with the trims of every instance ([`read_rack`], [`write_rack`], task-207).
+//! instance #1. The app reads and writes the whole rack, [`RackSettings`] with the trims of
+//! every instance ([`read_rack`], [`write_rack`], task-207).
+//!
+//! Version 4 (task-235, decided in task-234) has no SUB CLEAN module: SUB CLEAN is ORB-EQ1's
+//! input stage, a `sub_clean` table (`enabled`, `cutoff_hz`) inside each EQ's table
+//! (`[eq.sub_clean]`, `["eq#2".sub_clean]`), and its CV inputs are `eq.sub_clean.enabled` and
+//! `eq.sub_clean.cutoff_hz` (`eq#2.sub_clean.cutoff_hz`). A version 3 reader would drop the
+//! SUB CLEANs of such a file, so it is a new version, which those readers refuse. Older files
+//! are turned into this layout with the same sound before they are read (`migrate.rs`). The
+//! writer always writes version 4.
+
+mod migrate;
 
 use std::path::{Path, PathBuf};
 
@@ -44,7 +54,7 @@ pub const EXTENSION: &str = "rbr";
 /// The format name in the file's `format` key.
 const FORMAT: &str = "OpenRB-F38 Master Rack";
 /// The version of the layout of the file.
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 /// The `.rbr` file that belongs to the song file `song`: the same folder and name.
 pub fn sibling_path(song: &Path) -> PathBuf {
@@ -58,18 +68,18 @@ pub(crate) fn to_text(settings: &MasterRackSettings) -> String {
     to_text_rack(&RackSettings::from_panel(settings), &RackCvTrims::default())
 }
 
-/// The tables of one instance's settings (`sub_clean`, `eq`, ..., `mixer`, `lfo`), by unit
-/// key, as the version 2 file lays them out.
+/// The tables of one instance's settings (`eq` with its `sub_clean`, ..., `mixer`, `lfo`), by
+/// unit key, as the version 2 file laid them out but SUB CLEAN inside the EQ's (version 4).
 fn bank_tables(settings: &MasterRackSettings) -> Table {
     let mut w = Writer(Table::new());
 
     let sc = &settings.sub_clean;
-    w.table("sub_clean", |w| {
-        w.flag("enabled", sc.enabled);
-        w.num("cutoff_hz", sc.cutoff_hz);
-    });
     let eq = &settings.eq;
     w.table("eq", |w| {
+        w.table("sub_clean", |w| {
+            w.flag("enabled", sc.enabled);
+            w.num("cutoff_hz", sc.cutoff_hz);
+        });
         w.flag("enabled", eq.enabled);
         w.num("output_db", eq.output_db);
         for (name, cut) in [("low_cut", &eq.low_cut), ("high_cut", &eq.high_cut)] {
@@ -299,7 +309,7 @@ pub fn default_rack() -> RackSettings {
 /// (a plugged cable's trim is its input's, so it wins over the table's) and the count of what
 /// was dropped or clamped.
 pub fn from_text_rack(text: &str) -> Result<(RackSettings, RackCvTrims, CableReport), String> {
-    let root: Table = text
+    let mut root: Table = text
         .parse()
         .map_err(|e| format!("not a rack preset (invalid TOML): {e}"))?;
     if root.get("format").and_then(Value::as_str) != Some(FORMAT) {
@@ -316,6 +326,10 @@ pub fn from_text_rack(text: &str) -> Result<(RackSettings, RackCvTrims, CableRep
         None => return Err("not a rack preset (no version)".into()),
     };
     let mut report = CableReport::default();
+    if version < 4 {
+        // SUB CLEAN modules into ORB-EQ1s, with the same sound (task-235)
+        migrate::sub_clean_into_eq(&mut root, &mut report);
+    }
     // without `rack` the file is the default patch (versions 1 and 2, or a version 3 by hand)
     let has_rack = matches!(root.get("rack"), Some(Value::Array(_)));
     if root.contains_key("rack") && !has_rack {
@@ -384,11 +398,12 @@ fn read_bank(root: &Table, version: i64) -> Result<MasterRackSettings, String> {
     let r = Reader(Some(root));
     r.num("input_trim_db", &mut s.input_trim_db, -12.0, 12.0);
 
-    let sc = r.sub("sub_clean");
+    let eq = r.sub("eq");
+    // SUB CLEAN, the EQ's input stage (version 4; older files are migrated to it)
+    let sc = eq.sub("sub_clean");
     sc.flag("enabled", &mut s.sub_clean.enabled);
     sc.num("cutoff_hz", &mut s.sub_clean.cutoff_hz, 15.0, 60.0);
 
-    let eq = r.sub("eq");
     eq.flag("enabled", &mut s.eq.enabled);
     eq.num("output_db", &mut s.eq.output_db, -12.0, 12.0);
     for (name, cut, lo, hi) in [
@@ -1130,7 +1145,7 @@ mod tests {
     #[test]
     fn lfo_settings_and_cables_are_written_in_the_version_2_layout() {
         let t: Table = to_text(&busy()).parse().unwrap();
-        assert_eq!(t["version"].as_integer(), Some(3));
+        assert_eq!(t["version"].as_integer(), Some(4));
         assert_eq!(t["lfo"]["cross"].as_float(), Some(-0.25));
         assert_eq!(t["lfo"]["lfo2"]["waveform"].as_str(), Some("saw_down"));
         assert_eq!(t["lfo"]["lfo2"]["division"].as_integer(), Some(7));
@@ -1359,13 +1374,13 @@ mod tests {
             text.contains("format = \"OpenRB-F38 Master Rack\""),
             "{text}"
         );
-        assert!(text.contains("version = 3"));
-        // version 3 keeps whether the rack is on (task-220); `busy` is on
+        assert!(text.contains("version = 4"));
+        // version 3 on keeps whether the rack is on (task-220); `busy` is on
         assert!(text.contains("active = true"));
         let mut off = busy();
         off.active = false;
         let t = to_text(&off);
-        assert!(t.contains("active = false") && t.contains("version = 3"));
+        assert!(t.contains("active = false") && t.contains("version = 4"));
         assert!(!from_text_rack(&t).unwrap().0.active);
     }
 
@@ -1373,12 +1388,14 @@ mod tests {
     #[test]
     fn a_file_without_the_active_key_is_on() {
         let head = "format = \"OpenRB-F38 Master Rack\"\n";
-        for v in [1, 2, 3] {
+        for v in [1, 2, 3, 4] {
             let (s, _, _) = from_text_rack(&format!("{head}version = {v}\n")).unwrap();
             assert!(s.active, "version {v}");
         }
-        let (s, _, _) = from_text_rack(&format!("{head}version = 3\nactive = false\n")).unwrap();
-        assert!(!s.active);
+        for v in [3, 4] {
+            let text = format!("{head}version = {v}\nactive = false\n");
+            assert!(!from_text_rack(&text).unwrap().0.active, "version {v}");
+        }
         // a version 2 file never held it: a stray key is ignored
         let (s, _, _) = from_text_rack(&format!("{head}version = 2\nactive = false\n")).unwrap();
         assert!(s.active);
@@ -1518,15 +1535,22 @@ mod tests {
     }
 
     #[test]
-    fn a_version_3_file_round_trips_a_modular_patch() {
-        let (s, trims) = modular();
+    fn a_version_4_file_round_trips_a_modular_patch() {
+        let (mut s, trims) = modular();
         assert_eq!(s.patch.count(ModuleKind::Eq), 2);
+        s.banks[1].sub_clean.enabled = false;
+        s.banks[1].sub_clean.cutoff_hz = 33.0;
         let text = to_text_rack(&s, &trims);
         let t: Table = text.parse().unwrap();
-        assert_eq!(t["version"].as_integer(), Some(3));
+        assert_eq!(t["version"].as_integer(), Some(4));
         let rack: Vec<_> = t["rack"].as_array().unwrap().iter().collect();
         assert!(rack.contains(&&Value::String("eq#2".into())));
         assert!(t["eq#2"]["output_db"].as_float() == Some(-2.0));
+        // SUB CLEAN is in each EQ's table (task-235), and no module of its own
+        assert_eq!(t["eq#2"]["sub_clean"]["enabled"].as_bool(), Some(false));
+        assert_eq!(t["eq#2"]["sub_clean"]["cutoff_hz"].as_float(), Some(33.0));
+        assert_eq!(t["eq"]["sub_clean"]["enabled"].as_bool(), Some(true));
+        assert!(!t.contains_key("sub_clean"));
         assert!(t.contains_key("mixer") && !t.contains_key("vinyl#2"));
         // the panel's three cables and the three between instances
         let cv = t["cv"].as_array().unwrap();
@@ -1604,18 +1628,19 @@ mod tests {
         assert_eq!(report.modules_dropped, 5 + 2, "{report:?}");
         assert_eq!(report.audio_dropped, 0);
         let keys: Vec<_> = s.patch.modules().iter().map(|&m| module_key(m)).collect();
-        assert_eq!(
-            keys,
-            ["lfo", "sub_clean", "splitter", "eq#2", "eq", "mixer"]
-        );
+        // the SUB CLEAN, which feeds no EQ, is a flat ORB-EQ1 in its place: the lowest copy
+        // the rack has not (task-235)
+        assert_eq!(keys, ["lfo", "eq#3", "splitter", "eq#2", "eq", "mixer"]);
+        assert!(!s.banks[2].eq.enabled && s.banks[2].sub_clean.enabled);
+        assert!(!s.banks[1].sub_clean.enabled && !s.banks[0].sub_clean.enabled);
         let cables: Vec<_> = s
             .patch
             .cables()
             .map(|(f, t)| (port_key(f, true), port_key(t, false)))
             .collect();
         let want = [
-            ("master_in.mix", "sub_clean.in"),
-            ("sub_clean.out", "splitter.in"),
+            ("master_in.mix", "eq#3.in"),
+            ("eq#3.out", "splitter.in"),
             ("splitter.out_a", "eq#2.in"),
             ("eq#2.out", "eq.in"),
             ("eq.out", "mixer.in1"),

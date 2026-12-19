@@ -140,6 +140,55 @@ fn eq_shelves_reach_their_gain() {
     assert!((response_db(&rack.settings.banks[0], 20000.0) + 6.0).abs() < 0.6);
 }
 
+/// task-235: ORB-EQ1 alone in the rack with only SUB CLEAN on gives, bit for bit, the samples
+/// of SUB CLEAN's module of before (two cascaded high-pass sections per channel, computed in
+/// f64 from the f32 input, stored as f32 at MASTER OUT); with SUB CLEAN off too it gives the
+/// input exactly. This is what lets an old `.rbr` put a flat EQ in a SUB CLEAN's place.
+#[test]
+fn an_eq_with_only_sub_clean_on_is_the_old_sub_clean_module_bit_for_bit() {
+    let mut bank = MasterRackSettings {
+        active: true,
+        ..MasterRackSettings::default()
+    };
+    bank.eq.enabled = false;
+    bank.eq.low_cut.enabled = true;
+    bank.eq.bands[2].gain_db = 9.0;
+    bank.sub_clean.enabled = true;
+    bank.sub_clean.cutoff_hz = 37.0;
+    let mut rs = RackSettings::from_panel(&bank);
+    rs.patch = RackPatch::empty();
+    rs.patch.insert(ModuleKind::Eq, 0).unwrap();
+    let n = 20_000;
+    let l: Vec<f32> = (0..n)
+        .map(|i| (0.6 * (i as f64 * 0.0013).sin() + 0.3 * (i as f64 * 0.21).sin()) as f32)
+        .collect();
+    let r: Vec<f32> = l.iter().map(|x| -0.7 * x + 0.01).collect();
+    // the old module: per channel two sections set to the cutoff
+    let mut want = [l.clone(), r.clone()];
+    for ch in &mut want {
+        let mut pair = [Biquad::default(); 2];
+        for b in &mut pair {
+            b.set_highpass(37.0);
+        }
+        for x in ch.iter_mut() {
+            *x = cascade(&mut pair, *x as f64) as f32;
+        }
+    }
+    let mut rack = MasterRack::with_settings(rs).unwrap();
+    let (mut gl, mut gr) = (l.clone(), r.clone());
+    run(&mut rack, &mut gl, &mut gr);
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&gl), bits(&want[0]));
+    assert_eq!(bits(&gr), bits(&want[1]));
+    assert_ne!(bits(&gl), bits(&l), "SUB CLEAN works with the EQ off");
+    // SUB CLEAN off as well: the input exactly
+    rs.banks[0].sub_clean.enabled = false;
+    let mut rack = MasterRack::with_settings(rs).unwrap();
+    let (mut gl, mut gr) = (l.clone(), r.clone());
+    run(&mut rack, &mut gl, &mut gr);
+    assert_eq!((bits(&gl), bits(&gr)), (bits(&l), bits(&r)));
+}
+
 #[test]
 fn sub_clean_removes_infrasonic_and_keeps_the_bass() {
     let mut rack = neutral_rack();

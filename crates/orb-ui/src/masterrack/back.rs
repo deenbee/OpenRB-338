@@ -182,8 +182,8 @@ fn bypassed(rack: &MasterRack, plate: Plate) -> bool {
     let s = rack.settings.bank(m);
     let on = match m.kind {
         ModuleKind::Lfo => return false,
-        ModuleKind::SubClean => s.sub_clean.enabled,
-        ModuleKind::Eq => s.eq.enabled,
+        // SUB CLEAN, its input stage, has a switch of its own (task-235)
+        ModuleKind::Eq => s.eq.enabled || s.sub_clean.enabled,
         ModuleKind::Stereo => s.stereo.enabled,
         ModuleKind::Vinyl => s.vinyl.enabled,
         ModuleKind::Bitcrush => s.bitcrush.enabled,

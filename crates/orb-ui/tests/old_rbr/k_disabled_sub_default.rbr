@@ -1,0 +1,14 @@
+format = "OpenRB-F38 Master Rack"
+version = 3
+rack = ["lfo", "sub_clean", "eq", "limiter"]
+[sub_clean]
+enabled = false
+[eq]
+enabled = true
+[[eq.bands]]
+enabled = true
+freq = 3000
+gain_db = 3
+q = 1
+[limiter]
+enabled = true

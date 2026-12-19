@@ -128,6 +128,13 @@ debe seguir estrictamente los principios aquí definidos.
 - **Parámetros:**
   - `enabled`: bool (default: true cuando el rack está activo).
   - `cutoff`: 20 Hz, 25 Hz, 30 Hz, 40 Hz (default: 25 Hz).
+- **Hoy (task-235, decisión task-234 del 2026-12-18):** no es un módulo propio. Es la etapa de
+  entrada de ORB-EQ1 (`EqModule` en `crates/orb-engine/src/master_rack/modules.rs`), una por
+  copia del EQ, con su propio interruptor (funciona con el EQ apagado): dos secciones paso alto
+  en cascada por canal (24 dB/oct), en f64, antes de los cortes y las bandas; los ajustes son el
+  `sub_clean` del banco de la instancia, y sus claves `eq.sub_clean.enabled` y
+  `eq.sub_clean.cutoff_hz` (20 a 40 Hz continuo). task-212 lo había hecho módulo aparte; el
+  cambio revierte eso solo para SUB CLEAN (`docs/modular_rack.md` 1.2).
 
 ### Módulo 2: 4-Band Mastering EQ
 - **Función:** Ajuste tonal analógico musical con curvas suaves.

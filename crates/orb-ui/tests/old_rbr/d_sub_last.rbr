@@ -1,0 +1,18 @@
+format = "OpenRB-F38 Master Rack"
+version = 3
+rack = ["eq#2", "saturation", "sub_clean#4"]
+audio = [
+  { from = "master_in.mix", to = "eq#2.in" },
+  { from = "eq#2.out", to = "saturation.in" },
+  { from = "saturation.out", to = "sub_clean#4.in" },
+  { from = "sub_clean#4.out", to = "master_out.in" },
+]
+["eq#2"]
+enabled = true
+output_db = -2
+[saturation]
+enabled = true
+drive = 9
+["sub_clean#4"]
+enabled = true
+cutoff_hz = 40

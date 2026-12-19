@@ -55,9 +55,26 @@ impl Rng {
     }
 }
 
+/// The frozen copy's key of the live key `key`: SUB CLEAN's controls are ORB-EQ1's since
+/// task-235 (`eq.sub_clean.*`), and `sub_clean.*` in the frozen copy.
+fn frozen_key(key: &str) -> String {
+    match key.strip_prefix("eq.sub_clean.") {
+        Some(rest) => format!("sub_clean.{rest}"),
+        None => key.to_string(),
+    }
+}
+
+/// The live key of the frozen copy's key `key` (see [`frozen_key`]).
+fn live_key(key: &str) -> String {
+    match key.strip_prefix("sub_clean.") {
+        Some(rest) => format!("eq.sub_clean.{rest}"),
+        None => key.to_string(),
+    }
+}
+
 /// The ON switches of the audio units.
 const UNIT_SWITCHES: [&str; 10] = [
-    "sub_clean.enabled",
+    "eq.sub_clean.enabled",
     "eq.enabled",
     "stereo.enabled",
     "vinyl.enabled",
@@ -147,7 +164,7 @@ fn to_legacy(s: &MasterRackSettings) -> old::MasterRackSettings {
         ..old::MasterRackSettings::default()
     };
     for p in frozen_params() {
-        let q = old::params::ParamId::from_key(p.key)
+        let q = old::params::ParamId::from_key(&frozen_key(p.key))
             .unwrap_or_else(|| panic!("the frozen copy has no {}", p.key))
             .param();
         q.set(&mut o, p.get(s));
@@ -156,7 +173,7 @@ fn to_legacy(s: &MasterRackSettings) -> old::MasterRackSettings {
         o.cables
             .plug(old::CvCable {
                 from: old::CvOutput::from_index(c.from.index()).unwrap(),
-                to: old::params::ParamId::from_key(c.to.key()).unwrap(),
+                to: old::params::ParamId::from_key(&frozen_key(c.to.key())).unwrap(),
                 trim: c.trim,
             })
             .unwrap();
@@ -204,8 +221,9 @@ macro_rules! meter_bits {
                 None => v.push(u64::MAX),
                 Some(c) => {
                     // the control by its key in today's table (the frozen copy's or a
-                    // `ParamRef`'s)
-                    let to = params::ParamRef::from_key(&c.to.key()).expect("a control");
+                    // `ParamRef`'s, the frozen copy's SUB CLEAN keys mapped)
+                    let key = live_key(&c.to.key());
+                    let to = params::ParamRef::from_key(&key).expect("a control");
                     v.push(to.id().index() as u64);
                     v.push(u64::from(to.inst()));
                     v.push(u64::from(c.norm.to_bits()));
@@ -500,8 +518,8 @@ fn the_modules_have_their_ports_and_latency() {
     assert_eq!(LimiterModule::LATENCY, LOOKAHEAD_SAMPLES);
     assert_eq!(
         DEFAULT_PATCH.iter().filter(|k| k.has_audio()).count(),
-        10,
-        "ten audio modules between MASTER IN and MASTER OUT"
+        9,
+        "nine audio modules between MASTER IN and MASTER OUT (SUB CLEAN is ORB-EQ1's, task-235)"
     );
     assert_eq!(SLICE, LFO_BLOCK);
 }

@@ -1,0 +1,27 @@
+format = "OpenRB-F38 Master Rack"
+version = 3
+rack = ["sub_clean", "stereo", "eq", "saturation"]
+audio = [
+  { from = "master_in.mix", to = "sub_clean.in" },
+  { from = "sub_clean.out", to = "stereo.in" },
+  { from = "stereo.out", to = "eq.in" },
+  { from = "eq.out", to = "saturation.in" },
+  { from = "saturation.out", to = "master_out.in" },
+]
+[sub_clean]
+cutoff_hz = 40
+[stereo]
+enabled = true
+width = 1.8
+bass_mono = true
+[eq]
+enabled = true
+[[eq.bands]]
+enabled = true
+freq = 60
+gain_db = 6
+q = 0.7
+[saturation]
+enabled = true
+drive = 8
+mix = 0.9

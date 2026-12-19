@@ -5,7 +5,9 @@
 //! units or through a normalized 0..1 position.
 //!
 //! The keys are what files and cables store (the `.rbr`'s CV cables): once a key is in the
-//! table it never changes. A [`ParamId`] is only a runtime handle (an index into the table)
+//! table it never changes. The one exception is SUB CLEAN's two controls, `sub_clean.*` until
+//! the module became ORB-EQ1's input stage and `eq.sub_clean.*` since (task-235); the `.rbr`
+//! reader maps the old keys. A [`ParamId`] is only a runtime handle (an index into the table)
 //! and is never stored.
 //!
 //! With several copies of a module (task-205, docs/modular_rack.md 7), a control of one copy
@@ -36,7 +38,7 @@ pub enum Unit {
     /// ORB-LFO2000, at the top under the meters: its own controls (task-194).
     Lfo,
     Input,
-    SubClean,
+    /// ORB-EQ1, SUB CLEAN's two controls first (task-235: `eq.sub_clean.*`).
     Eq,
     Stereo,
     Vinyl,
@@ -52,10 +54,9 @@ pub enum Unit {
 
 impl Unit {
     /// Every unit, in the order of the rack (the mixer, which has no place of its own, last).
-    pub const ALL: [Unit; 13] = [
+    pub const ALL: [Unit; 12] = [
         Unit::Lfo,
         Unit::Input,
-        Unit::SubClean,
         Unit::Eq,
         Unit::Stereo,
         Unit::Vinyl,
@@ -73,7 +74,6 @@ impl Unit {
         match self {
             Unit::Lfo => "lfo",
             Unit::Input => "input",
-            Unit::SubClean => "sub_clean",
             Unit::Eq => "eq",
             Unit::Stereo => "stereo",
             Unit::Vinyl => "vinyl",
@@ -92,7 +92,6 @@ impl Unit {
         match self {
             Unit::Lfo => "ORB-LFO2000",
             Unit::Input => "INPUT",
-            Unit::SubClean => "SUB CLEAN",
             Unit::Eq => "ORB-EQ1",
             Unit::Stereo => "STEREO",
             Unit::Vinyl => "ORB-Vinyl",
@@ -828,18 +827,18 @@ static PARAMS: &[Param] = &[
         Linear,
         input_trim_db
     ),
-    // SUB CLEAN
-    switch!("sub_clean.enabled", SubClean, "ON", sub_clean.enabled),
+    // ORB-EQ1: SUB CLEAN at its input (task-235: the keys of SUB CLEAN's module, `sub_clean.*`,
+    // became these, at the same place in the table)
+    switch!("eq.sub_clean.enabled", Eq, "SUB ON", sub_clean.enabled),
     knob!(
-        "sub_clean.cutoff_hz",
-        SubClean,
-        "CUTOFF",
+        "eq.sub_clean.cutoff_hz",
+        Eq,
+        "SUB CUTOFF",
         20.0,
         40.0,
         Linear,
         sub_clean.cutoff_hz
     ),
-    // ORB-EQ1
     switch!("eq.enabled", Eq, "ON", eq.enabled),
     switch!("eq.low_cut.enabled", Eq, "LC ON", eq.low_cut.enabled),
     knob!(

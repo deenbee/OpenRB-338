@@ -1,0 +1,8 @@
+format = "OpenRB-F38 Master Rack"
+version = 1
+[sub_clean]
+enabled = true
+cutoff_hz = 31
+[saturation]
+enabled = true
+drive = 5

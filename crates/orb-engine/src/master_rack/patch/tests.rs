@@ -79,11 +79,12 @@ fn the_limits_are_four_per_kind_and_twenty_four_in_all() {
     }
     assert_eq!(p.insert(K::Eq, 0), Err(PatchError::KindFull));
     assert_eq!(p.count(K::Eq), 4);
-    // fill the rack: 11 + 3 = 14, then 10 more
+    // fill the rack: 10 + 3 = 13, then 11 more
     for kind in [K::Limiter, K::Vinyl, K::Rotary, K::Compressor, K::Bitcrush] {
         p.insert(kind, p.len()).unwrap();
         p.insert(kind, p.len()).unwrap();
     }
+    p.insert(K::Saturation, p.len()).unwrap();
     assert_eq!(p.len(), MAX_MODULES);
     assert_eq!(p.insert(K::Stereo, 3), Err(PatchError::RackFull));
     // the fixed modules do not come or go

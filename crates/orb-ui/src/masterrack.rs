@@ -2182,9 +2182,19 @@ fn eq_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
                 });
             });
             ui.add_space(4.0);
-            let eq = &mut rack.settings.banks[inst].eq;
+            let bank = &mut rack.settings.banks[inst];
+            let (sub, eq) = (&mut bank.sub_clean, &mut bank.eq);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
+                // SUB CLEAN, the EQ's input stage with its own switch (task-235): it works
+                // with the EQ off too
+                ui.vertical(|ui| {
+                    ui.add_space(8.0);
+                    changed |= led_switch(ui, "SUB CLEAN", &mut sub.enabled);
+                });
+                let spec = Spec::lin("CUTOFF", 20.0, 40.0, 25.0, fmt_hz);
+                changed |= knob(ui, &spec, &mut sub.cutoff_hz, None, !sub.enabled);
+                ui.add_space(20.0);
                 for (name, cut, lo, hi, def, low) in [
                     ("LOW CUT", &mut eq.low_cut, 20.0f32, 400.0f32, 20.0f32, true),
                     (
@@ -3267,7 +3277,7 @@ mod tests {
                 assert_eq!(rack.unit_heights, h, "the back keeps the front's heights");
                 // every rear plate as tall as its front (less the gap under it), and as tall
                 // as its CV strip needs
-                assert_eq!(rack.plates.len(), 15);
+                assert_eq!(rack.plates.len(), 14);
                 for &(p, r) in &rack.plates {
                     let gap = h[&p] - r.height();
                     assert!(
@@ -3865,13 +3875,13 @@ mod tests {
                 }
                 eprintln!("{run}: {checked} sides checked, {skipped} skipped");
                 // every part is drawn and every side checked, none skipped: the front's 64
-                // knobs and the back's 130 (its trims), the 15 plates and the 2 wood sides,
+                // knobs and the back's 130 (its trims), the 14 plates and the 2 wood sides,
                 // two sides each
                 let want = match what {
                     "knob" if flipped => 260,
                     "knob" => 128,
                     "wood" => 4,
-                    _ => 30,
+                    _ => 28,
                 };
                 assert_eq!((checked, skipped), (want, 0), "{run}");
             }

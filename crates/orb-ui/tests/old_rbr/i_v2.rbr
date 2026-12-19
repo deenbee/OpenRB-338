@@ -1,0 +1,25 @@
+format = "OpenRB-F38 Master Rack"
+version = 2
+[sub_clean]
+enabled = true
+cutoff_hz = 39
+[eq]
+enabled = true
+[[eq.bands]]
+enabled = true
+freq = 70
+gain_db = 5
+q = 1
+[lfo.lfo1]
+on = true
+rate_hz = 4
+[lfo.lfo2]
+on = false
+[[cv]]
+from = "lfo1.out1"
+to = "sub_clean.cutoff_hz"
+trim = 0.8
+[[cv]]
+from = "lfo1.out2"
+to = "sub_clean.enabled"
+trim = 1.0

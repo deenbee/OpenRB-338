@@ -12,8 +12,9 @@ use orb_engine::master_rack::params::ParamId;
 use orb_engine::samples::STARTUP_ID;
 use orb_player::{Audio, CALL_FRAMES, Command, Player, mix_preview};
 
+/// The units with an ON switch, by the prefix of its key (SUB CLEAN is ORB-EQ1's, task-235).
 const UNITS: [&str; 10] = [
-    "sub_clean",
+    "eq.sub_clean",
     "eq",
     "stereo",
     "vinyl",

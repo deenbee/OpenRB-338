@@ -1,0 +1,43 @@
+format = "OpenRB-F38 Master Rack"
+version = 3
+rack = ["lfo", "sub_clean", "eq", "sub_clean#2", "saturation"]
+audio = [
+  { from = "master_in.mix", to = "sub_clean.in" },
+  { from = "sub_clean.out", to = "eq.in" },
+  { from = "eq.out", to = "sub_clean#2.in" },
+  { from = "sub_clean#2.out", to = "saturation.in" },
+  { from = "saturation.out", to = "master_out.in" },
+]
+[lfo]
+cross = 0.2
+[lfo.lfo1]
+on = true
+rate_hz = 7
+[lfo.lfo2]
+on = true
+rate_hz = 2.5
+[sub_clean]
+enabled = true
+cutoff_hz = 22
+[eq]
+enabled = false
+["sub_clean#2"]
+enabled = false
+cutoff_hz = 30
+[saturation]
+enabled = true
+drive = 7
+[[cv]]
+from = "lfo1.out1"
+to = "sub_clean.cutoff_hz"
+trim = 0.9
+[[cv]]
+from = "lfo2.out1"
+to = "sub_clean#2.enabled"
+trim = 1.0
+[[cv]]
+from = "lfo1.inv2"
+to = "eq.output_db"
+trim = -0.5
+[cv_trim]
+"sub_clean#2.cutoff_hz" = 0.3

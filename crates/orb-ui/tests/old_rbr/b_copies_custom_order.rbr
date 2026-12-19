@@ -1,0 +1,27 @@
+format = "OpenRB-F38 Master Rack"
+version = 3
+rack = ["eq", "sub_clean#2", "eq#3", "compressor"]
+audio = [
+  { from = "master_in.mix", to = "eq.in" },
+  { from = "eq.out", to = "sub_clean#2.in" },
+  { from = "sub_clean#2.out", to = "eq#3.in" },
+  { from = "eq#3.out", to = "compressor.in" },
+  { from = "compressor.out", to = "master_out.in" },
+]
+[eq]
+enabled = true
+[[eq.bands]]
+enabled = true
+freq = 200
+gain_db = -5
+q = 2
+["sub_clean#2"]
+enabled = true
+cutoff_hz = 35
+["eq#3"]
+enabled = false
+output_db = 3
+[compressor]
+enabled = true
+threshold_db = -25
+ratio = 6

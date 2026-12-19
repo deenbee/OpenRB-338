@@ -74,8 +74,8 @@ fn the_splitter_and_the_mixer_are_kinds_within_the_limits() {
         }
         assert_eq!(p.insert(kind, 0), Err(PatchError::KindFull));
     }
-    // 11 + 8 = 19: five more fill the rack
-    for kind in [K::Eq, K::Eq, K::Vinyl, K::Rotary, K::Limiter] {
+    // 10 + 8 = 18: six more fill the rack
+    for kind in [K::Eq, K::Eq, K::Vinyl, K::Rotary, K::Limiter, K::Saturation] {
         p.insert(kind, p.len()).unwrap();
     }
     assert_eq!(p.len(), MAX_MODULES);

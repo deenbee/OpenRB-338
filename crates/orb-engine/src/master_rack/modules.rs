@@ -62,7 +62,6 @@ impl ModuleKind {
         match self {
             ModuleKind::MasterIn | ModuleKind::MasterOut => 0,
             ModuleKind::Lfo => LfoModule::LATENCY,
-            ModuleKind::SubClean => SubCleanModule::LATENCY,
             ModuleKind::Eq => EqModule::LATENCY,
             ModuleKind::Stereo => StereoModule::LATENCY,
             ModuleKind::Vinyl => VinylModule::LATENCY,
@@ -83,7 +82,6 @@ impl ModuleKind {
         match self {
             ModuleKind::MasterIn | ModuleKind::MasterOut => true,
             ModuleKind::Lfo => LfoModule::in_path(bank, on_cabled),
-            ModuleKind::SubClean => SubCleanModule::in_path(bank, on_cabled),
             ModuleKind::Eq => EqModule::in_path(bank, on_cabled),
             ModuleKind::Stereo => StereoModule::in_path(bank, on_cabled),
             ModuleKind::Vinyl => VinylModule::in_path(bank, on_cabled),
@@ -376,9 +374,11 @@ impl RackModule for LfoModule {
     }
 }
 
-/// SUB CLEAN: a 24 dB/oct infrasonic high-pass (task-212: its own module).
+/// SUB CLEAN: a 24 dB/oct infrasonic high-pass, ORB-EQ1's input stage (task-235; task-212 had
+/// made it a module of its own, whose code this is, unchanged). Its settings are the bank's
+/// `sub_clean`.
 #[derive(Debug, Clone, Default)]
-pub struct SubCleanModule {
+struct SubCleanStage {
     // two cascaded sections per channel
     l: [Biquad; 2],
     r: [Biquad; 2],
@@ -386,15 +386,7 @@ pub struct SubCleanModule {
     filters_for: f32,
 }
 
-impl RackModule for SubCleanModule {
-    const INPUTS: usize = 1;
-    const OUTPUTS: usize = 1;
-    const LATENCY: usize = 0;
-
-    fn in_path(bank: &MasterRackSettings, on_cabled: bool) -> bool {
-        bank.sub_clean.enabled || on_cabled
-    }
-
+impl SubCleanStage {
     fn reset(&mut self) {
         for b in self.l.iter_mut().chain(self.r.iter_mut()) {
             b.reset();
@@ -411,33 +403,13 @@ impl RackModule for SubCleanModule {
         }
         self.filters_for = cutoff;
     }
-
-    fn process(
-        &mut self,
-        ctx: &SliceCtx,
-        bank: &MasterRackSettings,
-        ins: &[&StereoBuf],
-        outs: &mut [StereoBuf],
-        _acc: &mut ModuleAcc,
-    ) {
-        let (inp, out) = (ins[0], &mut outs[0]);
-        let enabled = bank.sub_clean.enabled;
-        for i in 0..ctx.n {
-            let mut l = inp[0][i];
-            let mut r = inp[1][i];
-            if enabled {
-                l = cascade(&mut self.l, l);
-                r = cascade(&mut self.r, r);
-            }
-            out[0][i] = l;
-            out[1][i] = r;
-        }
-    }
 }
 
-/// ORB-EQ1: the cuts, six bands (stereo, mid or side) and the output gain.
+/// ORB-EQ1: SUB CLEAN at its input (task-235), then the cuts, six bands (stereo, mid or side)
+/// and the output gain. SUB CLEAN has its own ON switch: it works with the EQ off too.
 #[derive(Debug, Clone)]
 pub struct EqModule {
+    sub_clean: SubCleanStage,
     // the cut filters per channel (two sections each); per band the filter of the left or mid
     // path (`[0]`) and of the right or side path (`[1]`)
     low_cut: [[Biquad; 2]; 2],
@@ -452,6 +424,7 @@ pub struct EqModule {
 impl Default for EqModule {
     fn default() -> Self {
         Self {
+            sub_clean: SubCleanStage::default(),
             low_cut: [[Biquad::default(); 2]; 2],
             high_cut: [[Biquad::default(); 2]; 2],
             bands: [[Biquad::default(); 2]; EQ_BANDS],
@@ -468,10 +441,11 @@ impl RackModule for EqModule {
     const LATENCY: usize = 0;
 
     fn in_path(bank: &MasterRackSettings, on_cabled: bool) -> bool {
-        bank.eq.enabled || on_cabled
+        bank.eq.enabled || bank.sub_clean.enabled || on_cabled
     }
 
     fn reset(&mut self) {
+        self.sub_clean.reset();
         for b in self
             .low_cut
             .iter_mut()
@@ -485,6 +459,7 @@ impl RackModule for EqModule {
     }
 
     fn set_filters(&mut self, bank: &MasterRackSettings, force: bool) {
+        self.sub_clean.set_filters(bank, force);
         let eq = bank.eq;
         let old = self.filters_for;
         if force || old.low_cut != eq.low_cut {
@@ -523,6 +498,7 @@ impl RackModule for EqModule {
         _acc: &mut ModuleAcc,
     ) {
         let (inp, out) = (ins[0], &mut outs[0]);
+        let sub_enabled = bank.sub_clean.enabled;
         let s = &bank.eq;
         let enabled = s.enabled;
         let low_cut = s.low_cut.enabled;
@@ -545,7 +521,11 @@ impl RackModule for EqModule {
             let gain = self.sm_out.step(out_t, ctx.smooth_k);
             let mut l = inp[0][i];
             let mut r = inp[1][i];
-            // cuts, stereo bands, then mid/side bands, output gain
+            // SUB CLEAN, then the cuts, stereo bands, mid/side bands, output gain
+            if sub_enabled {
+                l = cascade(&mut self.sub_clean.l, l);
+                r = cascade(&mut self.sub_clean.r, r);
+            }
             if enabled {
                 if low_cut {
                     l = cascade(&mut self.low_cut[0], l);

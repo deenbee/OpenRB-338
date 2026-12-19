@@ -288,7 +288,7 @@ fn every_kind_has_its_name_and_its_front_in_the_skin() {
             .into_iter()
             .filter(|(id, r, _)| inside(r.center()) && grain.iter().any(|(g, _)| g == id))
             .count();
-        let want = if texture == RackTexture::Grain { 13 } else { 0 };
+        let want = if texture == RackTexture::Grain { 12 } else { 0 };
         assert_eq!(plates, want, "{texture:?}");
     }
 }
@@ -347,22 +347,23 @@ fn a_module_dragged_from_the_column_goes_between_two() {
         let mut w = Win::new(zoom, RackTexture::Off);
         w.toggle();
         w.rack.settings.banks[1].eq.output_db = 5.0;
-        let sub = ModuleRef::new(ModuleKind::SubClean, 0);
+        // the module under the new one: ORB-EQ1 #1, second in the rack
+        let below = eq(0);
         let from = w.widget(cell_id(ModuleKind::Eq));
-        let to = w.above(Plate::Module(sub));
+        let to = w.above(Plate::Module(below));
         assert!(w.drag(from, to), "zoom {zoom}: the player gets it");
         let m = w.modules();
-        assert_eq!(m.len(), 12);
-        assert_eq!(m[1..3], [eq(1), sub], "zoom {zoom}");
+        assert_eq!(m.len(), 11);
+        assert_eq!(m[1..3], [eq(1), below], "zoom {zoom}");
         let patch = &w.rack.settings.patch;
         let mix = ModuleRef::MASTER_IN.output(MASTER_IN_MIX);
         assert_eq!(patch.source(eq(1).input(0)), Some(mix));
-        assert_eq!(patch.source(sub.input(0)), Some(eq(1).output(0)));
+        assert_eq!(patch.source(below.input(0)), Some(eq(1).output(0)));
         let default = MasterRackSettings::default().eq;
         assert_eq!(w.rack.settings.banks[1].eq, default);
         assert_eq!(w.rack.selected_preset, CUSTOM);
         // its plate is drawn there, with its number, and its knobs are its own bank's
-        assert!(w.plate(Plate::Module(eq(1))).top() < w.plate(Plate::Module(sub)).top());
+        assert!(w.plate(Plate::Module(eq(1))).top() < w.plate(Plate::Module(below)).top());
         let handle = Id::unique(("eq_handle", 1usize, 1usize));
         let p = w.widget(handle);
         let first = w.rack.settings.banks[0].eq;
@@ -469,19 +470,21 @@ fn a_module_goes_out_by_the_column_or_remove() {
         assert!(w.drag(w.handle(eq(0)), to), "zoom {zoom}");
         let patch = &w.rack.settings.patch;
         assert!(!patch.contains(eq(0)));
-        let sub = ModuleRef::new(ModuleKind::SubClean, 0);
         let stereo = ModuleRef::new(ModuleKind::Stereo, 0);
-        assert_eq!(patch.source(stereo.input(0)), Some(sub.output(0)));
+        let vinyl = ModuleRef::new(ModuleKind::Vinyl, 0);
+        let mix = ModuleRef::MASTER_IN.output(MASTER_IN_MIX);
+        assert_eq!(patch.source(stereo.input(0)), Some(mix));
         assert!(w.rack.settings.cv.is_empty(), "its CV cable comes off");
         assert_eq!(w.rack.cv.trim(&w.rack.settings.cv, freq), 0.5);
         // Remove
         w.frames(2);
-        let at = w.handle(sub);
+        let at = w.handle(stereo);
         w.click(at, PointerButton::Secondary);
         let remove = w.text("Remove").expect("the menu");
         assert!(w.click(remove, PointerButton::Primary), "zoom {zoom}");
-        assert!(!w.rack.settings.patch.contains(sub));
-        assert_eq!(w.modules().len(), 9);
+        assert!(!w.rack.settings.patch.contains(stereo));
+        assert_eq!(w.rack.settings.patch.source(vinyl.input(0)), Some(mix));
+        assert_eq!(w.modules().len(), 8);
     }
 }
 

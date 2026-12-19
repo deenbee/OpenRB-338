@@ -142,10 +142,25 @@ trim = 0.5               # -1 a 1
   `rack_lfo`, `rack_cv` o `rack_cv_trim` se lee sin error, esas claves se ignoran y
   desaparecen en la siguiente escritura.
 
+### Formato `.rbr`, versión 4 (SUB CLEAN dentro de ORB-EQ1, task-235)
+
+La versión actual es `version = 4` y el escritor siempre la escribe (decisión task-234,
+2026-12-18). Es la versión 3 de abajo sin el módulo `sub_clean`: SUB CLEAN es la etapa de
+entrada de cada ORB-EQ1, una tabla `sub_clean` (`enabled`, `cutoff_hz`) dentro de la del EQ
+(`[eq.sub_clean]`, `["eq#2".sub_clean]`), y sus entradas CV son `eq.sub_clean.enabled` y
+`eq.sub_clean.cutoff_hz` (`eq#2.sub_clean.cutoff_hz`). Un lector de la versión 3 la rechaza
+(perdería los SUB CLEAN). Las versiones 1 a 3 se leen con el mismo sonido, convertidas antes
+(`rack_file/migrate.rs`, `docs/modular_rack.md` 8.1): sin `rack`, la tabla `sub_clean` es la
+del EQ #1; con `rack`, un SUB CLEAN que entra directo a un EQ se funde en él, y cualquier otro
+pasa a ser, en su lugar, una copia de ORB-EQ1 con el EQ apagado (exactamente transparente) y
+ese SUB CLEAN; los demás EQ quedan con SUB CLEAN apagado; los cables y trims CV lo siguen. Si
+las cuatro copias del EQ están ocupadas, ese SUB CLEAN se descarta y se cuenta (decisión del
+usuario, task-236, 2026-12-19). SUB CLEAN viene encendido a 25 Hz en el EQ del rack por
+defecto y en cada copia nueva del EQ (task-236).
+
 ### Formato `.rbr`, versión 3 (el *patch* modular, task-206)
 
-La versión actual es `version = 3` y el escritor siempre la escribe. Añade el *patch*
-(`docs/modular_rack.md` 3 y 8):
+La versión 3 añadía el *patch* (`docs/modular_rack.md` 3 y 8):
 
 ```toml
 format = "OpenRB-F38 Master Rack"
@@ -298,7 +313,8 @@ trim = 0.5
 **Módulos (task-203, `master_rack/modules.rs`).** Cada unidad es un módulo
 (`docs/modular_rack.md` sección 1) que guarda su estado, sus suavizadores, su cebado y los
 parámetros con que calculó sus filtros: los fijos `MasterInModule` (el trim y el pico IN, punto
-1) y `MetersModule` (punto 10), y los movibles `LfoModule`, `SubCleanModule`, `EqModule`,
+1) y `MetersModule` (punto 10), y los movibles `LfoModule`, `EqModule` (con SUB CLEAN en su
+entrada desde task-235; `SubCleanModule` ya no existe),
 `StereoModule`, `VinylModule`, `BitcrushModule`, `RotaryModule`, `SaturationModule`,
 `CompressorModule`, `ClassCompModule` (con la línea de la llave) y `LimiterModule`, con el
 *trait* `RackModule`. `MasterRack::run` corre el *patch* por defecto (`DEFAULT_PATCH`, el orden
@@ -426,7 +442,7 @@ los cuatro bancos, `apply_cv` y `Param` sobre un banco, sin cambios).
 
 - **Instancia #1**: la clave de siempre (`eq.band3.freq`), la de `FROZEN_KEYS`, sin cambios:
   los `.rbr` v1/v2 y los cables guardados siguen valiendo.
-- **Instancia n = 2 a 4**: `<unidad>#n.<control>`: `eq#2.band3.freq`, `sub_clean#3.cutoff_hz`,
+- **Instancia n = 2 a 4**: `<unidad>#n.<control>`: `eq#2.band3.freq`, `eq#3.sub_clean.cutoff_hz`,
   `lfo#2.lfo1.rate_hz`, `mixer#2.ch1.pan`, `limiter#4.ceiling_db`. `ParamRef::key` (y
   `Display`) la escribe; `ParamRef::from_key` la lee.
 - Al leer, `eq#1.band3.freq` es `eq.band3.freq`; al escribir siempre sale `eq.band3.freq`.
@@ -570,17 +586,18 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
 - **CV INPUT.** Cada placa trasera con controles (MASTER IN y los módulos; la cabecera, los
   medidores y MASTER OUT no tienen, y el Mixer tampoco hasta task-208) lleva abajo una franja
   `CV INPUT` con un jack chico por cada control del registro (3b) de su unidad e instancia, en el
-  orden de `params::refs_of` (MASTER IN 1 jack, SUB CLEAN 2, STEREO 4; ORB-EQ1 tiene 38;
+  orden de `params::refs_of` (MASTER IN 1 jack, STEREO 4; ORB-EQ1 tiene 40, los dos de SUB
+  CLEAN primero, `SUB ON` y `SUB CUTOFF`, task-235: cuatro filas a 1x, la última con OUTPUT;
   ORB-LFO2000 sus 19 controles), con la etiqueta corta del registro debajo y al lado una **perilla de trim** chica
   (−100 a +100 %). Las celdas (64 × 32 puntos) van en filas que se cortan según el ancho de la
   placa (13 por fila a 1x en la ventana normal). Lo de antes (rejillas, ventanas, nombre, luz
   BYPASS, etiqueta y jacks de audio) queda en la parte de arriba, de al menos 100 puntos (78 en
-  las placas chicas: MASTER IN, SUB CLEAN, STEREO, Splitter, Mixer y MASTER OUT).
+  las placas chicas: MASTER IN, STEREO, Splitter, Mixer y MASTER OUT).
 - **Alturas.** Una placa crece donde su franja lo pide: `patch::needed_height(placa, ancho)` =
   el mínimo de arriba + la franja. `rack_ui` se lo pasa a cada placa del frente (dato temporal
   de egui) y `unit_with` le pone esa altura mínima, así **el frente y la parte de atrás tienen
   siempre las mismas alturas** (`back::plate_height`), para cualquier *patch*. En la ventana
-  normal (1x, 880 puntos de placa), con el hueco de 6 debajo: MASTER IN, SUB CLEAN y STEREO 136
+  normal (1x, 880 puntos de placa), con el hueco de 6 debajo: MASTER IN y STEREO 136
   cada una, MASTER OUT 84, la saturación y el compresor 158 y ORB-LFO2000 190; el resto es más
   alto que su franja.
 - **Salidas de ORB-LFO2000.** Su placa no tiene jacks de audio: en su lugar, `CV OUTPUT` con
@@ -657,11 +674,15 @@ valor por defecto.
 placas que dice el *patch* (`masterrack/plate.rs`, `plates`), delante y detrás:
 
 1. cabecera, medidores y MASTER IN (la perilla TRIM), fijas, en ese orden (decisión task-216);
-2. los módulos, en el orden del *patch*; por defecto ORB-LFO2000, SUB CLEAN, ORB-EQ1, STEREO,
-   ORB-Vinyl, F38-BCSH, ORB-Rotary, saturación, compresor, ORB-ClassComp y ORB-LIMAX;
+2. los módulos, en el orden del *patch*; por defecto ORB-LFO2000, ORB-EQ1 (con SUB CLEAN),
+   STEREO, ORB-Vinyl, F38-BCSH, ORB-Rotary, saturación, compresor, ORB-ClassComp y ORB-LIMAX;
 3. MASTER OUT, fija: lo que se oye y se exporta.
 
-La placa de entrada de antes (entrada / sub clean / estéreo) son ahora tres (task-212). Cada
+La placa de entrada de antes (entrada / sub clean / estéreo) se partió en tres (task-212), y
+SUB CLEAN pasó después a la placa de ORB-EQ1 (task-235, decisión task-234 del 2026-12-18:
+el LED SUB CLEAN y la perilla CUTOFF al principio de la fila de abajo del EQ; la columna de
+módulos ya no lo lista; un EQ con SUB CLEAN encendido no muestra BYPASS atrás aunque el EQ
+esté apagado). Cada
 copia de un módulo tiene su placa, sus ajustes (su banco), sus medidores y su número en el título
 (`ORB-EQ1 #2`; la primera no lleva número). Lo que es de la salida del rack sigue siendo de la
 salida: COMP y LIMIT de los medidores muestran la copia de número más bajo, y el medidor de salida
@@ -749,7 +770,7 @@ de pantalla, no al de 1x estirado (task-209):
   transformación, a tamaño de pantalla.
 
 Las placas por dentro: cabecera (POWER, presets, `Load/Save .rbr`), medidores, MASTER IN (TRIM),
-SUB CLEAN (CUTOFF), STEREO (WIDTH, BASS MONO y su FREQ), ORB-EQ1 (gráfico de respuesta con un punto arrastrable por banda: horizontal =
+STEREO (WIDTH, BASS MONO y su FREQ), ORB-EQ1 (SUB CLEAN con su LED y CUTOFF; gráfico de respuesta con un punto arrastrable por banda: horizontal =
 frecuencia, vertical = ganancia, doble clic = ganancia 0; panel de la banda elegida con GAIN /
 FREQ / Q y Estéreo-Mid-Side; cortes y salida), ORB-Vinyl (un disco que gira mientras
 la canción toca, con la etiqueta del color de la cápsula; selector de cápsula MM / MC / CERAMIC /

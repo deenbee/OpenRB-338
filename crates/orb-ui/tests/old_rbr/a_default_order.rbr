@@ -1,0 +1,39 @@
+format = "OpenRB-F38 Master Rack"
+version = 3
+rack = ["lfo", "sub_clean", "eq", "stereo", "saturation", "compressor", "limiter"]
+audio = [
+  { from = "master_in.mix", to = "sub_clean.in" },
+  { from = "sub_clean.out", to = "eq.in" },
+  { from = "eq.out", to = "stereo.in" },
+  { from = "stereo.out", to = "saturation.in" },
+  { from = "saturation.out", to = "compressor.in" },
+  { from = "compressor.out", to = "limiter.in" },
+  { from = "limiter.out", to = "master_out.in" },
+]
+[lfo.lfo1]
+on = false
+[lfo.lfo2]
+on = false
+[sub_clean]
+enabled = true
+cutoff_hz = 38
+[eq]
+enabled = true
+output_db = 1.5
+[[eq.bands]]
+enabled = true
+freq = 900
+gain_db = 4
+q = 1.2
+[stereo]
+enabled = true
+width = 1.4
+[saturation]
+enabled = true
+drive = 6
+[compressor]
+enabled = true
+threshold_db = -20
+ratio = 4
+[limiter]
+enabled = true

@@ -40,7 +40,7 @@ pub enum ModuleKind {
     MasterIn,
     /// ORB-LFO2000: CV outputs only, no audio.
     Lfo,
-    SubClean,
+    /// ORB-EQ1, with SUB CLEAN at its input (task-235: no SUB CLEAN module of its own).
     Eq,
     Stereo,
     Vinyl,
@@ -60,12 +60,11 @@ pub enum ModuleKind {
 }
 
 impl ModuleKind {
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 14;
     /// Every kind, in [`ModuleKind::index`] order.
     pub const ALL: [ModuleKind; ModuleKind::COUNT] = [
         ModuleKind::MasterIn,
         ModuleKind::Lfo,
-        ModuleKind::SubClean,
         ModuleKind::Eq,
         ModuleKind::Stereo,
         ModuleKind::Vinyl,
@@ -80,9 +79,8 @@ impl ModuleKind {
         ModuleKind::MasterOut,
     ];
     /// The kinds a patch may hold copies of.
-    pub const MOVABLE: [ModuleKind; 13] = [
+    pub const MOVABLE: [ModuleKind; 12] = [
         ModuleKind::Lfo,
-        ModuleKind::SubClean,
         ModuleKind::Eq,
         ModuleKind::Stereo,
         ModuleKind::Vinyl,
@@ -136,7 +134,6 @@ impl ModuleKind {
         Some(match self {
             ModuleKind::MasterIn => Unit::Input,
             ModuleKind::Lfo => Unit::Lfo,
-            ModuleKind::SubClean => Unit::SubClean,
             ModuleKind::Eq => Unit::Eq,
             ModuleKind::Stereo => Unit::Stereo,
             ModuleKind::Vinyl => Unit::Vinyl,
@@ -153,10 +150,10 @@ impl ModuleKind {
 }
 
 /// The default patch: today's fixed chain, top to bottom, between MASTER IN and MASTER OUT
-/// (docs/modular_rack.md 2.1).
-pub const DEFAULT_PATCH: [ModuleKind; 11] = [
+/// (docs/modular_rack.md 2.1). SUB CLEAN is ORB-EQ1's input stage (task-235), where the
+/// module of its own was, right before the EQ.
+pub const DEFAULT_PATCH: [ModuleKind; 10] = [
     ModuleKind::Lfo,
-    ModuleKind::SubClean,
     ModuleKind::Eq,
     ModuleKind::Stereo,
     ModuleKind::Vinyl,

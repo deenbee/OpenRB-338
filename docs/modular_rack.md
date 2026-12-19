@@ -60,8 +60,7 @@ Movibles [U] (hasta 4 copias de cada uno y 24 en total):
 | Tipo | Unidades del registro (`Unit`) | Audio | Latencia | Estado de hoy en `MasterRack` |
 |---|---|---|---|---|
 | `Lfo` | `Lfo` | ninguno; 17 salidas de CV | 0 | `lfo`, `lfo_settings`, `cv_hold`, `cv_cables` |
-| `SubClean` [U, task-212] | `SubClean` | `in` → `out` | 0 | `sub_clean_l`, `sub_clean_r` |
-| `Eq` | `Eq` | `in` → `out` | 0 | `eq_low_cut`, `eq_high_cut`, `eq_bands`, `sm_eq_out` |
+| `Eq` (con SUB CLEAN en su entrada, task-235) | `Eq` | `in` → `out` | 0 | `sub_clean_l`, `sub_clean_r`, `eq_low_cut`, `eq_high_cut`, `eq_bands`, `sm_eq_out` |
 | `Stereo` [U, task-212] | `Stereo` | `in` → `out` | 0 | `side_hp`, `sm_width` |
 | `Vinyl` | `Vinyl` | `in` → `out` | `VINYL_DELAY` (192) | `vinyl`, `vinyl_was_on` |
 | `Bitcrush` | `Bitcrush` | `in` → `out` | 0 | `crush_hold`, `crush_phase`, `crush_low`, `sm_crush_mix`, `sm_crush_level` |
@@ -98,6 +97,25 @@ esta placa.
 Descartadas: B, una placa doble con dos secciones (A → EQ → B), único módulo con dos señales;
 y C, trim, Sub Clean y STEREO seguidos con el EQ debajo, que deja de ser igual muestra a
 muestra.
+
+**Revertido para SUB CLEAN (decisión del usuario, task-234, 2026-12-18; lo aplica task-235)**
+[U]. SUB CLEAN deja de ser un módulo: es la etapa de entrada de ORB-EQ1, en la placa del EQ
+(LED SUB CLEAN y perilla CUTOFF al principio de la fila de abajo; atrás, sus dos jacks CV
+`SUB ON` y `SUB CUTOFF` al principio de la tira del EQ). Cada copia del EQ tiene la suya (los
+ajustes son el `sub_clean` del banco de la instancia). SUB CLEAN tiene su propio interruptor y
+funciona con el EQ apagado; el EQ está en el camino si está encendido o si su SUB CLEAN lo está
+(`EqModule::in_path`). `EqModule::process` corre por muestra el código del módulo de antes sin
+cambios (las dos secciones en cascada por canal, en f64) y después los cortes, las bandas y la
+ganancia: el *patch* por defecto, donde SUB CLEAN estaba justo antes del EQ, suena igual bit a
+bit (`equivalence.rs`). Las claves pasan a `eq.sub_clean.enabled` y `eq.sub_clean.cutoff_hz`
+(`eq#2.sub_clean.cutoff_hz`), en el mismo lugar de la tabla; el `.rbr` pasa a la versión 4
+(8.1). STEREO sigue siendo un módulo propio. Quedan 12 tipos movibles y el *patch* por defecto
+tiene 10 módulos.
+
+Valores por defecto (decisión del usuario, task-236, 2026-12-19) [U]: SUB CLEAN queda encendido
+a 25 Hz en todas partes, en el EQ del rack por defecto y en cada copia nueva del EQ que se
+agrega (`SubCleanSettings::default`): una copia nueva del EQ corta debajo de 25 Hz aunque su EQ
+esté apagado, lo que el usuario aceptó.
 
 ### 1.3 Interfaz: un *trait* estático y despacho por `enum` [D]
 
@@ -159,7 +177,8 @@ qué `(tipo, instancia)` corre en cada paso, y el rack despacha con un `match` s
 - **Toda la memoria por adelantado** [U]: 4 huecos de cada tipo, aunque solo 24 se usen a la
   vez. El total (6.5) es menos de 1 MB.
 
-Los 13 tipos movibles cuentan SUB CLEAN y STEREO como dos tipos (task-212, opción A, [U]):
+Los 13 tipos movibles cuentan SUB CLEAN y STEREO como dos tipos (task-212, opción A, [U]; desde
+task-235 SUB CLEAN es parte de ORB-EQ1 y son 12, 1.2):
 todos son módulos de una entrada y una salida salvo Splitter, Mixer y `Lfo`, sin casos
 aparte. El *trait* existe para que los 13 tipos tengan la misma forma y para los tests genéricos
 (reset, determinismo, sin reserva); el rack no lo usa como objeto.
@@ -277,8 +296,9 @@ es fijo es [U] (task-201 punto 3: la cabecera, MASTER IN arriba, los medidores, 
 abajo). El orden es [U], **decisión task-216**: METERS queda debajo de la cabecera, donde
 estaba, y MASTER IN es la primera placa de la señal, justo debajo (el texto de task-201 los
 nombraba al revés). Los movibles del
-*patch* por defecto, en el orden de hoy: ORB-LFO2000, SUB CLEAN, ORB-EQ1, STEREO, ORB-Vinyl,
-F38-BCSH, ORB-Rotary, SATURATION, COMPRESSOR, ORB-ClassComp, ORB-LIMAX (11 de 24).
+*patch* por defecto, en el orden de hoy: ORB-LFO2000, ORB-EQ1 (con SUB CLEAN en su entrada
+desde task-235), STEREO, ORB-Vinyl, F38-BCSH, ORB-Rotary, SATURATION, COMPRESSOR,
+ORB-ClassComp, ORB-LIMAX (10 de 24; eran 11 con SUB CLEAN como módulo).
 
 **La columna de módulos** [U, task-201 punto 5; la implementa task-207]. A la **izquierda**
 del rack, una columna lista los tipos de módulo movibles con su nombre y una imagen chica de
@@ -505,7 +525,7 @@ solo la topología.
 | Módulo | `A` | `lat` | `L_out` |
 |---|---|---|---|
 | MASTER IN | 0 | 0 | 0 |
-| SUB CLEAN, ORB-EQ1, STEREO | 0 | 0 | 0 |
+| ORB-EQ1 (con SUB CLEAN), STEREO | 0 | 0 | 0 |
 | ORB-Vinyl | 0 | 192 | 192 |
 | F38-BCSH | 192 | 0 | 192 |
 | ORB-Rotary | 192 | 40 | 232 |
@@ -688,7 +708,8 @@ instancia) no cuesta nada más que su tamaño (unos cientos de bytes por banco).
 
 - Instancia 1: la clave de hoy, sin cambios (`eq.band3.freq`): los `.rbr` v1/v2 y
   la lista congelada del test `keys_never_change` siguen valiendo.
-- Instancia `n` = 2..4: `<unidad>#n.<control>`: `eq#2.band3.freq`, `sub_clean#3.cutoff_hz`,
+- Instancia `n` = 2..4: `<unidad>#n.<control>`: `eq#2.band3.freq`, `eq#3.sub_clean.cutoff_hz`
+  (era `sub_clean#3.cutoff_hz` hasta task-235),
   `lfo#2.lfo1.rate_hz`, `mixer#2.ch1.pan`.
 - Al leer, `eq#1.x` se acepta como `eq.x`; al escribir siempre `eq.x`.
 - `input.trim_db` es de MASTER IN (decisión task-212, opción A) y no tiene instancias.
@@ -795,6 +816,30 @@ ya no se lee (8.3).
 ## 8. `.rbr` versión 3 y `ui.toml`
 
 ### 8.1 Esquema [D]
+
+**Versión 4 (task-235, decisión task-234).** Igual que la 3 sin el tipo `sub_clean`: SUB
+CLEAN es una tabla `sub_clean` (`enabled`, `cutoff_hz`) dentro de la de cada EQ (`[eq.sub_clean]`,
+`["eq#2".sub_clean]`) y sus entradas CV son `eq.sub_clean.*`. Es una versión nueva porque un
+lector de la 3 perdería los SUB CLEAN sin avisar; ese lector la rechaza ("reads up to 3"). Lo
+viejo se convierte al leer (`crates/orb-ui/src/rack_file/migrate.rs`), con el mismo sonido:
+
+- Sin `rack` (v1, v2): la tabla `sub_clean` es la del EQ #1, y los cables y trims CV de
+  `sub_clean.*` van a `eq.sub_clean.*`.
+- Con `rack` (v3): un SUB CLEAN cuyo único cable de salida entra a un EQ se funde en ese EQ (su
+  tabla pasa a la del EQ, su cable de entrada entra al EQ). Cualquier otro se reemplaza en su
+  lugar, con sus cables, por la copia libre más baja de ORB-EQ1 con el EQ apagado
+  (`enabled = false`: un EQ apagado da su entrada exacta) y ese SUB CLEAN. Los demás EQ quedan
+  con SUB CLEAN apagado, como no lo tenían. Los cables y trims CV siguen al SUB CLEAN. Un `rack`
+  sin `audio` se cablea antes en serie, como lo hacía el lector.
+- Con las cuatro copias del EQ ocupadas, el SUB CLEAN que necesitaría una quinta se descarta y
+  se cuenta, y lo que lo alimentaba alimenta a lo que él alimentaba (decisión del usuario,
+  task-236, 2026-12-19, opción A; el informe de carga lo dice). Con cables de más en sus
+  puertos (a mano: un puerto toma un cable), se une cada fuente al primer destino y la primera
+  fuente a cada destino, en el lugar de su primer cable: el lector se queda con el mismo par
+  que el lector de antes y descarta y cuenta los demás.
+
+Verificado bit a bit contra renders de los mismos archivos con el código de antes (las notas de
+task-235); los tests de `migrate.rs` comparan cada caso con su archivo v4 escrito a mano.
 
 Lo de la versión 2 sigue igual para la instancia 1 (una tabla por unidad, `[lfo]`, `[[cv]]`,
 `[cv_trim]`), y se agrega:

@@ -174,8 +174,11 @@ fn reset_settings(bank: &mut MasterRackSettings, kind: ModuleKind) {
     let d = MasterRackSettings::default();
     match kind {
         ModuleKind::Lfo => bank.lfo = d.lfo,
-        ModuleKind::SubClean => bank.sub_clean = d.sub_clean,
-        ModuleKind::Eq => bank.eq = d.eq,
+        // SUB CLEAN is the EQ's (task-235)
+        ModuleKind::Eq => {
+            bank.sub_clean = d.sub_clean;
+            bank.eq = d.eq;
+        }
         ModuleKind::Stereo => bank.stereo = d.stereo,
         ModuleKind::Vinyl => bank.vinyl = d.vinyl,
         ModuleKind::Bitcrush => bank.bitcrush = d.bitcrush,
