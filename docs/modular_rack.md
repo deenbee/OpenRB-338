@@ -315,9 +315,13 @@ lleno, no se puede arrastrar.
 en `docs/master_rack.md` sección 5. Lo que este documento no fijaba: la columna mide 224 puntos,
 no sigue el ZOOM y está oculta al abrir el programa; un módulo se toma por la fila de su título y
 Remove está en su clic derecho; un módulo insertado entra con los ajustes por defecto de su tipo
-(también si su banco tenía otros); soltar un módulo donde estaba no rehace sus cables; el
-Splitter y el Mixer ya están en la columna, con placas lisas, sin controles ni jacks de CV, hasta
-task-208, que también hace conectables los cables de audio (hoy solo se dibujan).
+(también si su banco tenía otros); soltar un módulo donde estaba no rehace sus cables.
+
+**Implementado (task-208)**: los cables de audio se conectan, mueven y quitan a mano en la parte
+de atrás con la misma interacción que los de CV (un cable por puerto en las dos puntas; un cable
+que cerraría un ciclo se rechaza con un anillo rojo en el jack y la razón en la barra de
+estado), y el Splitter y el Mixer tienen sus frentes (el Mixer con LEVEL y PAN por canal y sus 8
+jacks de CV). Cómo se usa: `docs/master_rack.md` secciones 3d y 5.
 
 ### 2.2 MASTER IN, METERS y MASTER OUT
 
@@ -1212,6 +1216,8 @@ lista congelada en `master_rack/params/tests.rs` y `no_alloc` de orb-player.
   para cada control `Unit::Mixer`, y los conteos de agujeros y de jacks encendidos en
   `orb-ui/src/masterrack.rs`) los dejan fuera: **task-208 tiene que darles su jack y dar vuelta
   esos tests** (un jack por control, el Mixer incluido). El `.rbr` v2 no guarda el Mixer (lo hace la versión 3, task-206).
+  **Hecho en task-208**: la placa del Mixer tiene sus 8 jacks y `every_control_has_one_jack`
+  pide uno por control con un Mixer en el rack (el *patch* por defecto no tiene Mixer).
 - **Medidores**: el Splitter y el Mixer no tienen; `ModuleMeters` no cambia.
 
 **Tests** (`master_rack/patch/routing_tests.rs`): los tipos y sus límites, y un rack lleno con

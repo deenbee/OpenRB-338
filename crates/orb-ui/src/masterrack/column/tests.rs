@@ -642,10 +642,10 @@ fn param(key: &str) -> ParamRef {
 
 /// A cable from the first LFO's sum into `to`, plugged by hand, takes its input's trim.
 fn plugged_trim(rack: &mut MasterRack, to: ParamRef) -> f32 {
-    let cv = &mut rack.settings.cv;
-    let g = patch::grab(cv, patch::Jack::Out(CvOutput::SUM.into()));
-    assert!(rack.cv.drop(cv, g, Some(patch::Jack::In(to))));
-    cv.cable_into(to).unwrap().trim
+    let s = &mut rack.settings;
+    let g = patch::grab(s, patch::Jack::Out(CvOutput::SUM.into()));
+    assert!(rack.cv.drop(s, g, Some(patch::Jack::In(to))));
+    s.cv.cable_into(to).unwrap().trim
 }
 
 /// Review 1: a module put in with the number of one of before does not get its trims, by
@@ -726,8 +726,8 @@ fn a_new_rack_lets_go_what_is_in_the_hand() {
         w.frames(2);
         assert_eq!(w.rack.settings, RackSettings::default(), "{what:?}");
     }
-    let cv = &w.rack.settings.cv;
-    w.rack.cv.grab = Some(patch::grab(cv, patch::Jack::In(param("eq.output_db"))));
+    let s = &w.rack.settings;
+    w.rack.cv.grab = Some(patch::grab(s, patch::Jack::In(param("eq.output_db"))));
     w.rack.apply_rack(RackSettings::default());
     assert!(w.rack.cv.grab.is_none());
 }

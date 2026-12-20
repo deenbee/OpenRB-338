@@ -4,14 +4,14 @@
 //! both whatever the patch. A module's plate is its kind's with its instance: the bank it
 //! edits, the meters it shows and the `#2` of its name.
 
-use eframe::egui::{RichText, Ui};
+use eframe::egui::{Align2, FontId, RichText, Sense, Stroke, Ui, pos2, vec2};
 use orb_engine::master_rack::params::Unit;
-use orb_engine::master_rack::{ModuleKind, ModuleRef, RackPatch};
+use orb_engine::master_rack::{MIXER_MAX_DB, MIXER_OFF_DB, ModuleKind, ModuleRef, RackPatch};
 
 use super::{
-    LABEL, MasterRack, Spec, bitcrush_unit, classcomp, compressor_unit, eq_unit, fmt_db, fmt_hz,
-    header_unit, knob, led_switch, lfo, limiter_unit, meters_unit, rotary, saturation_unit, unit,
-    vinyl_unit,
+    CELL, CREAM, LABEL, MasterRack, PLATE_EDGE, Spec, bitcrush_unit, classcomp, compressor_unit,
+    eq_unit, fmt_db, fmt_hz, header_unit, knob, led_switch, lfo, limiter_unit, meters_unit, rotary,
+    saturation_unit, unit, vinyl_unit,
 };
 
 /// One plate of the rack. `Module` is a movable module of the patch; the others are fixed.
@@ -58,12 +58,11 @@ impl Plate {
         }
     }
 
-    /// The registry unit whose CV inputs are on its back, and the instance. The mixer has none
-    /// until its front and its jacks are made (task-208).
+    /// The registry unit whose CV inputs are on its back, and the instance (the mixer's LEVEL
+    /// and PAN of each channel, task-208; the splitter has no controls).
     pub(super) fn cv_unit(self) -> Option<(Unit, u8)> {
         match self {
             Plate::MasterIn => Some((Unit::Input, 0)),
-            Plate::Module(m) if m.kind == ModuleKind::Mixer => None,
             Plate::Module(m) => m.kind.unit().map(|u| (u, m.inst)),
             _ => None,
         }
@@ -96,7 +95,8 @@ impl Plate {
                 ModuleKind::Vinyl => 230.0,
                 ModuleKind::Bitcrush => 200.0,
                 ModuleKind::Rotary => 220.0,
-                ModuleKind::Splitter | ModuleKind::Mixer => 84.0,
+                ModuleKind::Splitter => 84.0,
+                ModuleKind::Mixer => 150.0,
                 ModuleKind::Saturation | ModuleKind::Compressor => 160.0,
                 _ => 170.0,
             },
@@ -188,17 +188,8 @@ pub(super) fn module_front(ui: &mut Ui, rack: &mut MasterRack, m: ModuleRef) -> 
         ModuleKind::Compressor => compressor_unit(ui, rack, i),
         ModuleKind::ClassComp => classcomp::classcomp_unit(ui, rack, i),
         ModuleKind::Limiter => limiter_unit(ui, rack, i),
-        // the splitter and the mixer have plain plates until task-208 makes their fronts
-        ModuleKind::Splitter => plain_unit(
-            ui,
-            &module_name(m),
-            "One input to two equal outputs: OUT A goes on down the rack.",
-        ),
-        ModuleKind::Mixer => plain_unit(
-            ui,
-            &module_name(m),
-            "Four inputs to one output: the module above goes into input 1.",
-        ),
+        ModuleKind::Splitter => splitter_unit(ui, m),
+        ModuleKind::Mixer => mixer_unit(ui, rack, i),
         // the fixed ones are no modules of the patch
         ModuleKind::MasterIn | ModuleKind::MasterOut => false,
     }
@@ -241,6 +232,102 @@ fn stereo_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     });
     s.enabled = enabled;
     changed
+}
+
+/// The splitter's front (task-208): no controls, only the flow printed on the plate, IN
+/// forking to OUT A and OUT B as the jacks on its back are named.
+fn splitter_unit(ui: &mut Ui, m: ModuleRef) -> bool {
+    unit(ui, &module_name(m), None, |ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(200.0, 36.0), Sense::hover());
+        let p = ui.painter();
+        let ink = Stroke::new(1.2, LABEL);
+        let font = FontId::proportional(9.0);
+        let y = r.center().y;
+        let left = r.left() + 4.0;
+        p.text(
+            pos2(left, y),
+            Align2::LEFT_CENTER,
+            "IN",
+            font.clone(),
+            LABEL,
+        );
+        let fork = pos2(left + 64.0, y);
+        p.line_segment([pos2(left + 20.0, y), fork], ink);
+        p.circle_filled(fork, 2.2, LABEL);
+        for (dy, name) in [(-10.0, "OUT A"), (10.0, "OUT B")] {
+            let bend = pos2(fork.x + 18.0, y + dy);
+            let end = pos2(bend.x + 40.0, y + dy);
+            p.line_segment([fork, bend], ink);
+            p.line_segment([bend, end], ink);
+            let at = end + vec2(6.0, 0.0);
+            p.text(at, Align2::LEFT_CENTER, name, font.clone(), LABEL);
+        }
+        false
+    })
+}
+
+/// The 4-channel mixer's front (task-208, docs/modular_rack.md 1.5): per input LEVEL (-60 dB,
+/// shown OFF, to +6 dB) and PAN (a balance), under the input's name as on the back.
+fn mixer_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
+    let s = &mut rack.settings.banks[inst].mixer;
+    let title = numbered(kind_name(ModuleKind::Mixer), inst as u8);
+    unit(ui, &title, None, |ui| {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (k, ch) in s.ch.iter_mut().enumerate() {
+                if k > 0 {
+                    // a thin engraved line between the channels
+                    let (r, _) = ui.allocate_exact_size(vec2(24.0, CELL.y + 14.0), Sense::hover());
+                    let x = r.center().x;
+                    ui.painter().line_segment(
+                        [pos2(x, r.top() + 4.0), pos2(x, r.bottom() - 4.0)],
+                        Stroke::new(1.0, PLATE_EDGE),
+                    );
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let (r, _) = ui.allocate_exact_size(vec2(2.0 * CELL.x, 14.0), Sense::hover());
+                    ui.painter().text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        format!("IN {}", k + 1),
+                        FontId::proportional(10.0),
+                        CREAM,
+                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let spec = Spec::lin("LEVEL", MIXER_OFF_DB, MIXER_MAX_DB, 0.0, fmt_level);
+                        changed |= knob(ui, &spec, &mut ch.level_db, None, false);
+                        let spec = Spec::lin("PAN", -1.0, 1.0, 0.0, fmt_pan);
+                        changed |= knob(ui, &spec, &mut ch.pan, None, false);
+                    });
+                });
+            }
+        });
+        changed
+    })
+}
+
+/// A mixer channel's LEVEL: `OFF` at -60 dB (a gain of exactly zero), else in dB.
+fn fmt_level(v: f32) -> String {
+    if v <= MIXER_OFF_DB {
+        "OFF".to_string()
+    } else {
+        fmt_db(v)
+    }
+}
+
+/// A mixer channel's PAN: `C` in the middle, else the side and how far (`L 40`, `R 100`).
+fn fmt_pan(v: f32) -> String {
+    let n = (v * 100.0).round();
+    if n == 0.0 {
+        "C".to_string()
+    } else if n < 0.0 {
+        format!("L {:.0}", -n)
+    } else {
+        format!("R {n:.0}")
+    }
 }
 
 /// A plate without controls: its name and what it does.

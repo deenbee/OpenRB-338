@@ -580,13 +580,42 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   el mismo orden (task-207): cada copia de un módulo tiene su placa, con su número (`ORB-EQ1
   #2`), los jacks de CV de su instancia y, si es un ORB-LFO2000, sus 17 salidas. Los jacks de
   audio son los puertos de cada módulo (MASTER IN: `MIX OUT`, `808 KEY OUT`, `909 KEY OUT`;
-  el Splitter dos salidas; el Mixer cuatro entradas) y los cables de audio, los de
+  MASTER OUT `AUDIO IN`; cada módulo `AUDIO IN` y `AUDIO OUT`; el Splitter `OUT A` y `OUT B`;
+  el Mixer `IN 1` a `IN 4`), un par L/R por puerto, y los cables de audio, los de
   `RackPatch::cables` más los fijos (la cabecera a MASTER IN; MASTER OUT a la cabecera y a los
-  medidores). Los cables de audio se muestran; conectarlos a mano es de task-208.
+  medidores). Los cables de audio del *patch* se conectan a mano (task-208, abajo); los fijos
+  no.
+- **Cables de audio a mano (task-208).** Con la misma mano que los de CV (`patch::Jack::AudioOut`
+  y `AudioIn`, un `PortRef` del *patch*): apretar un jack libre y arrastrar saca un cable
+  estéreo (dos puntas, una de cada jack del par, que siguen al puntero); soltarlo sobre
+  cualquiera de los dos jacks de un puerto libre del otro tipo lo conecta (`RackPatch::connect`);
+  apretar un jack con cable levanta esa punta (mover, soltar sobre nada para desenchufar, o
+  volver si el jack no la acepta) y el clic derecho da `Disconnect`. **Una entrada toma un
+  cable y una salida da uno** (`InputTaken`, `OutputTaken`): un puerto ocupado no se ilumina.
+  Un cable de CV no va a un jack de audio ni al revés. Los puertos de los cables fijos (la
+  cabecera, los medidores, la entrada de MASTER IN desde ReBirth y las salidas de MASTER OUT) no
+  se conectan.
+- **Un ciclo se rechaza a la vista.** Mientras el cable está en la mano, un puerto libre donde
+  cerraría un ciclo (`PatchError::Cycle`, el mismo DFS del motor, probado con el cable en la
+  mano ya sacado) no se ilumina en verde: lleva un **anillo rojo** (`patch::LOOP_RED`). Soltado
+  ahí, el cable no se pone y la barra de estado dice `Not patched: MIXER AUDIO OUT to SPLITTER
+  AUDIO IN would close a loop` (`MasterRack::notice`). Las entradas libres del propio módulo
+  también son un ciclo.
+- **Colores y grosor del audio.** Los cables de audio, los auto-ruteados y los hechos a mano por
+  igual, toman el color de la placa de la que salen (`back::audio_color`, la paleta de nueve
+  `WIRE_COLORS`, la punta R un poco más oscura) y tienen el grosor entero; los de CV, su paleta
+  de ocho y 0,6 del grosor (abajo). Tooltip de un jack de audio: `MIXER IN 2: audio from
+  SPLITTER OUT B`, o que no tiene cable.
+- **Al reproductor y a disco.** Un cambio de cable de audio es un cambio de
+  `RackSettings::patch`: `back_ui` lo devuelve, `send_rack` lo manda al reproductor
+  (`RackUpdate::new` compila el plan) y la canción lo guarda en `NOMBRE.rbr` (`[[audio]]`,
+  sección 2; test `a_splitter_feeds_two_modules_into_the_mixer_by_dragging`, que lo hace con el
+  puntero y comprueba el plan, el sonido y el `.rbr`).
 - **CV INPUT.** Cada placa trasera con controles (MASTER IN y los módulos; la cabecera, los
-  medidores y MASTER OUT no tienen, y el Mixer tampoco hasta task-208) lleva abajo una franja
+  medidores, MASTER OUT y el Splitter no tienen) lleva abajo una franja
   `CV INPUT` con un jack chico por cada control del registro (3b) de su unidad e instancia, en el
-  orden de `params::refs_of` (MASTER IN 1 jack, STEREO 4; ORB-EQ1 tiene 40, los dos de SUB
+  orden de `params::refs_of` (MASTER IN 1 jack, STEREO 4, el Mixer 8, LEVEL y PAN de cada canal,
+  task-208; ORB-EQ1 tiene 40, los dos de SUB
   CLEAN primero, `SUB ON` y `SUB CUTOFF`, task-235: cuatro filas a 1x, la última con OUTPUT;
   ORB-LFO2000 sus 19 controles), con la etiqueta corta del registro debajo y al lado una **perilla de trim** chica
   (−100 a +100 %). Las celdas (64 × 32 puntos) van en filas que se cortan según el ancho de la
@@ -686,8 +715,12 @@ esté apagado). Cada
 copia de un módulo tiene su placa, sus ajustes (su banco), sus medidores y su número en el título
 (`ORB-EQ1 #2`; la primera no lleva número). Lo que es de la salida del rack sigue siendo de la
 salida: COMP y LIMIT de los medidores muestran la copia de número más bajo, y el medidor de salida
-de ORB-LIMAX es el de la salida del rack en todas sus copias. El Splitter y el Mixer tienen
-placas lisas hasta task-208.
+de ORB-LIMAX es el de la salida del rack en todas sus copias. Los frentes del Splitter y del
+Mixer (task-208, `plate.rs`) están en la skin y la textura del rack, sin interruptor ACTIVE
+(siempre están en el camino): el Splitter no tiene controles, solo su flujo impreso (`IN` que
+se abre en `OUT A` y `OUT B`, los nombres de sus jacks de atrás); el Mixer tiene por canal, bajo
+`IN 1` a `IN 4`, las perillas LEVEL (−60 a +6 dB, −60 se lee `OFF`: ganancia cero exacta) y
+PAN (balance, se lee `C`, `L 30`, `R 40`), separadas por una línea fina.
 
 **La columna de módulos (`MODULES`, barra superior; `masterrack/column.rs`):** se muestra u oculta
 a la **izquierda** del rack. Mientras se ve, la ventana es `COLUMN_W` (224 puntos) más ancha,

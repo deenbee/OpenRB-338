@@ -5,8 +5,9 @@
 //! jacks, and the patch cables that carry the signal from unit to unit. The plates and the
 //! cables are the patch's (`plate.rs`, `RackPatch::cables`): ReBirth's mix into MASTER IN, the
 //! modules as they are cabled, and MASTER OUT back to the audio output and to the meters. The
-//! audio cables are shown, not yet patched by hand (task-208). The cables hang on a curve that
-//! sags with their length and sway a little.
+//! patch's audio cables are patched by hand like the CV cables (`patch.rs`, task-208); the
+//! fixed ones are not. The cables hang on a curve that sags with their length and sway a
+//! little.
 //!
 //! Under the audio part each plate has its CV INPUT strip, and ORB-LFO2000's plate its CV
 //! outputs; the CV cables between them are patched by hand (`patch.rs`, task-196). The plates
@@ -16,10 +17,11 @@
 use eframe::egui::epaint::CubicBezierShape;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, vec2};
 use orb_engine::master_rack::{
-    MASTER_IN_KEY808, MASTER_IN_KEY909, MASTER_IN_MIX, ModuleKind, ModuleRef, RackPatch,
+    MASTER_IN_KEY808, MASTER_IN_KEY909, MASTER_IN_MIX, ModuleKind, ModuleRef, PortRef, RackPatch,
     SPLITTER_OUT_A, SPLITTER_OUT_B,
 };
 
+use super::patch::Jack;
 use super::plate::{Plate, plates};
 use super::{
     AMBER, BG, CREAM, LABEL, MasterRack, OFF_LED, PLATE_EDGE, PLATE_GAP, PLATE_LIGHT, WELL, patch,
@@ -112,12 +114,56 @@ fn groups(plate: Plate) -> &'static [Group] {
     }
 }
 
-/// An audio cable as drawn: the ports it joins and its color.
+/// The jack of the patch at port `port` of `plate`, if it is patched by hand: MASTER IN's
+/// outputs, MASTER OUT's input and every port of a module. The fixed cables' ports (the
+/// header's, the meters', MASTER IN's input from ReBirth, MASTER OUT's outputs) are not.
+fn patch_jack(plate: Plate, port: Port) -> Option<Jack> {
+    let m = match plate {
+        Plate::MasterIn => ModuleRef::MASTER_IN,
+        Plate::MasterOut => ModuleRef::MASTER_OUT,
+        Plate::Module(m) => m,
+        Plate::Header | Plate::Meters => return None,
+    };
+    match port {
+        Port::Out(p) if (p as usize) < m.kind.outputs() => Some(Jack::AudioOut(m.output(p))),
+        Port::In(p) if (p as usize) < m.kind.inputs() => Some(Jack::AudioIn(m.input(p))),
+        _ => None,
+    }
+}
+
+/// The patch's audio jacks on the drawn `plates`: each port's L (`side` 0) and R (1) jack.
+fn audio_jacks(plates: &[(Plate, Rect)]) -> Vec<(Jack, Pos2, u8)> {
+    let mut v = Vec::new();
+    for &(plate, _) in plates {
+        for gr in groups(plate) {
+            let Some(jack) = patch_jack(plate, gr.port) else {
+                continue;
+            };
+            for side in 0..2u8 {
+                if let Some(c) = jack_pos(plates, (plate, gr.port), side as usize) {
+                    v.push((jack, c, side));
+                }
+            }
+        }
+    }
+    v
+}
+
+/// An audio cable as drawn: the ports it joins, its color, and the patch's cable it is (none
+/// for the fixed ones).
 #[derive(Clone, Copy, Debug)]
 struct Wire {
     from: (Plate, Port),
     to: (Plate, Port),
     color: Color32,
+    cable: Option<(PortRef, PortRef)>,
+}
+
+/// The color of an audio cable out of module `m` (MASTER IN included), its L lead (`side` 0)
+/// or its R lead (1, a little darker).
+pub(super) fn audio_color(m: ModuleRef, side: usize) -> Color32 {
+    let c = WIRE_COLORS[plate_of(m).number() % WIRE_COLORS.len()];
+    if side == 0 { c } else { c.gamma_multiply(0.8) }
 }
 
 /// The colors of the patch's audio cables, by the number of the plate they leave.
@@ -147,7 +193,12 @@ fn plate_of(m: ModuleRef) -> Plate {
 fn wires(patch: &RackPatch) -> Vec<Wire> {
     let red = WIRE_COLORS[0];
     let teal = Color32::from_rgb(0x2c, 0xb8, 0xb8);
-    let fixed = |from, to, color| Wire { from, to, color };
+    let fixed = |from, to, color| Wire {
+        from,
+        to,
+        color,
+        cable: None,
+    };
     let (o, i) = (Port::Out, Port::In);
     let mut v = vec![
         fixed((Plate::Header, o(0)), (Plate::MasterIn, i(0)), red),
@@ -158,19 +209,19 @@ fn wires(patch: &RackPatch) -> Vec<Wire> {
             teal,
         ),
     ];
-    v.extend(patch.cables().map(|(from, to)| {
-        let p = plate_of(from.module);
-        Wire {
-            from: (p, o(from.port)),
-            to: (plate_of(to.module), i(to.port)),
-            color: WIRE_COLORS[p.number() % WIRE_COLORS.len()],
-        }
+    v.extend(patch.cables().map(|(from, to)| Wire {
+        from: (plate_of(from.module), o(from.port)),
+        to: (plate_of(to.module), i(to.port)),
+        color: audio_color(from.module, 0),
+        cable: Some((from, to)),
     }));
     v
 }
 
 /// The distance between a pair's L and R jacks.
-const PAIR: f32 = 30.0;
+pub(super) const PAIR: f32 = 30.0;
+/// The radius of an audio jack's nut.
+pub(super) const AUDIO_JACK_R: f32 = 8.0;
 
 /// Whether `plate` is bypassed (its BYPASS light): the whole rack in bypass, or the module off.
 fn bypassed(rack: &MasterRack, plate: Plate) -> bool {
@@ -224,7 +275,18 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     }
     let plates = drawn.clone();
     rack.plates = drawn;
-    let mut changed = patch::jacks_ui(ui, rack, &plates);
+    let mut changed = patch::jacks_ui(ui, rack, &plates, &audio_jacks(&plates));
+    // the patch's cable whose end is in the hand is drawn by `patch` following the pointer
+    let held = rack
+        .cv
+        .grab
+        .filter(|g| g.fixed.is_audio())
+        .and_then(|g| g.moving);
+    let is_held = |w: &Wire| match (w.cable, held) {
+        (Some((from, _)), Some(Jack::AudioOut(p))) => from == p,
+        (Some((_, to)), Some(Jack::AudioIn(p))) => to == p,
+        _ => false,
+    };
     let now = ui.input(|i| i.time);
     let t = now as f32;
     // the time since the rack was turned around (none yet: the turn starts this frame)
@@ -238,6 +300,9 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
         }
     };
     for (k, w) in wires(&rack.settings.patch).iter().enumerate() {
+        if is_held(w) {
+            continue;
+        }
         for side in 0..2 {
             let a = jack_pos(&plates, w.from, side);
             let b = jack_pos(&plates, w.to, side);
@@ -457,7 +522,7 @@ fn rear_plate(ui: &mut Ui, plate: Plate, full: Rect, bypass: bool, texture: Rack
         );
         for (side, name) in ["L", "R"].into_iter().enumerate() {
             let c = egui::pos2(cx + (side as f32 - 0.5) * PAIR, cy);
-            p.circle_filled(c, 8.0, Color32::from_rgb(0x8c, 0x8e, 0x92));
+            p.circle_filled(c, AUDIO_JACK_R, Color32::from_rgb(0x8c, 0x8e, 0x92));
             p.circle_filled(c, 6.0, Color32::from_rgb(0x2a, 0x2b, 0x2e));
             p.circle_filled(c, 3.0, Color32::BLACK);
             p.text(
@@ -1234,6 +1299,55 @@ mod tests {
                 .collect();
             assert_eq!(path, want);
         }
+    }
+
+    /// AC #1 of task-208: every port of every module (docs/modular_rack.md 1.1), MASTER IN's
+    /// three outputs and MASTER OUT's input have their pair of jacks on the back, patched by
+    /// hand and named as the tooltips name them; the fixed cables' jacks are not patched.
+    #[test]
+    fn every_port_has_its_jacks_on_the_back() {
+        let mut nodes = vec![
+            (Plate::MasterIn, ModuleRef::MASTER_IN),
+            (Plate::MasterOut, ModuleRef::MASTER_OUT),
+        ];
+        for kind in ModuleKind::MOVABLE {
+            let m = ModuleRef::new(kind, 1);
+            nodes.push((Plate::Module(m), m));
+        }
+        for (plate, m) in nodes {
+            let jacks: Vec<(Jack, &str)> = groups(plate)
+                .iter()
+                .filter_map(|g| patch_jack(plate, g.port).map(|j| (j, g.label)))
+                .collect();
+            let mut want: Vec<Jack> = (0..m.kind.outputs() as u8)
+                .map(|p| Jack::AudioOut(m.output(p)))
+                .collect();
+            want.extend((0..m.kind.inputs() as u8).map(|p| Jack::AudioIn(m.input(p))));
+            let mut got: Vec<Jack> = jacks.iter().map(|&(j, _)| j).collect();
+            let key = |j: &Jack| format!("{j:?}");
+            got.sort_by_key(key);
+            want.sort_by_key(key);
+            assert_eq!(got, want, "{plate:?}");
+            for (j, label) in jacks {
+                let name = match j {
+                    Jack::AudioOut(p) => patch::port_label(p, true),
+                    Jack::AudioIn(p) => patch::port_label(p, false),
+                    _ => unreachable!(),
+                };
+                assert_eq!(name, label, "{plate:?}");
+            }
+        }
+        assert_eq!(audio_jacks(&[(Plate::Header, Rect::ZERO)]).len(), 0);
+        assert_eq!(
+            patch_jack(Plate::MasterIn, Port::In(0)),
+            None,
+            "ReBirth's mix"
+        );
+        assert_eq!(patch_jack(Plate::MasterOut, Port::Out(TO_METERS)), None);
+        // the mixer's: its output and four inputs, two jacks each
+        let mixer = Plate::Module(ModuleRef::new(ModuleKind::Mixer, 0));
+        let r = Rect::from_min_size(Pos2::ZERO, vec2(880.0, 150.0));
+        assert_eq!(audio_jacks(&[(mixer, r)]).len(), 10);
     }
 
     /// Right after a turn the cables swing wide; a few seconds later only the slight sway is

@@ -21,6 +21,15 @@
 //! takes its knob's trim, turning the knob turns both, and an input without a cable keeps its
 //! value (`PatchUi::trims`, every instance's), saved in the `.rbr` file only
 //! (`rack_file::RackCvTrims`; ui.toml keeps none, task-215).
+//!
+//! The audio cables (task-208) are patched with the same hand: the stereo jacks of the patch's
+//! ports (MASTER IN's three outputs, MASTER OUT's input, every module's ports; both jacks of a
+//! pair take the drag) are `Jack::AudioOut` and `Jack::AudioIn`, and a cable is a cable of
+//! `RackPatch` (`connect`, `disconnect`): one per port at both ends, from an output to an
+//! input. A free input that would close a loop takes no cable: while a cable is in the hand it
+//! is ringed in red instead of lit, and a cable dropped on it is refused with the reason in the
+//! status bar (`MasterRack::notice`). The fixed cables (ReBirth into MASTER IN, MASTER OUT to
+//! the audio output and to the meters) are not patched.
 
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind,
@@ -28,26 +37,45 @@ use eframe::egui::{
 };
 use orb_engine::master_rack::params::{self, ParamRef, Unit};
 use orb_engine::master_rack::{
-    CV_DEFAULT_TRIM, CvOutput, CvSource, ModuleKind, ModuleRef, RackCvCable, RackCvPatch,
+    CV_DEFAULT_TRIM, CvOutput, CvSource, MASTER_IN_KEY808, MASTER_IN_KEY909, ModuleKind, ModuleRef,
+    PatchError, PortRef, RackCvCable, RackCvPatch, RackSettings, SPLITTER_OUT_B,
 };
 
 use super::back::{self, Swing};
 use super::lfo::source_name;
-use super::plate::Plate;
+use super::plate::{Plate, module_name};
 use super::{CREAM, LABEL, MasterRack, PLATE_EDGE, paint_knob_art};
 use crate::rack_file::RackCvTrims;
 
-/// A CV jack: an output of an ORB-LFO2000 or the input of a control, each of its instance.
+/// A jack on the back: a CV output of an ORB-LFO2000 or the CV input of a control, each of its
+/// instance, or an audio port of the patch (both jacks of its stereo pair).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Jack {
     Out(CvSource),
     In(ParamRef),
+    AudioOut(PortRef),
+    AudioIn(PortRef),
 }
 
 impl Jack {
     fn is_output(self) -> bool {
-        matches!(self, Jack::Out(_))
+        matches!(self, Jack::Out(_) | Jack::AudioOut(_))
     }
+
+    pub(super) fn is_audio(self) -> bool {
+        matches!(self, Jack::AudioOut(_) | Jack::AudioIn(_))
+    }
+}
+
+/// Whether a jack can take the cable in the hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fit {
+    /// A free jack of the other end's kind (or the jack the end was picked up from).
+    Takes,
+    /// A free audio jack of the right kind where the cable would close a loop.
+    Loop,
+    /// A taken jack, or one of the wrong kind.
+    No,
 }
 
 /// A cable end in the hand: the end that stays plugged (`fixed`) and, when a plugged end was
@@ -107,23 +135,30 @@ impl Default for PatchUi {
     }
 }
 
-/// The cable plugged into `jack`.
+/// The CV cable plugged into `jack` (none for an audio jack).
 fn cable_at(patch: &RackCvPatch, jack: Jack) -> Option<RackCvCable> {
     match jack {
         Jack::Out(o) => patch.cable_from(o),
         Jack::In(id) => patch.cable_into(id),
+        Jack::AudioOut(_) | Jack::AudioIn(_) => None,
+    }
+}
+
+/// The jack at the other end of `jack`'s cable, if it has one.
+pub(super) fn other_end(s: &RackSettings, jack: Jack) -> Option<Jack> {
+    match jack {
+        Jack::Out(o) => s.cv.cable_from(o).map(|c| Jack::In(c.to)),
+        Jack::In(id) => s.cv.cable_into(id).map(|c| Jack::Out(c.from)),
+        Jack::AudioOut(p) => s.patch.target(p).map(Jack::AudioIn),
+        Jack::AudioIn(p) => s.patch.source(p).map(Jack::AudioOut),
     }
 }
 
 /// Picks up `jack`: the end of its cable if it has one, else a new cable from it.
-pub(super) fn grab(patch: &RackCvPatch, jack: Jack) -> Grab {
-    match cable_at(patch, jack) {
-        Some(c) => Grab {
-            fixed: if jack.is_output() {
-                Jack::In(c.to)
-            } else {
-                Jack::Out(c.from)
-            },
+pub(super) fn grab(s: &RackSettings, jack: Jack) -> Grab {
+    match other_end(s, jack) {
+        Some(fixed) => Grab {
+            fixed,
             moving: Some(jack),
         },
         None => Grab {
@@ -133,13 +168,55 @@ pub(super) fn grab(patch: &RackCvPatch, jack: Jack) -> Grab {
     }
 }
 
-/// Whether the cable end in the hand can be plugged into `jack`: a free jack of the other kind
-/// than the fixed end (or the jack it was picked up from).
-pub(super) fn accepts(patch: &RackCvPatch, g: Grab, jack: Jack) -> bool {
-    if g.moving == Some(jack) {
-        return true;
+/// The output and the input of an audio cable between `a` and `b` (one of each).
+fn audio_ends(a: Jack, b: Jack) -> Option<(PortRef, PortRef)> {
+    match (a, b) {
+        (Jack::AudioOut(o), Jack::AudioIn(i)) | (Jack::AudioIn(i), Jack::AudioOut(o)) => {
+            Some((o, i))
+        }
+        _ => None,
     }
-    jack.is_output() != g.fixed.is_output() && cable_at(patch, jack).is_none()
+}
+
+/// Pulls the audio cable of `jack` out of `patch`; the input it came out of.
+fn unplug_audio(patch: &mut orb_engine::master_rack::RackPatch, jack: Jack) -> Option<PortRef> {
+    match jack {
+        Jack::AudioOut(p) => patch.disconnect_output(p),
+        Jack::AudioIn(p) => patch.disconnect(p).map(|_| p),
+        _ => None,
+    }
+}
+
+/// Whether the cable end in the hand can be plugged into `jack`: a free jack of the same
+/// signal and the other kind than the fixed end (or the jack it was picked up from), and for
+/// audio one where the cable closes no loop (the cable in the hand taken out first).
+pub(super) fn fit(s: &RackSettings, g: Grab, jack: Jack) -> Fit {
+    if g.moving == Some(jack) {
+        return Fit::Takes;
+    }
+    if jack.is_audio() != g.fixed.is_audio()
+        || jack.is_output() == g.fixed.is_output()
+        || other_end(s, jack).is_some()
+    {
+        return Fit::No;
+    }
+    let Some((from, to)) = audio_ends(g.fixed, jack) else {
+        return Fit::Takes;
+    };
+    let mut patch = s.patch;
+    if let Some(m) = g.moving {
+        unplug_audio(&mut patch, m);
+    }
+    match patch.connect(from, to) {
+        Ok(()) => Fit::Takes,
+        Err(PatchError::Cycle) => Fit::Loop,
+        Err(_) => Fit::No,
+    }
+}
+
+/// Whether the cable end in the hand can be plugged into `jack` ([`fit`]).
+pub(super) fn accepts(s: &RackSettings, g: Grab, jack: Jack) -> bool {
+    fit(s, g, jack) == Fit::Takes
 }
 
 impl PatchUi {
@@ -207,8 +284,12 @@ impl PatchUi {
 
     /// Drops the cable end in the hand on `target` (`None`: on no jack). True when the cables
     /// changed.
-    pub(super) fn drop(&mut self, patch: &mut RackCvPatch, g: Grab, target: Option<Jack>) -> bool {
-        let valid = target.filter(|&t| accepts(patch, g, t));
+    pub(super) fn drop(&mut self, s: &mut RackSettings, g: Grab, target: Option<Jack>) -> bool {
+        let valid = target.filter(|&t| accepts(s, g, t));
+        if g.fixed.is_audio() {
+            return drop_audio(&mut s.patch, g, target, valid);
+        }
+        let patch = &mut s.cv;
         match (g.moving, valid) {
             // a new cable dropped on a free jack of the other kind
             (None, Some(t)) => {
@@ -264,7 +345,11 @@ impl PatchUi {
     }
 
     /// The right click's Disconnect: pulls out the cable of `jack`. True when there was one.
-    pub(super) fn disconnect(&mut self, patch: &mut RackCvPatch, jack: Jack) -> bool {
+    pub(super) fn disconnect(&mut self, s: &mut RackSettings, jack: Jack) -> bool {
+        if jack.is_audio() {
+            return unplug_audio(&mut s.patch, jack).is_some();
+        }
+        let patch = &mut s.cv;
         match cable_at(patch, jack) {
             Some(c) => {
                 self.unplug(patch, c);
@@ -297,17 +382,25 @@ impl PatchUi {
         CV_COLORS[self.colors[out.index()].unwrap_or(0) as usize % CV_COLORS.len()]
     }
 
-    /// Where `jack` was drawn.
+    /// Where `jack` was drawn (an audio port: its L jack).
     pub(super) fn pos(&self, jack: Jack) -> Option<Pos2> {
         self.jacks.iter().find(|(j, _)| *j == jack).map(|&(_, p)| p)
     }
 
-    /// The jack drawn nearest `p`, within [`DROP_RADIUS`].
+    /// Where the jacks of `jack` were drawn: one for CV, L and R for audio.
+    fn places(&self, jack: Jack) -> impl Iterator<Item = Pos2> + '_ {
+        self.jacks
+            .iter()
+            .filter(move |(j, _)| *j == jack)
+            .map(|&(_, p)| p)
+    }
+
+    /// The jack drawn nearest `p`, within [`DROP_RADIUS`] ([`AUDIO_DROP_RADIUS`] for audio).
     pub(super) fn jack_at(&self, p: Pos2) -> Option<Jack> {
         self.jacks
             .iter()
             .map(|&(j, c)| (j, c.distance(p)))
-            .filter(|&(_, d)| d <= DROP_RADIUS)
+            .filter(|&(j, d)| d <= drop_radius(j))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(j, _)| j)
     }
@@ -318,6 +411,103 @@ fn ends(a: Jack, b: Jack) -> (CvSource, ParamRef) {
     match (a, b) {
         (Jack::Out(o), Jack::In(i)) | (Jack::In(i), Jack::Out(o)) => (o, i),
         _ => unreachable!("a cable joins an output and an input"),
+    }
+}
+
+/// [`PatchUi::drop`] of an audio cable end, `valid` the target when it takes it.
+fn drop_audio(
+    patch: &mut orb_engine::master_rack::RackPatch,
+    g: Grab,
+    target: Option<Jack>,
+    valid: Option<Jack>,
+) -> bool {
+    let plug = |patch: &mut orb_engine::master_rack::RackPatch, t: Jack| {
+        audio_ends(g.fixed, t).is_some_and(|(from, to)| patch.connect(from, to).is_ok())
+    };
+    match (g.moving, valid) {
+        // a new cable dropped on a free input or output where it closes no loop
+        (None, Some(t)) => plug(patch, t),
+        (None, None) => false,
+        // a plugged end put back where it was
+        (Some(m), Some(t)) if m == t => false,
+        // a plugged end moved to another free jack of its kind
+        (Some(m), Some(t)) => {
+            let before = *patch;
+            unplug_audio(patch, m);
+            if !plug(patch, t) {
+                // cannot happen (`fit` tried the same cable); should it, nothing changes
+                debug_assert!(false, "a moved audio cable end was refused: {m:?} to {t:?}");
+                *patch = before;
+                return false;
+            }
+            true
+        }
+        // a plugged end dropped on nothing is pulled out; on a jack that cannot take it, it
+        // goes back
+        (Some(m), None) => target.is_none() && unplug_audio(patch, m).is_some(),
+    }
+}
+
+// ---- the audio ports' names ---------------------------------------------------------------
+
+/// The name of an audio port on its plate's back: `MIX OUT`, `OUT A`, `IN 3`, `AUDIO IN`.
+pub(super) fn port_label(p: PortRef, output: bool) -> String {
+    let label = match (p.module.kind, output) {
+        (ModuleKind::MasterIn, true) => match p.port {
+            MASTER_IN_KEY808 => "808 KEY OUT",
+            MASTER_IN_KEY909 => "909 KEY OUT",
+            _ => "MIX OUT",
+        },
+        (ModuleKind::Splitter, true) => {
+            if p.port == SPLITTER_OUT_B {
+                "OUT B"
+            } else {
+                "OUT A"
+            }
+        }
+        (ModuleKind::Mixer, false) => return format!("IN {}", p.port + 1),
+        (_, true) => "AUDIO OUT",
+        (_, false) => "AUDIO IN",
+    };
+    label.to_string()
+}
+
+/// An audio port by its module and its name: `ORB-EQ1 #2 AUDIO IN`.
+fn port_name(p: PortRef, output: bool) -> String {
+    format!("{} {}", module_name(p.module), port_label(p, output))
+}
+
+/// The text of an audio jack's tooltip: where its cable goes or comes from.
+pub(super) fn audio_tip(s: &RackSettings, jack: Jack) -> String {
+    match jack {
+        Jack::AudioOut(p) => match s.patch.target(p) {
+            Some(to) => format!("{}: audio to {}", port_name(p, true), port_name(to, false)),
+            None => format!("{}: no cable, drag to an audio input", port_name(p, true)),
+        },
+        Jack::AudioIn(p) => match s.patch.source(p) {
+            Some(from) => format!(
+                "{}: audio from {}",
+                port_name(p, false),
+                port_name(from, true)
+            ),
+            None => format!(
+                "{}: no cable, drag here from an audio output",
+                port_name(p, false)
+            ),
+        },
+        _ => String::new(),
+    }
+}
+
+/// What the status bar says of a cable refused because it would close a loop.
+pub(super) fn loop_notice(g: Grab, target: Jack) -> String {
+    match audio_ends(g.fixed, target) {
+        Some((from, to)) => format!(
+            "Not patched: {} to {} would close a loop",
+            port_name(from, true),
+            port_name(to, false)
+        ),
+        None => String::new(),
     }
 }
 
@@ -451,6 +641,23 @@ const TRIM_SIZE: f32 = 15.0;
 /// How near a jack the pointer must be to press it, and to drop a cable on it.
 const JACK_HIT: f32 = 8.0;
 const DROP_RADIUS: f32 = 11.0;
+/// The same for an audio jack (radius [`back::AUDIO_JACK_R`]; the pair's jacks are 30 apart).
+const AUDIO_JACK_HIT: f32 = 10.0;
+const AUDIO_DROP_RADIUS: f32 = 14.0;
+/// The radius of the glow of an audio jack that can take the cable in the hand, and of the red
+/// ring of one where it would close a loop (the tests count them).
+pub(super) const AUDIO_LIGHT_R: f32 = back::AUDIO_JACK_R + 5.0;
+pub(super) const LOOP_R: f32 = back::AUDIO_JACK_R + 3.0;
+/// The ring of a jack where the cable in the hand would close a loop.
+pub(super) const LOOP_RED: Color32 = Color32::from_rgb(0xf0, 0x4c, 0x3c);
+
+fn drop_radius(j: Jack) -> f32 {
+    if j.is_audio() {
+        AUDIO_DROP_RADIUS
+    } else {
+        DROP_RADIUS
+    }
+}
 
 /// The CV inputs in a row of a plate `width` wide.
 fn per_row(width: f32) -> usize {
@@ -539,11 +746,19 @@ fn jack_art(p: &Painter, c: Pos2, output: bool) {
     p.circle_filled(c, HOLE_R, Color32::BLACK);
 }
 
-/// The light around a jack a cable in the hand can go to (brighter under the pointer).
-fn jack_light(p: &Painter, c: Pos2, hot: bool) {
+/// The light around a jack a cable in the hand can go to (brighter under the pointer); `jack_r`
+/// is the jack's radius and `light_r` the glow's.
+fn jack_light(p: &Painter, c: Pos2, hot: bool, jack_r: f32, light_r: f32) {
     let a = if hot { 1.0 } else { 0.55 };
-    p.circle_filled(c, LIGHT_R, LIT.gamma_multiply(0.18 * a));
-    p.circle_stroke(c, JACK_R + 2.5, Stroke::new(1.5, LIT.gamma_multiply(a)));
+    p.circle_filled(c, light_r, LIT.gamma_multiply(0.18 * a));
+    p.circle_stroke(c, jack_r + 2.5, Stroke::new(1.5, LIT.gamma_multiply(a)));
+}
+
+/// The red ring of a free audio jack where the cable in the hand would close a loop (stronger
+/// under the pointer).
+fn loop_ring(p: &Painter, c: Pos2, hot: bool) {
+    let a = if hot { 1.0 } else { 0.6 };
+    p.circle_stroke(c, LOOP_R, Stroke::new(2.0, LOOP_RED.gamma_multiply(a)));
 }
 
 /// The strip's recessed panel and its title.
@@ -570,8 +785,14 @@ enum Act {
 }
 
 /// Draws the CV sections of the rear plates in `plates` (the inputs' strips with their trims,
-/// the LFOs' outputs) and handles their jacks and knobs. Returns whether the cables changed.
-pub(super) fn jacks_ui(ui: &mut Ui, rack: &mut MasterRack, plates: &[(Plate, Rect)]) -> bool {
+/// the LFOs' outputs) and handles their jacks and knobs, and the audio jacks `audio` (drawn by
+/// `back`: each port's L and R jack, `side` 0 and 1). Returns whether the cables changed.
+pub(super) fn jacks_ui(
+    ui: &mut Ui,
+    rack: &mut MasterRack,
+    plates: &[(Plate, Rect)],
+    audio: &[(Jack, Pos2, u8)],
+) -> bool {
     let mut changed = false;
     rack.cv.sync_colors(&rack.settings.cv);
     let p = ui.painter().clone();
@@ -579,6 +800,44 @@ pub(super) fn jacks_ui(ui: &mut Ui, rack: &mut MasterRack, plates: &[(Plate, Rec
     let grab = rack.cv.grab;
     let mut jacks = Vec::new();
     let mut acts = Vec::new();
+    for &(jack, c, side) in audio {
+        if let Some(g) = grab {
+            let hot = hover.is_some_and(|h| h.distance(c) <= AUDIO_DROP_RADIUS);
+            match fit(&rack.settings, g, jack) {
+                Fit::Takes => jack_light(&p, c, hot, back::AUDIO_JACK_R, AUDIO_LIGHT_R),
+                Fit::Loop => loop_ring(&p, c, hot),
+                Fit::No => {}
+            }
+        }
+        let (Jack::AudioOut(port) | Jack::AudioIn(port)) = jack else {
+            continue;
+        };
+        let resp = ui.interact(
+            Rect::from_center_size(c, Vec2::splat(2.0 * AUDIO_JACK_HIT)),
+            egui::Id::unique(("master_rack_audio_jack", port, jack.is_output(), side)),
+            Sense::click_and_drag(),
+        );
+        if resp.drag_started_by(PointerButton::Primary) && grab.is_none() {
+            acts.push(Act::Grab(jack));
+        }
+        let plugged = other_end(&rack.settings, jack).is_some();
+        resp.context_menu(|ui| {
+            if ui
+                .add_enabled(plugged, egui::Button::new("Disconnect"))
+                .clicked()
+            {
+                acts.push(Act::Disconnect(jack));
+                ui.close();
+            }
+        });
+        if grab.is_none() {
+            let tip = audio_tip(&rack.settings, jack);
+            resp.on_hover_text(format!(
+                "{tip}\nDrag: patch or move. Right click: Disconnect."
+            ));
+        }
+        jacks.push((jack, c));
+    }
     for &(plate, r) in plates {
         let inputs = plate_inputs(plate);
         if inputs.is_empty() {
@@ -608,17 +867,19 @@ pub(super) fn jacks_ui(ui: &mut Ui, rack: &mut MasterRack, plates: &[(Plate, Rec
         }
     }
     for &(jack, c) in &jacks {
-        jack_art(&p, c, jack.is_output());
-        if let Some(g) = grab
-            && accepts(&rack.settings.cv, g, jack)
-        {
-            let hot = hover.is_some_and(|h| h.distance(c) <= DROP_RADIUS);
-            jack_light(&p, c, hot);
-        }
         let key = match jack {
             Jack::Out(o) => o.key(),
             Jack::In(id) => id.key(),
+            // done above
+            Jack::AudioOut(_) | Jack::AudioIn(_) => continue,
         };
+        jack_art(&p, c, jack.is_output());
+        if let Some(g) = grab
+            && accepts(&rack.settings, g, jack)
+        {
+            let hot = hover.is_some_and(|h| h.distance(c) <= DROP_RADIUS);
+            jack_light(&p, c, hot, JACK_R, LIGHT_R);
+        }
         let resp = ui.interact(
             Rect::from_center_size(c, Vec2::splat(2.0 * JACK_HIT)),
             egui::Id::unique(("master_rack_cv_jack", key)),
@@ -642,6 +903,7 @@ pub(super) fn jacks_ui(ui: &mut Ui, rack: &mut MasterRack, plates: &[(Plate, Rec
             let tip = match jack {
                 Jack::Out(o) => output_tip(patch, o),
                 Jack::In(id) => input_tip(patch, &rack.cv, id),
+                Jack::AudioOut(_) | Jack::AudioIn(_) => String::new(),
             };
             resp.on_hover_text(format!(
                 "{tip}\nDrag: patch or move. Right click: Disconnect."
@@ -653,7 +915,7 @@ pub(super) fn jacks_ui(ui: &mut Ui, rack: &mut MasterRack, plates: &[(Plate, Rec
         match act {
             Act::Grab(jack) => rack.cv.grab = Some(grab_of(rack, jack)),
             Act::Disconnect(jack) => {
-                changed |= rack.cv.disconnect(&mut rack.settings.cv, jack);
+                changed |= rack.cv.disconnect(&mut rack.settings, jack);
             }
         }
     }
@@ -661,7 +923,7 @@ pub(super) fn jacks_ui(ui: &mut Ui, rack: &mut MasterRack, plates: &[(Plate, Rec
 }
 
 fn grab_of(rack: &MasterRack, jack: Jack) -> Grab {
-    grab(&rack.settings.cv, jack)
+    grab(&rack.settings, jack)
 }
 
 /// ORB-LFO2000's output groups: a well around each, its label, and the jacks' numbers.
@@ -778,7 +1040,22 @@ pub(super) fn cables_ui(
         return false;
     };
     let at = pointer(ui);
-    if let (Some(a), Some(b)) = (rack.cv.pos(g.fixed), at) {
+    if g.fixed.is_audio() {
+        // a stereo cable: a lead from each jack of the fixed pair, in the color of its output
+        let from = match (g.fixed, g.moving) {
+            (Jack::AudioOut(p), _) | (_, Some(Jack::AudioOut(p))) => p.module,
+            (Jack::AudioIn(p), _) => p.module,
+            _ => ModuleRef::MASTER_IN,
+        };
+        if let Some(b) = at {
+            let ends: Vec<Pos2> = rack.cv.places(g.fixed).collect();
+            for (side, &a) in ends.iter().enumerate() {
+                let off = vec2((side as f32 - 0.5) * back::PAIR, 0.0);
+                let color = back::audio_color(from, side);
+                back::cable(ui, a, b + off, color, Swing::default(), 1.0);
+            }
+        }
+    } else if let (Some(a), Some(b)) = (rack.cv.pos(g.fixed), at) {
         let color = match (g.moving, g.fixed) {
             (Some(_), _) => {
                 cable_at(&rack.settings.cv, g.fixed).map_or(CV_COLORS[0], |c| rack.cv.color(c.from))
@@ -791,10 +1068,16 @@ pub(super) fn cables_ui(
     if ui.input(|i| i.pointer.primary_down()) {
         return false;
     }
-    // let go: plug it where it was dropped
+    // let go: plug it where it was dropped; a cable that would close a loop is refused, and
+    // the status bar says why
     rack.cv.grab = None;
     let target = at.and_then(|p| rack.cv.jack_at(p));
-    rack.cv.drop(&mut rack.settings.cv, g, target)
+    if let Some(t) = target
+        && fit(&rack.settings, g, t) == Fit::Loop
+    {
+        rack.notice = Some(loop_notice(g, t));
+    }
+    rack.cv.drop(&mut rack.settings, g, target)
 }
 
 #[cfg(test)]
@@ -803,6 +1086,41 @@ mod tests {
 
     use super::super::plate::{UPPER_MIN, plates};
     use super::*;
+
+    /// The rack's settings with the CV cables `patch` (and the default audio patch).
+    fn with(patch: &RackCvPatch) -> RackSettings {
+        RackSettings {
+            cv: *patch,
+            ..RackSettings::default()
+        }
+    }
+
+    /// [`super::grab`] of a CV jack, the CV cables alone.
+    fn grab(patch: &RackCvPatch, jack: Jack) -> Grab {
+        super::grab(&with(patch), jack)
+    }
+
+    /// [`super::accepts`] of a CV jack, the CV cables alone.
+    fn accepts(patch: &RackCvPatch, g: Grab, jack: Jack) -> bool {
+        super::accepts(&with(patch), g, jack)
+    }
+
+    /// The drop and the Disconnect of a CV cable, the CV cables alone.
+    impl PatchUi {
+        fn drop_cv(&mut self, patch: &mut RackCvPatch, g: Grab, target: Option<Jack>) -> bool {
+            let mut s = with(patch);
+            let changed = self.drop(&mut s, g, target);
+            *patch = s.cv;
+            changed
+        }
+
+        fn disconnect_cv(&mut self, patch: &mut RackCvPatch, jack: Jack) -> bool {
+            let mut s = with(patch);
+            let changed = self.disconnect(&mut s, jack);
+            *patch = s.cv;
+            changed
+        }
+    }
 
     fn id(key: &str) -> ParamRef {
         ParamRef::from_key(key).unwrap()
@@ -816,10 +1134,10 @@ mod tests {
         Plate::Module(ModuleRef::new(kind, inst))
     }
 
-    /// Every control of the registry has its jack on exactly one plate of the default patch,
-    /// and a copy brings the jacks of its instance; the plates of the header, the meters and
-    /// MASTER OUT have none, and only an LFO plate has outputs. The mixer's controls
-    /// (task-213) have no jack until the UI shows the mixer's front (task-208).
+    /// Every control of the registry has its jack on exactly one plate of a patch with a mixer
+    /// (the default patch: all but the mixer's), and a copy brings the jacks of its instance;
+    /// the plates of the header, the meters, MASTER OUT and the splitter have none, and only an
+    /// LFO plate has outputs. The mixer has its LEVEL and PAN of each channel (task-208).
     #[test]
     fn every_control_has_one_jack() {
         let inputs = |patch: &RackPatch| -> Vec<ParamRef> {
@@ -832,11 +1150,21 @@ mod tests {
             let want = usize::from(id.param().unit != Unit::Mixer);
             assert_eq!(n, want, "{}", id.key());
         }
-        patch.insert(ModuleKind::Eq, 0).unwrap();
         patch.insert(ModuleKind::Mixer, 0).unwrap();
+        let with_mixer = inputs(&patch);
+        for id in params::ids() {
+            let n = with_mixer
+                .iter()
+                .filter(|&&r| r == ParamRef::first(id))
+                .count();
+            assert_eq!(n, 1, "{}", id.key());
+        }
+        assert_eq!(plate_inputs(module(ModuleKind::Mixer, 0)).len(), 8);
+        assert!(plate_inputs(module(ModuleKind::Splitter, 0)).is_empty());
+        patch.insert(ModuleKind::Eq, 0).unwrap();
         let with_copy = inputs(&patch);
         // ORB-EQ1's 38 and SUB CLEAN's 2 (task-235)
-        assert_eq!(with_copy.len(), first.len() + 40);
+        assert_eq!(with_copy.len(), first.len() + 8 + 40);
         for id in params::refs_of(Unit::Eq, 1) {
             assert!(with_copy.contains(&id), "{}", id.key());
         }
@@ -901,7 +1229,7 @@ mod tests {
             !accepts(&patch, g, Jack::Out(out(1))),
             "an output to an output"
         );
-        assert!(s.drop(&mut patch, g, Some(Jack::In(b3))));
+        assert!(s.drop_cv(&mut patch, g, Some(Jack::In(b3))));
         assert_eq!(patch.cable_into(b3).unwrap().from, out(0));
         assert_eq!(patch.cable_into(b3).unwrap().trim, CV_DEFAULT_TRIM);
         // from an input to an output, with that input's knob turned first
@@ -911,7 +1239,7 @@ mod tests {
             "no cable: no sound change"
         );
         let g = grab(&patch, Jack::In(lim));
-        assert!(s.drop(&mut patch, g, Some(Jack::Out(out(16)))));
+        assert!(s.drop_cv(&mut patch, g, Some(Jack::Out(out(16)))));
         assert_eq!(patch.cable_from(out(16)).unwrap().trim, -0.75);
         assert_ne!(
             s.color(out(0)),
@@ -920,8 +1248,8 @@ mod tests {
         );
         // dropped on nothing or on its own jack: nothing
         let g = grab(&patch, Jack::Out(out(2)));
-        assert!(!s.drop(&mut patch, g, None));
-        assert!(!s.drop(&mut patch, g, Some(Jack::Out(out(2)))));
+        assert!(!s.drop_cv(&mut patch, g, None));
+        assert!(!s.drop_cv(&mut patch, g, Some(Jack::Out(out(2)))));
         assert_eq!(patch.cables().count(), 2);
     }
 
@@ -933,15 +1261,15 @@ mod tests {
         let mut s = PatchUi::default();
         let (a, b) = (id("eq.band1.gain_db"), id("eq.band2.gain_db"));
         let g = grab(&patch, Jack::Out(out(0)));
-        assert!(s.drop(&mut patch, g, Some(Jack::In(a))));
+        assert!(s.drop_cv(&mut patch, g, Some(Jack::In(a))));
         let g = grab(&patch, Jack::Out(out(1)));
         assert!(!accepts(&patch, g, Jack::In(a)), "the input is taken");
-        assert!(!s.drop(&mut patch, g, Some(Jack::In(a))));
-        assert!(s.drop(&mut patch, g, Some(Jack::In(b))));
+        assert!(!s.drop_cv(&mut patch, g, Some(Jack::In(a))));
+        assert!(s.drop_cv(&mut patch, g, Some(Jack::In(b))));
         // the end of a's cable dropped on b's input (taken) goes back
         let g = grab(&patch, Jack::In(a));
         assert_eq!(g.fixed, Jack::Out(out(0)));
-        assert!(!s.drop(&mut patch, g, Some(Jack::In(b))));
+        assert!(!s.drop_cv(&mut patch, g, Some(Jack::In(b))));
         assert_eq!(patch.cable_into(a).unwrap().from, out(0));
         // a new cable from a taken output cannot start: pressing it picks up its end
         assert_eq!(
@@ -962,18 +1290,18 @@ mod tests {
         s.set_trim(&mut patch, a, 0.3);
         s.set_trim(&mut patch, b, -0.6);
         let g = grab(&patch, Jack::Out(out(3)));
-        assert!(s.drop(&mut patch, g, Some(Jack::In(a))));
+        assert!(s.drop_cv(&mut patch, g, Some(Jack::In(a))));
         let color = s.color(out(3));
         // the output end to output 9
         let g = grab(&patch, Jack::Out(out(3)));
-        assert!(s.drop(&mut patch, g, Some(Jack::Out(out(9)))));
+        assert!(s.drop_cv(&mut patch, g, Some(Jack::Out(out(9)))));
         let c = patch.cable_into(a).unwrap();
         assert_eq!((c.from, c.trim), (out(9), 0.3));
         assert_eq!(s.color(out(9)), color);
         assert!(patch.cable_from(out(3)).is_none());
         // the input end to b: b's knob
         let g = grab(&patch, Jack::In(a));
-        assert!(s.drop(&mut patch, g, Some(Jack::In(b))));
+        assert!(s.drop_cv(&mut patch, g, Some(Jack::In(b))));
         let c = patch.cable_from(out(9)).unwrap();
         assert_eq!((c.to, c.trim), (b, -0.6));
         // turning the knob turns the cable
@@ -981,14 +1309,14 @@ mod tests {
         assert_eq!(patch.cable_into(b).unwrap().trim, 1.0);
         // pulled out by dropping it on nothing
         let g = grab(&patch, Jack::In(b));
-        assert!(s.drop(&mut patch, g, None));
+        assert!(s.drop_cv(&mut patch, g, None));
         assert!(patch.is_empty());
         assert_eq!(s.trim(&patch, b), 1.0, "the knob keeps the trim");
         // Disconnect
         let g = grab(&patch, Jack::Out(out(0)));
-        assert!(s.drop(&mut patch, g, Some(Jack::In(a))));
-        assert!(s.disconnect(&mut patch, Jack::In(a)));
-        assert!(!s.disconnect(&mut patch, Jack::In(a)));
+        assert!(s.drop_cv(&mut patch, g, Some(Jack::In(a))));
+        assert!(s.disconnect_cv(&mut patch, Jack::In(a)));
+        assert!(!s.disconnect_cv(&mut patch, Jack::In(a)));
         assert!(patch.is_empty());
     }
 
@@ -1008,6 +1336,162 @@ mod tests {
             (s.trim(&patch, a), s.trim(&patch, b)),
             (0.25, CV_DEFAULT_TRIM)
         );
+    }
+
+    /// A splitter, ORB-EQ1 and the mixer cabled in series from an empty rack.
+    fn audio_rack() -> (RackSettings, ModuleRef, ModuleRef, ModuleRef) {
+        let mut s = RackSettings {
+            patch: RackPatch::empty(),
+            ..RackSettings::default()
+        };
+        let split = s.patch.insert(ModuleKind::Splitter, 0).unwrap().module;
+        let eq = s.patch.insert(ModuleKind::Eq, 1).unwrap().module;
+        let mix = s.patch.insert(ModuleKind::Mixer, 2).unwrap().module;
+        assert_eq!(s.patch.source(mix.input(0)), Some(eq.output(0)));
+        (s, split, eq, mix)
+    }
+
+    /// An audio cable is made from a free output to a free input (or the other way) of the
+    /// patch, one per port; a CV cable takes no audio jack and an audio cable no CV jack.
+    #[test]
+    fn an_audio_cable_is_made_one_per_port() {
+        let (mut s, split, eq, mix) = audio_rack();
+        let mut ui_state = PatchUi::default();
+        let (out_b, in2) = (split.output(SPLITTER_OUT_B), mix.input(1));
+        let g = super::grab(&s, Jack::AudioOut(out_b));
+        assert_eq!(g.moving, None);
+        assert_eq!(fit(&s, g, Jack::AudioIn(in2)), Fit::Takes);
+        assert_eq!(fit(&s, g, Jack::AudioIn(mix.input(0))), Fit::No, "taken");
+        assert_eq!(
+            fit(&s, g, Jack::AudioOut(eq.output(0))),
+            Fit::No,
+            "an output"
+        );
+        assert_eq!(
+            fit(&s, g, Jack::In(id("eq.output_db"))),
+            Fit::No,
+            "a CV input"
+        );
+        let cv = super::grab(&s, Jack::Out(out(0)));
+        assert_eq!(fit(&s, cv, Jack::AudioIn(in2)), Fit::No, "a CV cable");
+        // from the input to the output works the same
+        let back = super::grab(&s, Jack::AudioIn(in2));
+        assert_eq!(fit(&s, back, Jack::AudioOut(out_b)), Fit::Takes);
+        assert!(ui_state.drop(&mut s, g, Some(Jack::AudioIn(in2))));
+        assert_eq!(s.patch.source(in2), Some(out_b));
+        assert_eq!(
+            audio_tip(&s, Jack::AudioIn(in2)),
+            "MIXER IN 2: audio from SPLITTER OUT B"
+        );
+        assert_eq!(
+            audio_tip(
+                &s,
+                Jack::AudioOut(ModuleRef::MASTER_IN.output(MASTER_IN_KEY808))
+            ),
+            "MASTER IN 808 KEY OUT: no cable, drag to an audio input"
+        );
+        // a second cable into the same input cannot be made
+        let key = super::grab(
+            &s,
+            Jack::AudioOut(ModuleRef::MASTER_IN.output(MASTER_IN_KEY909)),
+        );
+        assert_eq!(fit(&s, key, Jack::AudioIn(in2)), Fit::No);
+        assert!(!ui_state.drop(&mut s, key, Some(Jack::AudioIn(in2))));
+        assert_eq!(s.patch.cables().count(), 5);
+    }
+
+    /// A cable that would close a loop is refused: the jack is a `Loop`, the drop changes
+    /// nothing, and the status bar's text names the cable. Moving an end checks the loop with
+    /// the moved cable out.
+    #[test]
+    fn a_cable_that_closes_a_loop_is_refused() {
+        let (mut s, split, eq, mix) = audio_rack();
+        let mut ui_state = PatchUi::default();
+        // free the splitter's input and the mixer's output
+        assert!(ui_state.disconnect(&mut s, Jack::AudioIn(split.input(0))));
+        assert!(ui_state.disconnect(&mut s, Jack::AudioOut(mix.output(0))));
+        assert!(!ui_state.disconnect(&mut s, Jack::AudioOut(mix.output(0))));
+        let before = s.patch;
+        let g = super::grab(&s, Jack::AudioOut(mix.output(0)));
+        let (into_split, out) = (
+            Jack::AudioIn(split.input(0)),
+            Jack::AudioIn(ModuleRef::MASTER_OUT.input(0)),
+        );
+        assert_eq!(fit(&s, g, into_split), Fit::Loop);
+        assert_eq!(fit(&s, g, out), Fit::Takes);
+        assert!(!ui_state.drop(&mut s, g, Some(into_split)));
+        assert_eq!(s.patch, before);
+        assert_eq!(
+            loop_notice(g, into_split),
+            "Not patched: MIXER AUDIO OUT to SPLITTER AUDIO IN would close a loop"
+        );
+        // the output end of eq -> mixer moved to the mixer's own output: a loop
+        let g = super::grab(&s, Jack::AudioOut(eq.output(0)));
+        assert_eq!(g.fixed, Jack::AudioIn(mix.input(0)));
+        assert_eq!(fit(&s, g, Jack::AudioOut(mix.output(0))), Fit::Loop);
+        // the input end of master in -> nothing: MASTER IN feeds no loop
+        let g = super::grab(&s, Jack::AudioOut(ModuleRef::MASTER_IN.output(0)));
+        assert_eq!(fit(&s, g, into_split), Fit::Takes);
+        assert!(ui_state.drop(&mut s, g, Some(into_split)));
+    }
+
+    /// A plugged audio end moves to a free jack of its kind, goes back from a taken one, and
+    /// comes out when dropped on nothing.
+    #[test]
+    fn an_audio_end_moves_or_comes_out() {
+        let (mut s, split, eq, mix) = audio_rack();
+        let mut ui_state = PatchUi::default();
+        let g = super::grab(&s, Jack::AudioIn(mix.input(0)));
+        assert_eq!(
+            (g.fixed, g.moving),
+            (
+                Jack::AudioOut(eq.output(0)),
+                Some(Jack::AudioIn(mix.input(0)))
+            )
+        );
+        assert_eq!(
+            fit(&s, g, Jack::AudioIn(mix.input(0))),
+            Fit::Takes,
+            "back where it was"
+        );
+        assert!(!ui_state.drop(&mut s, g, Some(Jack::AudioIn(mix.input(0)))));
+        assert!(ui_state.drop(&mut s, g, Some(Jack::AudioIn(mix.input(3)))));
+        assert_eq!(s.patch.source(mix.input(3)), Some(eq.output(0)));
+        assert_eq!(s.patch.source(mix.input(0)), None);
+        // onto a taken input: it goes back
+        let g = super::grab(&s, Jack::AudioIn(mix.input(3)));
+        assert!(!ui_state.drop(&mut s, g, Some(Jack::AudioIn(eq.input(0)))));
+        assert_eq!(s.patch.source(mix.input(3)), Some(eq.output(0)));
+        // the output end to the splitter's OUT B
+        let g = super::grab(&s, Jack::AudioOut(eq.output(0)));
+        assert!(ui_state.drop(
+            &mut s,
+            g,
+            Some(Jack::AudioOut(split.output(SPLITTER_OUT_B)))
+        ));
+        assert_eq!(
+            s.patch.source(mix.input(3)),
+            Some(split.output(SPLITTER_OUT_B))
+        );
+        // dropped on nothing: out
+        let g = super::grab(&s, Jack::AudioIn(mix.input(3)));
+        assert!(ui_state.drop(&mut s, g, None));
+        assert_eq!(s.patch.target(split.output(SPLITTER_OUT_B)), None);
+    }
+
+    /// The names of the ports are those printed on the plates' backs.
+    #[test]
+    fn the_audio_ports_are_named_as_on_the_back() {
+        let mi = ModuleRef::MASTER_IN;
+        assert_eq!(port_label(mi.output(0), true), "MIX OUT");
+        assert_eq!(port_label(mi.output(MASTER_IN_KEY909), true), "909 KEY OUT");
+        assert_eq!(
+            port_label(ModuleRef::MASTER_OUT.input(0), false),
+            "AUDIO IN"
+        );
+        let mix = ModuleRef::new(ModuleKind::Mixer, 1);
+        assert_eq!(port_label(mix.input(3), false), "IN 4");
+        assert_eq!(port_name(mix.output(0), true), "MIXER #2 AUDIO OUT");
     }
 
     /// The strip grows a row at a time, and a plate's part above it keeps its least height.

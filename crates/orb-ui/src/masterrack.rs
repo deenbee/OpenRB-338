@@ -180,8 +180,8 @@ pub struct MasterRack {
     /// The size of the rack's contents at zoom 1 as last drawn: the zoomed rack takes this
     /// times the zoom in the scroll area.
     content_size: Vec2,
-    /// The CV patching on the back: the trims kept for the inputs without a cable, the
-    /// cables' colors and the cable end in the hand (task-196).
+    /// The patching on the back: the trims kept for the CV inputs without a cable, the CV
+    /// cables' colors and the cable end in the hand, CV (task-196) or audio (task-208).
     cv: patch::PatchUi,
     /// The plates as last drawn, front or back, top to bottom (in the rack's layer).
     plates: Vec<(Plate, Rect)>,
@@ -3294,7 +3294,7 @@ mod tests {
                         (r - patch::HOLE_R * zoom).abs() < 1e-3 && c == Color32::BLACK
                     })
                     .count();
-                // (the mixer's controls have no plate yet, task-208)
+                // (the default patch has no mixer, whose plate has its 8 jacks)
                 let controls = orb_engine::master_rack::params::params()
                     .iter()
                     .filter(|p| p.unit != orb_engine::master_rack::params::Unit::Mixer)
@@ -3439,6 +3439,234 @@ mod tests {
         }
     }
 
+    /// The red rings of the jacks where the cable in the hand would close a loop, in the frame
+    /// with `events`.
+    fn loop_rings(ctx: &egui::Context, rack: &mut MasterRack, events: Vec<egui::Event>) -> usize {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            in_window(ui, rack);
+        });
+        out.textures_delta.clear();
+        fn count(s: &Shape) -> usize {
+            match s {
+                Shape::Circle(c) => {
+                    let red = [0.6, 1.0]
+                        .iter()
+                        .any(|&a| c.stroke.color == patch::LOOP_RED.gamma_multiply(a));
+                    usize::from(red && c.fill == Color32::TRANSPARENT)
+                }
+                Shape::Vec(v) => v.iter().map(count).sum(),
+                _ => 0,
+            }
+        }
+        out.shapes.iter().map(|c| count(&c.shape)).sum()
+    }
+
+    /// AC #5 of task-208: on the back, with real pointer drags, a splitter feeds STEREO and
+    /// ORB-EQ1 in parallel into the mixer (two plugged ends moved and a new cable), at 1x and
+    /// zoomed. Each drag is a change for the player, whose plan runs the parallel paths: with
+    /// both modules passing the signal through, the mixer's output is twice the input. A cable
+    /// that would close a loop is refused, ringed in red while it is in the hand and named in
+    /// the status bar. The patch made by hand comes back from the `.rbr` text.
+    #[test]
+    fn a_splitter_feeds_two_modules_into_the_mixer_by_dragging() {
+        use orb_engine::master_rack::{
+            ModuleKind, ModuleRef, RackPatch, RackUpdate, SPLITTER_OUT_B,
+        };
+        use patch::Jack;
+        for zoom in [0.75, 1.0] {
+            let ctx = egui::Context::default();
+            let mut rack = MasterRack {
+                zoom,
+                ..Default::default()
+            };
+            rack.settings.active = true;
+            rack.settings.patch = RackPatch::empty();
+            let kinds = [
+                ModuleKind::Splitter,
+                ModuleKind::Stereo,
+                ModuleKind::Eq,
+                ModuleKind::Mixer,
+            ];
+            for (k, kind) in kinds.into_iter().enumerate() {
+                assert!(rack.insert_module(kind, k));
+            }
+            let [split, stereo, eq, mix] = kinds.map(|k| ModuleRef::new(k, 0));
+            let start = rack.settings.patch;
+            // auto-routed in series: MASTER IN, the splitter's OUT A, STEREO, ORB-EQ1, the
+            // mixer's IN 1, MASTER OUT
+            assert_eq!(start.source(stereo.input(0)), Some(split.output(0)));
+            assert_eq!(start.source(mix.input(0)), Some(eq.output(0)));
+            step(&ctx, &mut rack, vec![]);
+            rack.flip();
+            step(&ctx, &mut rack, vec![]);
+            step(&ctx, &mut rack, vec![]);
+            let at = |rack: &MasterRack, j| screen_pos(&ctx, rack, j);
+            let jin = |m: ModuleRef, p| Jack::AudioIn(m.input(p));
+            let jout = |m: ModuleRef, p| Jack::AudioOut(m.output(p));
+            // ORB-EQ1's cable moved from IN 1 to IN 2
+            let (a, b) = (at(&rack, jin(mix, 0)), at(&rack, jin(mix, 1)));
+            assert!(drag(&ctx, &mut rack, a, b), "zoom {zoom}");
+            // STEREO's cable moved from ORB-EQ1's input to IN 1
+            let (a, b) = (at(&rack, jin(eq, 0)), at(&rack, jin(mix, 0)));
+            assert!(drag(&ctx, &mut rack, a, b), "zoom {zoom}");
+            // a new cable from the splitter's OUT B, dropped on ORB-EQ1's R jack
+            let (a, b) = (
+                at(&rack, jout(split, SPLITTER_OUT_B)),
+                at(&rack, jin(eq, 0)),
+            );
+            let r = b + vec2(back::PAIR * zoom, 0.0);
+            assert!(drag(&ctx, &mut rack, a, r), "zoom {zoom}");
+            let mut want = start;
+            want.disconnect(mix.input(0));
+            want.disconnect(eq.input(0));
+            want.connect(eq.output(0), mix.input(1)).unwrap();
+            want.connect(stereo.output(0), mix.input(0)).unwrap();
+            want.connect(split.output(SPLITTER_OUT_B), eq.input(0))
+                .unwrap();
+            assert_eq!(rack.settings.patch, want, "zoom {zoom}");
+            assert!(rack.cv.grab.is_none() && rack.notice.is_none());
+            // a loop: the mixer's output to the splitter's input, both freed first by dropping
+            // their plugged ends on nothing
+            for j in [jin(ModuleRef::MASTER_OUT, 0), jin(split, 0)] {
+                let a = at(&rack, j);
+                assert!(drag(&ctx, &mut rack, a, a + vec2(0.0, -24.0 * zoom)));
+            }
+            assert_eq!(rack.settings.patch.target(mix.output(0)), None);
+            let before = rack.settings;
+            let (a, b) = (at(&rack, jout(mix, 0)), at(&rack, jin(split, 0)));
+            let press = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            loop_rings(&ctx, &mut rack, vec![egui::Event::PointerMoved(a)]);
+            loop_rings(&ctx, &mut rack, vec![press(a, true)]);
+            loop_rings(&ctx, &mut rack, vec![egui::Event::PointerMoved(b)]);
+            assert!(
+                rack.cv.grab.is_some(),
+                "zoom {zoom}: the cable is in the hand"
+            );
+            // ringed, two jacks each: the splitter's input and the mixer's own free IN 3 and
+            // IN 4 (its taken IN 1 and IN 2 take no cable at all); MASTER OUT's is lit
+            let rings = loop_rings(&ctx, &mut rack, vec![egui::Event::PointerMoved(b)]);
+            assert_eq!(rings, 6, "zoom {zoom}");
+            loop_rings(&ctx, &mut rack, vec![press(b, false)]);
+            step(&ctx, &mut rack, vec![]);
+            assert_eq!(rack.settings, before, "zoom {zoom}: refused");
+            let notice = rack.notice.take().expect("the status bar says why");
+            assert_eq!(
+                notice,
+                "Not patched: MIXER AUDIO OUT to SPLITTER AUDIO IN would close a loop"
+            );
+            // patched back: MASTER IN into the splitter, the mixer to MASTER OUT
+            for (a, b) in [
+                (jout(ModuleRef::MASTER_IN, 0), jin(split, 0)),
+                (jout(mix, 0), jin(ModuleRef::MASTER_OUT, 0)),
+            ] {
+                let (a, b) = (at(&rack, a), at(&rack, b));
+                assert!(drag(&ctx, &mut rack, a, b), "zoom {zoom}");
+            }
+            assert_eq!(rack.settings.patch, want, "zoom {zoom}");
+            // what the player gets: the plan runs both paths into the mixer
+            let update = RackUpdate::new(rack.settings).expect("a valid patch");
+            let step_of = |m| update.plan.steps().iter().find(|s| s.module == m).copied();
+            let mixer = step_of(mix).expect("the mixer runs");
+            assert!(mixer.inputs[0].is_some() && mixer.inputs[1].is_some());
+            assert!(mixer.inputs[2].is_none() && mixer.inputs[3].is_none());
+            let mut eng = orb_engine::master_rack::MasterRack::new();
+            eng.update(&update);
+            // switched off, STEREO and ORB-EQ1 (its SUB CLEAN too, task-235) pass their input
+            // through
+            let mut s = rack.settings;
+            s.banks[0].sub_clean.enabled = false;
+            s.banks[0].eq.enabled = false;
+            s.banks[0].stereo.enabled = false;
+            eng.update(&RackUpdate::new(s).unwrap());
+            let (mut l, mut r) = (vec![0.25f32; 4096], vec![-0.125f32; 4096]);
+            eng.process_stereo(&mut l, &mut r);
+            assert_eq!(
+                *eng.plan(),
+                update.plan,
+                "the engine runs the patch made by hand"
+            );
+            assert!(l.iter().all(|&x| x == 0.5), "zoom {zoom}: {:?}", &l[..4]);
+            assert!(r.iter().all(|&x| x == -0.25), "zoom {zoom}: {:?}", &r[..4]);
+            // saved with the song and loaded again
+            let text = crate::rack_file::to_text_rack(&rack.settings, rack.rack_trims());
+            let (loaded, _, report) = crate::rack_file::from_text_rack(&text).unwrap();
+            assert_eq!(loaded.patch, want);
+            assert_eq!(report.audio_dropped, 0);
+        }
+    }
+
+    /// The fronts of task-208: the mixer has LEVEL and PAN under each input's name, turned by
+    /// the pointer in its own bank (OFF at -60 dB); the splitter has no control, only its flow
+    /// printed. Both are drawn in every TEXTURE.
+    #[test]
+    fn the_mixer_and_the_splitter_have_fronts() {
+        use orb_engine::master_rack::{MIXER_OFF_DB, ModuleKind, RackPatch};
+        for texture in [RackTexture::Off, RackTexture::Grain, RackTexture::Desk] {
+            let ctx = egui::Context::default();
+            let mut rack = MasterRack {
+                texture,
+                ..Default::default()
+            };
+            rack.settings.patch = RackPatch::empty();
+            assert!(rack.insert_module(ModuleKind::Splitter, 0));
+            assert!(rack.insert_module(ModuleKind::Mixer, 1));
+            assert!(rack.insert_module(ModuleKind::Mixer, 2));
+            let frame = |ctx: &egui::Context, rack: &mut MasterRack, events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+                    events,
+                    ..Default::default()
+                };
+                let mut changed = false;
+                let mut out = ctx.run_ui(input, |ui| changed = in_window(ui, rack));
+                out.textures_delta.clear();
+                (changed, texts(&out.shapes))
+            };
+            frame(&ctx, &mut rack, vec![]);
+            let (_, t) = frame(&ctx, &mut rack, vec![]);
+            let at = |text: &str| -> Vec<Pos2> {
+                let mut v: Vec<Pos2> = t
+                    .iter()
+                    .filter(|s| s.galley.text() == text)
+                    .map(|s| s.pos + s.galley.rect.center().to_vec2())
+                    .collect();
+                v.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+                v
+            };
+            for name in ["IN 1", "IN 2", "IN 3", "IN 4"] {
+                assert_eq!(at(name).len(), 2, "{name}: one per mixer");
+            }
+            assert_eq!(at("LEVEL").len(), 8);
+            assert_eq!(at("PAN").len(), 8);
+            for name in ["MIXER", "MIXER #2", "SPLITTER", "OUT A", "OUT B"] {
+                assert_eq!(at(name).len(), 1, "{name}");
+            }
+            // IN 2's LEVEL of the second mixer down to OFF: its bank only
+            let knob = at("LEVEL")[5];
+            let changed = drag(&ctx, &mut rack, knob, knob + vec2(0.0, 400.0));
+            assert!(changed, "{texture:?}: a change for the player");
+            assert_eq!(rack.settings.banks[1].mixer.ch[1].level_db, MIXER_OFF_DB);
+            assert_eq!(rack.settings.banks[0].mixer, Default::default());
+            let (_, t) = frame(&ctx, &mut rack, vec![]);
+            assert_eq!(t.iter().filter(|s| s.galley.text() == "OFF").count(), 1);
+            // and PAN, its value read C, L or R
+            let pan = at("PAN")[0];
+            assert!(drag(&ctx, &mut rack, pan, pan + vec2(0.0, -40.0)));
+            let p = rack.settings.banks[0].mixer.ch[0].pan;
+            assert!(p > 0.2 && p <= 1.0, "{p}");
+        }
+    }
+
     /// While a cable is in the hand the jacks it can go to light up: the free jacks of the
     /// other kind, not a taken one; let go on nothing, the lights go out.
     #[test]
@@ -3502,7 +3730,7 @@ mod tests {
         lights(&ctx, &mut rack, vec![egui::Event::PointerMoved(mid)]);
         assert!(rack.cv.grab.is_some(), "the cable is in the hand");
         let lit = lights(&ctx, &mut rack, vec![egui::Event::PointerMoved(mid)]);
-        // (the mixer's controls have no jack yet, task-208)
+        // (the default patch has no mixer; no audio jack takes a CV cable)
         let jacks = params().iter().filter(|p| p.unit != Unit::Mixer).count();
         assert_eq!(lit, jacks - 1, "every input but the taken one");
         lights(&ctx, &mut rack, vec![press(mid, false)]);

@@ -211,10 +211,10 @@ impl MasterRack {
         let jack = super::patch::Jack::In(orb_engine::master_rack::params::ParamRef::first(
             orb_engine::master_rack::params::ParamId::from_key("eq.output_db").unwrap(),
         ));
-        self.cv.grab = Some(super::patch::grab(&self.settings.cv, jack));
+        self.cv.grab = Some(super::patch::grab(&self.settings, jack));
     }
 
-    /// Whether a module or a CV cable end is in the hand.
+    /// Whether a module or a cable end (CV or audio) is in the hand.
     pub(crate) fn holding(&self) -> bool {
         self.column.held.is_some() || self.cv.grab.is_some()
     }
