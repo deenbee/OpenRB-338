@@ -178,6 +178,38 @@ enum Cmd {
     /// Work with .rbm mods: recrypt, unpack, pack and pack-standard.
     #[command(name = "mod", subcommand)]
     Mod(ModCmd),
+    /// Work with songs written in the AI song format (docs/ai_song_format.md): import a JSON
+    /// song into an .rbs, or check it.
+    #[command(name = "song", subcommand)]
+    Song(SongCmd),
+}
+
+#[derive(Subcommand)]
+enum SongCmd {
+    /// Turn an AI song (JSON, `.orb.json`) into an .rbs song. Every problem of the document is
+    /// reported at once, each with its JSON path, what was found and what was expected: errors
+    /// (nothing is written, exit 1) apart from warnings (the import goes on). The JSON may be
+    /// inside a fenced block (three backticks) or between other text, as an AI answers.
+    Import {
+        /// The song, a JSON file (`-` reads the standard input).
+        input: PathBuf,
+        /// The .rbs file to write.
+        #[arg(short, long, value_name = "OUT.rbs")]
+        output: PathBuf,
+        /// Print the problems as JSON (to stderr) instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check an AI song without writing anything: prints every problem (stdout) and exits 1
+    /// when there is an error. `--json` prints {"ok", "errors", "warnings", "problems":
+    /// [{"severity", "path", "found", "expected"}]}.
+    Check {
+        /// The song, a JSON file (`-` reads the standard input).
+        input: PathBuf,
+        /// Print the problems as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -387,6 +419,12 @@ fn main() -> ExitCode {
             force,
         }) => modcmd::unpack(&input, &output, force),
         Cmd::Mod(ModCmd::Pack { input, output }) => modcmd::pack(&input, &output),
+        Cmd::Song(SongCmd::Import {
+            input,
+            output,
+            json,
+        }) => orb_cli::ai_song::run_import(&input, &output, json),
+        Cmd::Song(SongCmd::Check { input, json }) => orb_cli::ai_song::run_check(&input, json),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

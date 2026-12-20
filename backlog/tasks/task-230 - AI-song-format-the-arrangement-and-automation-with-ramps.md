@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-12-18T00:19:10Z'
-updated_date: '2026-12-20T00:16:36Z'
+updated_date: '2026-12-20T19:01:18Z'
 labels:
   - cli
   - re
@@ -34,6 +34,9 @@ The format is specified in docs/ai_song_format.md (task-227): the arrangement in
 - Positions as the spec says; the song length follows the last event plus the loop.
 - Export (orb song export) writes events back as points, and folds runs that are exactly a ramp back into a ramp only if that is lossless.
 - Tests: an arrangement over 32 bars plays the right pattern on each bar (render and the engine's selected pattern per bar; tests/ai_song/song_32_bars.orb.json is such a song); a ramp of cutoff 40 to 120 over 8 bars gives the events of the spec's example; import then export then import is stable.
+
+## Done by task-228 (read this first)
+task-228 (the import) already implements, in crates/orb-cli/src/ai_song/import.rs, everything the static import needs AND the time-based parts as the spec writes them: the arrangement entries (controller 1 pattern, controller 0 on, at (bar-1)*32), the automation points, the exact ramp expansion of section 12 (function `expand`; tests the_ramp_of_the_specification_expands_as_documented and a_falling_ramp_rounds_half_away_from_zero in crates/orb-cli/tests/ai_song_import.rs), the position-0 events of every automatable controller in descending controller order with the point or entry at 1.1.1 replacing the static value (`finish`), and every validation (order, duplicates, ramp on the last point or a non-numeric target, bar starts). The two example songs import, read back and render. What is left for this task: (1) fix the writer order of the two events of one arrangement entry and of events sharing a position against the original save and the disassembly (task-228 writes descending controller order, as the tick-0 block, and sorts by position; change `finish` if the original differs) and document it; (2) the export direction: events back to points and the lossless ramp folding (`orb song export` is task-229, the folding is here); (3) the per-bar test that renders the 32-bar example and checks the engine selects the right pattern each bar; (4) import, export, import stability. Acceptance criteria 1 and 2 need only the order check and the extra tests; 3 needs the export.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

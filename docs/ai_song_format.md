@@ -636,7 +636,8 @@ Save writes one:
      `sub_1001F900` at 0x1001F967, links each tick-0 insert before the tick-0 nodes already
      there [C]; that slot 8 inserts in ascending order is [G], inferred from the saved order);
   2. then the arrangement's and the automation's events (with the ramps expanded) in position
-     order.
+     order, the controllers of one position in descending order [G] (not verified against the
+     original's save; task-230 checks it).
 - Values: a boolean is 0 or 1; the routing names are the ids of section 9; the 303 waveform saw 0,
   square 1; the 808 switches 1 for LT, MT, HT, RS, CP and 0 for LC, MC, HC, CL, MA; the delay mode
   triplet 0, sixteenth 1; the PCF mode bp 0, lp 1; the tempo `round(BPM * 1000)`.
@@ -766,6 +767,30 @@ normalizes (a pitch shortcut, a flat); a `pcf.wave` value or point above 54, whi
 the PCF's 55 trigger patterns (OB-5; waves 55, 111 and 113..127 have length 0 and fault, OB-6),
 written only by an export of such a file.
 
+**How the import (task-228) applies this section.**
+- `orb song check IN.json [--json]` prints every problem and exits 1 on any error;
+  `orb song import IN.json -o OUT.rbs [--json]` writes the `.rbs` only when there is none. `-`
+  reads the standard input.
+- A problem has a severity, a JSON path (`tr808.patterns.A1.rows.BD`, `tb303_1.patterns.A1.steps[3]`
+  with 0-based indexes, `arrangement.tr909[1].at`, `automation["tb303_1.cutoff"][0].value`; `$`
+  is the document), what was found and what was expected.
+- The answer may hold the JSON inside a fenced block (three backticks, with or without `json`)
+  or between other text; what follows the first JSON value is ignored. Malformed JSON is one
+  error with the line and column in the text as given (a trailing comma too).
+- "An unknown knob" is an unknown automation target (an error: the control would silently not
+  move). An unknown key of a section, a pattern or the rows (`"cutof"`, a row `"HH"`) is the
+  warning of this section, and the key is ignored.
+- A pattern is "empty" when it is not given or every step is a rest or off. The warning for a
+  selected pattern is given only for a machine that is in the document and on.
+- An effect is "on and set" when its object is in the document and its `on` is true; it is
+  "reached" when a channel's `delay_send` or `dist` (static or automated), or `mixer.pcf` or
+  `mixer.comp` (static or automated), reaches it.
+- `preserve` is read and checked (valid base64, the sizes of section 15; a track body at least
+  4 bytes; an unknown chunk's index, a 4-character tag and a body) and then ignored with a
+  warning: task-229 applies it.
+- The events of one position are written in descending controller order, as the tick-0 block
+  is [G]; the original's own order for the events of one position is task-230's check.
+
 ## 18. Where things are
 
 - The schema: `schema/ai_song.schema.json`.
@@ -775,6 +800,9 @@ written only by an export of such a file.
 - The schema test: `crates/orb-cli/tests/ai_song_schema.rs` (the examples validate; broken
   documents fail; every field has a description and every number a range; the schema's defaults
   equal orb-engine's constructor defaults).
+- The import: `crates/orb-cli/src/ai_song/` (`mod.rs` the problems and the commands, `import.rs`
+  the reading and the building, `tables.rs` the fields and their defaults), tested by
+  `crates/orb-cli/tests/ai_song_import.rs`.
 - The `.rbs` model: `crates/rbs/src/lib.rs`; the names of its parameters (`TB303_PARAMS`,
   `TR808_PARAMS`, ...) follow RBS42.txt, the format's keys follow the panel (`assets/ui/layout.tsv`
   ids).
