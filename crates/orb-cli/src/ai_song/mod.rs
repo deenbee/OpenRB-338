@@ -11,8 +11,14 @@
 //! `Problem` is public and plain (strings and an enum) so that a prompt that asks an AI to
 //! correct its answer can format it.
 
+pub mod export;
+mod iff;
 mod import;
+mod json;
+mod preserve;
 pub mod tables;
+
+pub use export::{Exported, Options as ExportOptions, export_file, export_rbs, run_export};
 
 use std::io::Read;
 use std::path::Path;
@@ -225,6 +231,42 @@ pub fn base64_len(s: &str) -> Result<usize, String> {
         return Err(format!("the character {:?} at {i}", char::from(body[i])));
     }
     Ok(b.len() / 4 * 3 - pad)
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// RFC 4648 base64 with padding.
+pub fn base64_encode(data: &[u8]) -> String {
+    let mut s = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = u32::from(c[0]) << 16
+            | u32::from(c.get(1).copied().unwrap_or(0)) << 8
+            | u32::from(c.get(2).copied().unwrap_or(0));
+        for i in 0..4 {
+            if i <= c.len() {
+                s.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                s.push('=');
+            }
+        }
+    }
+    s
+}
+
+/// The bytes of a base64 string; `base64_len` says what is wrong with an invalid one.
+pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
+    base64_len(s)?;
+    let b = s.as_bytes();
+    let val = |c: u8| B64.iter().position(|&x| x == c).unwrap_or(0) as u32;
+    let mut out = Vec::with_capacity(b.len() / 4 * 3);
+    for q in b.chunks(4) {
+        let pad = q.iter().filter(|&&c| c == b'=').count();
+        let n = q
+            .iter()
+            .fold(0u32, |a, &c| a << 6 | if c == b'=' { 0 } else { val(c) });
+        out.extend(&n.to_be_bytes()[1..4 - pad]);
+    }
+    Ok(out)
 }
 
 /// The text of an input: a file, or the standard input for `-`.

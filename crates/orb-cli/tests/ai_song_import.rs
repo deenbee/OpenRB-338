@@ -871,15 +871,17 @@ fn error_preserve_member_size_and_base64() {
         "preserve.unknown[0].tag",
         "ABC",
     );
-    // the right sizes pass, with a warning that preserve is not applied yet
+    // the right sizes pass; bytes that are no song (a HEAD of zeros has no version) are a
+    // warning, and the song is what the values build (task-229: tests/ai_song_export.rs)
     let r = assert_warning(
         json!({ "preserve": { "head": zeros_b64(256), "tr909": zeros_b64(6239),
             "tracks": { "comp": zeros_b64(4) },
             "unknown": [ { "index": 3, "tag": "ABCD", "body": "AAAA" } ] } }),
         "preserve",
-        "read and checked",
+        "the preserved bytes",
     );
     assert_eq!(r.errors(), 0);
+    assert!(r.song.is_some());
 }
 
 #[test]

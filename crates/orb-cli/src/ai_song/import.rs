@@ -7,8 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use rbs::{Event, Pattern303, PatternDrum, Song, Step303};
 use serde_json::{Map, Value};
 
+use super::iff::DEVICE_KEYS;
+use super::preserve::{self, Parts};
 use super::tables::*;
-use super::{Problem, Report, Severity, base64_len};
+use super::{Problem, Report, Severity, base64_decode, base64_len};
 
 type Obj = Map<String, Value>;
 
@@ -49,10 +51,15 @@ pub(super) fn import(doc: &Value) -> Report {
         song: Song::empty(),
         ev: Default::default(),
         auto: BTreeSet::new(),
+        parts: Parts::default(),
     };
     im.run(doc);
     let failed = im.p.iter().any(|p| p.severity == Severity::Error);
     let song = if failed { None } else { Some(im.finish()) };
+    let song = match song {
+        Some(s) if !im.parts.is_empty() => Some(im.with_preserve(s)),
+        s => s,
+    };
     Report {
         problems: im.p,
         song,
@@ -66,6 +73,8 @@ struct Imp {
     ev: [Vec<Event>; 9],
     /// The automation targets of the document.
     auto: BTreeSet<String>,
+    /// The decoded members of `preserve`.
+    parts: Parts,
 }
 
 fn child(path: &str, key: &str) -> String {
@@ -1501,8 +1510,19 @@ impl Imp {
         allowed.extend(["tracks", "unknown"]);
         self.check_keys(m, &allowed, "preserve");
         for (key, size) in PRESERVE_SIZES {
-            if let Some(v) = m.get(key) {
-                self.b64(v, &child("preserve", key), Some(size));
+            if let Some(v) = m.get(key)
+                && let Some(bytes) = self.b64(v, &child("preserve", key), Some(size))
+            {
+                match key {
+                    "head" => self.parts.head = Some(bytes),
+                    "glob" => self.parts.glob = Some(bytes),
+                    "usri" => self.parts.usri = Some(bytes),
+                    _ => {
+                        if let Some(i) = DEVICE_KEYS.iter().position(|k| *k == key) {
+                            self.parts.devices[i] = Some(bytes);
+                        }
+                    }
+                }
             }
         }
         if let Some(tv) = m.get("tracks")
@@ -1510,15 +1530,18 @@ impl Imp {
         {
             self.check_keys(t, &PRESERVE_TRACKS, "preserve.tracks");
             for (k, v) in t {
-                if PRESERVE_TRACKS.contains(&k.as_str())
-                    && let Some(n) = self.b64(v, &child("preserve.tracks", k), None)
-                    && n < 4
+                if let Some(i) = PRESERVE_TRACKS.iter().position(|n| *n == k)
+                    && let Some(bytes) = self.b64(v, &child("preserve.tracks", k), None)
                 {
-                    self.err(
-                        &child("preserve.tracks", k),
-                        format!("{n} bytes"),
-                        "a track body of at least 4 bytes (the event count)",
-                    );
+                    if bytes.len() < 4 {
+                        self.err(
+                            &child("preserve.tracks", k),
+                            format!("{} bytes", bytes.len()),
+                            "a track body of at least 4 bytes (the event count)",
+                        );
+                    } else {
+                        self.parts.tracks[i] = Some(bytes);
+                    }
                 }
             }
         }
@@ -1531,30 +1554,43 @@ impl Imp {
                             continue;
                         };
                         self.check_keys(o, &["index", "tag", "body"], &p);
-                        match o.get("index") {
-                            Some(x) => {
-                                self.int(x, &child(&p, "index"), 0, 1_000_000);
-                            }
+                        let index = match o.get("index") {
+                            Some(x) => self.int(x, &child(&p, "index"), 0, 1_000_000),
                             None => {
-                                self.err(&child(&p, "index"), "missing", "an integer 0 or more")
+                                self.err(&child(&p, "index"), "missing", "an integer 0 or more");
+                                None
                             }
-                        }
-                        match o.get("tag") {
+                        };
+                        let tag = match o.get("tag") {
                             Some(Value::String(s))
                                 if s.chars().count() == 4
-                                    && s.chars().all(|c| (c as u32) < 256) => {}
-                            Some(x) => self.err(
-                                &child(&p, "tag"),
-                                show(x),
-                                "a tag of exactly 4 Latin-1 characters",
-                            ),
-                            None => self.err(&child(&p, "tag"), "missing", "a 4-character tag"),
-                        }
-                        match o.get("body") {
-                            Some(x) => {
-                                self.b64(x, &child(&p, "body"), None);
+                                    && s.chars().all(|c| (c as u32) < 256) =>
+                            {
+                                let t: Vec<u8> = s.chars().map(|c| c as u8).collect();
+                                t.try_into().ok()
                             }
-                            None => self.err(&child(&p, "body"), "missing", "base64 text"),
+                            Some(x) => {
+                                self.err(
+                                    &child(&p, "tag"),
+                                    show(x),
+                                    "a tag of exactly 4 Latin-1 characters",
+                                );
+                                None
+                            }
+                            None => {
+                                self.err(&child(&p, "tag"), "missing", "a 4-character tag");
+                                None
+                            }
+                        };
+                        let body = match o.get("body") {
+                            Some(x) => self.b64(x, &child(&p, "body"), None),
+                            None => {
+                                self.err(&child(&p, "body"), "missing", "base64 text");
+                                None
+                            }
+                        };
+                        if let (Some(i), Some(t), Some(b)) = (index, tag, body) {
+                            self.parts.unknown.push((i as usize, t, b));
                         }
                     }
                 }
@@ -1565,18 +1601,31 @@ impl Imp {
                 ),
             }
         }
-        self.warn(
-            "preserve",
-            "a preserve object, read and checked",
-            concat!(
-                "its bytes are not applied by this import yet (task-229): ",
-                "the song is built from the values"
-            ),
-        );
+    }
+
+    /// The song with the preserved bytes under it (docs/ai_song_format.md section 15). A
+    /// `preserve` that cannot be applied is a warning, and the song stays what the values build.
+    fn with_preserve(&mut self, song: Song) -> Song {
+        match preserve::apply(song.clone(), &self.parts) {
+            Ok((s, notes)) => {
+                for (path, found, expected) in notes {
+                    self.warn(&path, found, expected);
+                }
+                s
+            }
+            Err(why) => {
+                self.warn(
+                    "preserve",
+                    why,
+                    "the bytes an export of this song wrote (the song is built from the values)",
+                );
+                song
+            }
+        }
     }
 
     /// A base64 member: valid base64 and, when `size` is given, that many bytes.
-    fn b64(&mut self, v: &Value, path: &str, size: Option<usize>) -> Option<usize> {
+    fn b64(&mut self, v: &Value, path: &str, size: Option<usize>) -> Option<Vec<u8>> {
         let Value::String(s) = v else {
             self.err(path, show(v), "base64 text");
             return None;
@@ -1595,7 +1644,7 @@ impl Imp {
                     self.err(path, format!("{n} bytes"), format!("{want} bytes"));
                     return None;
                 }
-                Some(n)
+                base64_decode(s).ok()
             }
         }
     }

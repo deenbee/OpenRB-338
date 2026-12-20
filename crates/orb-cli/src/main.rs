@@ -200,6 +200,27 @@ enum SongCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Turn an .rbs song (RBS 4.x, or a ReBirth 1.x song) into an AI song: the format of
+    /// docs/ai_song_format.md, readable, with the values that differ from a new song's (all of
+    /// them with --full) and the song's events as arrangement entries and automation points.
+    /// Without --no-preserve the document also holds a `preserve` object with the bytes the
+    /// format does not model (4.x songs), so that `orb song import` gives back the same .rbs
+    /// byte for byte. The warnings (what the format cannot say) go to stderr.
+    Export {
+        /// The song, an .rbs file.
+        input: PathBuf,
+        /// The file to write (the standard output when it is left out).
+        #[arg(short, long, value_name = "OUT.orb.json")]
+        output: Option<PathBuf>,
+        /// Leave the `preserve` object out: a shorter document that rebuilds the song from the
+        /// format's values only.
+        #[arg(long)]
+        no_preserve: bool,
+        /// Write every field and all 32 patterns of every machine, not only what differs
+        /// from a new song's.
+        #[arg(long)]
+        full: bool,
+    },
     /// Check an AI song without writing anything: prints every problem (stdout) and exits 1
     /// when there is an error. `--json` prints {"ok", "errors", "warnings", "problems":
     /// [{"severity", "path", "found", "expected"}]}.
@@ -222,7 +243,8 @@ enum SongCmd {
         /// A text file with your idea.
         #[arg(long)]
         idea_file: Option<PathBuf>,
-        /// The current song (.orb.json): the song to vary, or with --correction the one to fix.
+        /// The current song (.orb.json, or an .rbs that is exported first): the song to vary,
+        /// or with --correction the one to fix.
         #[arg(long)]
         current: Option<PathBuf>,
         /// The import's problems (JSON): build the correction prompt ("fix only these").
@@ -449,6 +471,19 @@ fn main() -> ExitCode {
             output,
             json,
         }) => orb_cli::ai_song::run_import(&input, &output, json),
+        Cmd::Song(SongCmd::Export {
+            input,
+            output,
+            no_preserve,
+            full,
+        }) => orb_cli::ai_song::run_export(
+            &input,
+            output.as_deref(),
+            orb_cli::ai_song::ExportOptions {
+                full,
+                preserve: !no_preserve,
+            },
+        ),
         Cmd::Song(SongCmd::Check { input, json }) => orb_cli::ai_song::run_check(&input, json),
         Cmd::Song(SongCmd::Prompt {
             idea,

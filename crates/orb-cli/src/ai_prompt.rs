@@ -577,7 +577,12 @@ pub fn run(a: &CliArgs) -> Result<String, crate::Fail> {
     let read = |p: &std::path::Path| {
         std::fs::read_to_string(p).map_err(|e| crate::fail(1, format!("{}: {e}", p.display())))
     };
-    let current = a.current.as_deref().map(read).transpose()?;
+    // an .rbs song (RBS 4.x or ReBirth 1.x) is exported first, without `preserve`
+    let current = a
+        .current
+        .as_deref()
+        .map(crate::ai_song::export::song_text)
+        .transpose()?;
     if let Some(p) = &a.correction {
         let problems = Problem::list_from_json(&read(p)?)
             .map_err(|e| crate::fail(1, format!("{}: {e}", p.display())))?;

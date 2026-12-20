@@ -149,7 +149,7 @@ the DLL drops events above tick 767231 (`cmp 0BB4FFh` at 0x1001477B) and the son
 | Key | Range | Default | What it does | `.rbs` |
 |---|---|---|---|---|
 | `mode` | `"pattern"`, `"song"` | `"pattern"` | Pattern mode loops the selected patterns; song mode plays the arrangement and automation (section 3). | GLOB[0] |
-| `tempo` | 20..500, steps of 0.001 | 140 | Song speed in beats per minute (the transport's arrows clamp to 20..500, `sub_467EBB`). | GLOB[2..5], BPM × 1000 |
+| `tempo` | 20..500, steps of 0.001 | 140 | Song speed in beats per minute (the transport's arrows clamp to 20..500, `sub_467EBB`); the import checks the step, the schema does not (its `multipleOf` is inexact for decimals: 200.003 failed it). | GLOB[2..5], BPM × 1000 |
 | `shuffle` | 0..127 | 64 | Swing: delays the second 16th of every 8th note by up to 21 ticks, only in patterns whose `shuffle` is on; about 100 gives a triplet feel. | GLOB[14] |
 | `vintage` | boolean | false | true selects the "Vintage ReBirth Synth Sound": the older TB-303 sound model and pan-dependent delay sends (`docs/song_load.md` section 3). | GLOB[482] |
 | `mod` | text, up to 64 characters | `"Standard ReBirth"` | The mod (drum samples and panel) the song asks for; "Standard ReBirth" is the built-in kit. | GLOB[15], ZSTRING(65) |
@@ -655,7 +655,8 @@ differ from the new song's unless `--full`.
 - **Ramps on export.** One rule: export writes each event as a point, and folds a run of events
   into a ramp (a point with `"ramp": true` and the next point) only when expanding that ramp
   (section 12) gives exactly the same events, so the import gives back the same track. task-229
-  writes the points; task-230 adds the folding.
+  writes the points (the function `fold_ramps` of `export.rs` is the place where task-230 adds the
+  folding).
 
 - **What export writes for an older file.** The format describes a 4.2 file. For a file of version
   4.0.0 or 4.1.0, export writes the values the original's load makes of it (the version paths of
@@ -672,8 +673,47 @@ differ from the new song's unless `--full`.
   (the ones listed in sections 6.1, 8.1 and 10 as kept only by `preserve`); export warns about
   each such byte it cannot express.
 
+- **How export reads a song** (task-229, `crates/orb-cli/src/ai_song/export.rs`). From the engine's
+  model of the song (`orb_engine::load::load` for a 4.x file, `convert_1x` for a ReBirth 1.x
+  file), which already holds the version paths and only the track events the original's load
+  accepts (tick below 768000 and a multiple of 24, a controller the track enables, a value in its
+  range; `docs/song_load.md` section 5), and the song information and the copyright of the file.
+  Static values are the chunks' bytes as the load makes them; a key is written when it differs
+  from a new song's (`--full`: every key and all 32 patterns of each machine).
+- **The tracks.** Each controller's events become points (section 12) in position order, one per
+  position and controller (the last wins, as the DLL's list does). A machine's controllers 0 and 1
+  become arrangement entries (section 11): an event off a bar line moves to the next bar start,
+  where the original latches it, with a warning; an event whose position is above `"999.4.4.2"`
+  (also after that move) is dropped with a warning, as the DLL drops it (0x1001477B). The
+  position-0 rule above applies to every controller, the machines' on and pattern included (an
+  entry at `"1"`).
+- **A pattern's size.** `length` is written when it is not 16; the steps or the characters of
+  the rows are as many as `length`, or 16 when a step after `length` is not an empty one. A
+  pattern with the new song's values is left out.
+- **What export says it cannot write** (warnings on stderr, one line each; the bytes stay in
+  `preserve`): a 303 step with the unused flag bits 5..7, an 808 step byte above 1, a 909 step
+  byte above 4 or an accent byte other than 0 and 2, the mod's ftp and www addresses, a value
+  outside the format's range (clamped), a loop that is not a whole number of bars, a tempo outside
+  20..500, an empty mod name, a track event the engine's load did not accept (it is not in the
+  engine's model: invalid ticks, controllers and values are dropped by the original too). Text
+  loses its line-break form: CR and CR LF become `\n`, which the import stores as CR.
+- **ReBirth 1.x songs.** Export writes what the original's import makes of the file
+  (`docs/song_load.md` section 12): the globals, the mixer, the effects, the 303 and 808
+  patterns and knobs, the controller events of the MIDI tracks as automation, and the song
+  information (title, text, web page, show on open). The 909 and the compressor are in their
+  constructor state (the 909 is off, which is an entry at `"1"`), and a 1.x song has no
+  copyright, mod or chunk bytes: no `preserve` (the file is a MIDI file, not an RBS file). The
+  import builds a 4.2 song that plays the same (tested by render).
+- **The command.** `orb song export IN.rbs [-o OUT.orb.json] [--no-preserve] [--full]` writes to
+  the standard output when `-o` is left out; the document is pretty-printed with the keys in the
+  order of this document and the steps of a pattern wrapped at 100 columns.
+
 **`preserve`** is an object that export writes (`--no-preserve` leaves it out) and an AI leaves
-alone or drops. Every member is optional; each holds base64 (RFC 4648, with padding):
+alone or drops. Every member is optional; each holds base64 (RFC 4648, with padding). Export
+writes only the members whose bytes the import of the document without `preserve` would not
+write (a corpus song needs between 0 and all of them), and in a file older than 4.2 also the five
+chunks whose meaning depends on the version (GLOB, MIXR, the 808 chunk, the mixer and 808
+tracks), so that the import has the original bytes to compare the values with:
 
 | Key | Holds |
 |---|---|
@@ -683,20 +723,24 @@ alone or drops. Every member is optional; each holds base64 (RFC 4648, with padd
 | `tracks` | An object with a key per track (`mixer`, `tb303_1`, `tb303_2`, `tr808`, `tr909`, `delay`, `dist`, `pcf`, `comp`): the whole TRAK chunk body (event count, events, bytes after the last event). |
 | `unknown` | A list of `{ "index", "tag", "body" }`: an unknown chunk directly under `RB40`, its position among the RB40 items, its 4-character tag and its body (kept by `crates/rbs` as `Unknown`). |
 
-The import with `preserve` (task-229):
+The import with `preserve` (task-229, `crates/orb-cli/src/ai_song/preserve.rs`):
 
 1. Each chunk is built from its preserved bytes (like `crates/rbs`, whose model keeps each
-   chunk's raw copy): a field of the format is written into it only when the document's value
-   differs from what the preserved bytes decode to (decoding as the export does, the version
-   paths included). So unchanged values keep their exact bytes, also those outside the format (a
-   waveform byte of 127, an 808 step byte of 5, a rest's flags), and an edited value is written.
+   chunk's raw copy; a member that is absent is the chunk of the song the document's values
+   build): a field of the format is written into it only when the document's value differs from
+   what the preserved bytes decode to (decoding as the export does, the version paths included:
+   the import exports the base song without `preserve` and imports that text). So unchanged
+   values keep their exact bytes, also those outside the format (a waveform byte of 127, an 808
+   step byte of 5, a rest's flags), and an edited value is written.
 2. A track is written as its preserved body when the events the document gives for it equal the
    events the export decoded from that body; otherwise it is built from the document (events the
    original drops, such as an unknown controller, and the bytes after the last event are then
    lost, with a warning).
 3. The preserved HEAD keeps its version only while nothing changed in the chunks and tracks whose
    meaning depends on the version (GLOB, MIXR, the 808 chunk, the mixer and 808 tracks); when one
-   of them is rebuilt, the file becomes version 4.2.0 and those five are built from the document.
+   of them is rebuilt, the file becomes version 4.2.0 and those five are built from the document
+   (also when a file older than 4.2 has not all five in `preserve`). The globals are one of the
+   five: a changed tempo in a 4.1 file makes it a 4.2 file.
 4. Unknown chunks are written back at their index.
 
 With an unedited export, `.rbs` to JSON to `.rbs` is byte for byte equal for every file that
@@ -786,8 +830,11 @@ written only by an export of such a file.
   "reached" when a channel's `delay_send` or `dist` (static or automated), or `mixer.pcf` or
   `mixer.comp` (static or automated), reaches it.
 - `preserve` is read and checked (valid base64, the sizes of section 15; a track body at least
-  4 bytes; an unknown chunk's index, a 4-character tag and a body) and then ignored with a
-  warning: task-229 applies it.
+  4 bytes; an unknown chunk's index, a 4-character tag and a body) and then applied as section 15
+  says. Bytes that do not make a song (a HEAD whose version the exe refuses, a chunk of the wrong
+  layout) are one warning at `preserve`, and the song is what the values build; a track that the
+  document changed (`preserve.tracks.<name>`) and a file older than 4.2 that becomes 4.2.0
+  (`preserve.head`) are warnings too.
 - The events of one position are written in descending controller order, as the tick-0 block
   is [G]; the original's own order for the events of one position is task-230's check.
 
@@ -803,6 +850,13 @@ written only by an export of such a file.
 - The import: `crates/orb-cli/src/ai_song/` (`mod.rs` the problems and the commands, `import.rs`
   the reading and the building, `tables.rs` the fields and their defaults), tested by
   `crates/orb-cli/tests/ai_song_import.rs`.
+- The export and `preserve` (task-229): `export.rs` (the document from the engine's model of a
+  song; `orb song export`), `json.rs` (the ordered JSON writer), `iff.rs` (the chunk bodies of
+  a file) and `preserve.rs` (the import with `preserve`), tested by
+  `crates/orb-cli/tests/ai_song_export.rs`: the 163 songs of the reference corpus (the 145
+  diagnostic songs and the 18 shipped ones, all committed) round trip byte for byte with
+  `preserve`, and without it they are the same song for the engine, render sample for sample
+  the same (the shipped ones in a release build) and export, import, export is stable.
 - The `.rbs` model: `crates/rbs/src/lib.rs`; the names of its parameters (`TB303_PARAMS`,
   `TR808_PARAMS`, ...) follow RBS42.txt, the format's keys follow the panel (`assets/ui/layout.tsv`
   ids).
@@ -830,8 +884,9 @@ schema, that the size stays below a bound, and the markers and the correction pr
 **The default prompt** is written in English, asks for the JSON only in one ```` ```json ````
 block with `"version": 1`, and ends with the idea between the marker lines `<<<IDEA` and
 `IDEA>>>` (without an idea the line `[YOUR IDEA HERE: ...]` stands there) and, for "vary this",
-the current song between `<<<SONG` and `SONG>>>` (`PromptOptions::current`; task-229's export
-gives the text).
+the current song between `<<<SONG` and `SONG>>>` (`PromptOptions::current`; `orb song prompt
+--current` takes an `.orb.json`, or an `.rbs` that `ai_song::export::song_text` exports first,
+without `preserve`, so that the AI sees the song and not its bytes).
 
 **The correction prompt** (`correction_prompt`) takes the AI's JSON and a list of `Problem`
 (`path`, `found`, `expected`, `severity` error or warning) and asks to fix only those problems

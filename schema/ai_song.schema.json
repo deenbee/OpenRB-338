@@ -72,7 +72,6 @@
       "type": "number",
       "minimum": 20,
       "maximum": 500,
-      "multipleOf": 0.001,
       "default": 140
     },
     "shuffle": {
