@@ -42,3 +42,6 @@ embed-resource = "2.1"
 # The gated tests' external inputs (task-121); a dev-dependency cycle (it uses orb_cli::cd).
 orb-testkit = { path = "../orb-testkit" }
 tempfile = "3.27.0"
+# The AI song format's JSON Schema test (task-227): a JSON Schema 2020-12 validator in pure Rust,
+# with the metaschemas built in (no network) and no C dependency.
+boon = "0.6.1"

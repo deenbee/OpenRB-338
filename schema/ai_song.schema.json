@@ -1,0 +1,1060 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/pingw33n/OpenRB-338/schema/ai_song.schema.json",
+  "title": "OpenRB-338 AI song (.orb.json), version 1",
+  "description": "A complete ReBirth RB-338 song as JSON: globals, song information, two TB-303s, TR-808, TR-909, mixer and routing, Delay, Distortion, PCF, Compressor, the song-mode arrangement and the automation. Only format and version are required; a missing field takes the value of a new OpenRB-338 song. The specification is docs/ai_song_format.md.",
+  "type": "object",
+  "required": ["format", "version"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "Optional, for editors; ignored.",
+      "type": "string"
+    },
+    "format": {
+      "description": "Identifies the format.",
+      "const": "orb-song"
+    },
+    "version": {
+      "description": "The format version this document follows.",
+      "const": 1
+    },
+    "info": {
+      "description": "The song information (File > Info).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "description": "Shown in the window title. Latin-1, up to 40 characters.",
+          "type": "string",
+          "maxLength": 40,
+          "default": ""
+        },
+        "text": {
+          "description": "The song information text. Latin-1, up to 400 bytes, a line break (\\n) counting 2.",
+          "type": "string",
+          "maxLength": 400,
+          "default": ""
+        },
+        "web_page": {
+          "description": "A web address shown with the information. Latin-1, up to 100 characters.",
+          "type": "string",
+          "maxLength": 100,
+          "default": ""
+        },
+        "show_on_open": {
+          "description": "Show the information when the song is opened.",
+          "type": "boolean",
+          "default": false
+        },
+        "copyright": {
+          "description": "The copyright string of the file header. Latin-1, up to 128 characters.",
+          "type": "string",
+          "maxLength": 128,
+          "default": ""
+        }
+      }
+    },
+    "mod": {
+      "description": "The mod (drum samples and panel) the song asks for; \"Standard ReBirth\" is the built-in kit. Latin-1, up to 64 characters.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "default": "Standard ReBirth"
+    },
+    "mode": {
+      "description": "pattern: every machine loops its selected pattern, arrangement and automation do not play. song: the song plays from bar 1 with the arrangement and the automation.",
+      "enum": ["pattern", "song"],
+      "default": "pattern"
+    },
+    "tempo": {
+      "description": "Song speed in beats per minute, steps of 0.001.",
+      "type": "number",
+      "minimum": 20,
+      "maximum": 500,
+      "multipleOf": 0.001,
+      "default": 140
+    },
+    "shuffle": {
+      "description": "Swing: delays the second 16th of every 8th note, only in patterns whose shuffle is on; about 100 gives a triplet feel.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 127,
+      "default": 64
+    },
+    "vintage": {
+      "description": "true selects the Vintage ReBirth Synth Sound: the older TB-303 sound model and pan-dependent delay sends.",
+      "type": "boolean",
+      "default": false
+    },
+    "loop": {
+      "description": "The song-mode loop; the original's Export Loop as Audio File renders exactly these bars.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on": {
+          "description": "Song mode: repeat the loop instead of playing on to bar 999.",
+          "type": "boolean",
+          "default": false
+        },
+        "start": {
+          "description": "First bar of the loop.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999,
+          "default": 1
+        },
+        "length": {
+          "description": "Length of the loop in bars; start + length - 1 must be 999 or less.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999,
+          "default": 1
+        }
+      }
+    },
+    "tb303_1": {
+      "description": "TB-303 bass synthesizer #1 (mixer channel 1).",
+      "$ref": "#/$defs/tb303"
+    },
+    "tb303_2": {
+      "description": "TB-303 bass synthesizer #2 (mixer channel 2).",
+      "$ref": "#/$defs/tb303"
+    },
+    "tr808": {
+      "description": "TR-808 drum machine (mixer channel 3).",
+      "$ref": "#/$defs/tr808"
+    },
+    "tr909": {
+      "description": "TR-909 drum machine (mixer channel 4).",
+      "$ref": "#/$defs/tr909"
+    },
+    "mixer": {
+      "description": "The mixer: master level, Compressor and PCF routing, and the four channels.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "master": {
+          "description": "Master volume. Not automatable.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 127,
+          "default": 100
+        },
+        "comp": {
+          "description": "Where the Compressor sits: on the master (stereo) or on one channel; one place only. Automatable.",
+          "$ref": "#/$defs/compRoute",
+          "default": "off"
+        },
+        "pcf": {
+          "description": "Which channel goes through the PCF filter; one channel only. Automatable.",
+          "$ref": "#/$defs/pcfRoute",
+          "default": "off"
+        },
+        "tb303_1": {
+          "description": "Mixer channel 1, TB-303 #1.",
+          "$ref": "#/$defs/channel"
+        },
+        "tb303_2": {
+          "description": "Mixer channel 2, TB-303 #2.",
+          "$ref": "#/$defs/channel"
+        },
+        "tr808": {
+          "description": "Mixer channel 3, TR-808.",
+          "$ref": "#/$defs/channel"
+        },
+        "tr909": {
+          "description": "Mixer channel 4, TR-909.",
+          "$ref": "#/$defs/channel"
+        }
+      }
+    },
+    "delay": {
+      "description": "The Delay, a send effect: channels reach it through their delay_send.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on": {
+          "description": "Delay on/off.",
+          "type": "boolean",
+          "default": true
+        },
+        "steps": {
+          "description": "Delay time in steps of mode: 3 sixteenths is a dotted eighth.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32,
+          "default": 3
+        },
+        "mode": {
+          "description": "The step unit: a sixteenth (1/4 beat) or a triplet (1/3 beat).",
+          "$ref": "#/$defs/delayMode",
+          "default": "sixteenth"
+        },
+        "feedback": {
+          "description": "How many echoes: higher repeats longer, 127 repeats forever.",
+          "$ref": "#/$defs/knob",
+          "default": 80
+        },
+        "pan": {
+          "description": "Stereo position of the echoes: 0 left, 64 center, 127 right.",
+          "$ref": "#/$defs/knob",
+          "default": 64
+        }
+      }
+    },
+    "dist": {
+      "description": "The Distortion, an insert on every channel whose dist is on.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on": {
+          "description": "Distortion on/off.",
+          "type": "boolean",
+          "default": true
+        },
+        "amount": {
+          "description": "Drive: more is dirtier and louder.",
+          "$ref": "#/$defs/knob",
+          "default": 70
+        },
+        "shape": {
+          "description": "Character of the distortion curve; 0 is the ReBirth 1.5 style.",
+          "$ref": "#/$defs/knob",
+          "default": 0
+        }
+      }
+    },
+    "pcf": {
+      "description": "The PCF, a pattern-controlled filter on the channel mixer.pcf names.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on": {
+          "description": "PCF on/off.",
+          "type": "boolean",
+          "default": true
+        },
+        "freq": {
+          "description": "Base cutoff of the filter.",
+          "$ref": "#/$defs/knob",
+          "default": 70
+        },
+        "q": {
+          "description": "Resonance of the filter.",
+          "$ref": "#/$defs/knob",
+          "default": 64
+        },
+        "amt": {
+          "description": "How far each hit of the PCF pattern opens the filter.",
+          "$ref": "#/$defs/knob",
+          "default": 40
+        },
+        "wave": {
+          "description": "Which of the 55 built-in rhythmic trigger patterns drives the filter. Use 0..54 only; 55..127 read past the patterns (a defect of the original) and exist only so that export can write such a song.",
+          "$ref": "#/$defs/knob",
+          "default": 24
+        },
+        "dec": {
+          "description": "How quickly the filter closes after each hit.",
+          "$ref": "#/$defs/knob",
+          "default": 90
+        },
+        "mode": {
+          "description": "Band-pass (thin, nasal) or low-pass (full) filter.",
+          "$ref": "#/$defs/pcfMode",
+          "default": "lp"
+        }
+      }
+    },
+    "comp": {
+      "description": "The Compressor, on the master or on the channel mixer.comp names.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on": {
+          "description": "Compressor on/off.",
+          "type": "boolean",
+          "default": true
+        },
+        "ratio": {
+          "description": "Amount of compression (the panel's Ratio knob): higher squashes harder.",
+          "$ref": "#/$defs/knob",
+          "default": 70
+        },
+        "threshold": {
+          "description": "Level above which compression starts: lower compresses more of the signal.",
+          "$ref": "#/$defs/knob",
+          "default": 64
+        }
+      }
+    },
+    "arrangement": {
+      "description": "Song mode: per machine, the entries in time order that change its pattern and its on/off state at the start of a bar. Before its first entry a machine plays its static pattern and on.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tb303_1": {
+          "description": "Arrangement of TB-303 #1.",
+          "$ref": "#/$defs/arrangementList"
+        },
+        "tb303_2": {
+          "description": "Arrangement of TB-303 #2.",
+          "$ref": "#/$defs/arrangementList"
+        },
+        "tr808": {
+          "description": "Arrangement of the TR-808.",
+          "$ref": "#/$defs/arrangementList"
+        },
+        "tr909": {
+          "description": "Arrangement of the TR-909.",
+          "$ref": "#/$defs/arrangementList"
+        }
+      }
+    },
+    "automation": {
+      "description": "Song mode: per target (section.key), the points in strictly increasing time order. A point sets the value at its position; with ramp true it ramps in a straight line to the next point, one step per 32nd note.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tb303_1.tune": { "description": "TB-303 #1 tune.", "$ref": "#/$defs/knobPoints" },
+        "tb303_1.cutoff": { "description": "TB-303 #1 filter cutoff.", "$ref": "#/$defs/knobPoints" },
+        "tb303_1.reso": { "description": "TB-303 #1 filter resonance.", "$ref": "#/$defs/knobPoints" },
+        "tb303_1.envmod": { "description": "TB-303 #1 envelope modulation.", "$ref": "#/$defs/knobPoints" },
+        "tb303_1.decay": { "description": "TB-303 #1 envelope decay.", "$ref": "#/$defs/knobPoints" },
+        "tb303_1.accent": { "description": "TB-303 #1 accent strength.", "$ref": "#/$defs/knobPoints" },
+        "tb303_1.waveform": { "description": "TB-303 #1 waveform.", "$ref": "#/$defs/waveformPoints" },
+        "tb303_2.tune": { "description": "TB-303 #2 tune.", "$ref": "#/$defs/knobPoints" },
+        "tb303_2.cutoff": { "description": "TB-303 #2 filter cutoff.", "$ref": "#/$defs/knobPoints" },
+        "tb303_2.reso": { "description": "TB-303 #2 filter resonance.", "$ref": "#/$defs/knobPoints" },
+        "tb303_2.envmod": { "description": "TB-303 #2 envelope modulation.", "$ref": "#/$defs/knobPoints" },
+        "tb303_2.decay": { "description": "TB-303 #2 envelope decay.", "$ref": "#/$defs/knobPoints" },
+        "tb303_2.accent": { "description": "TB-303 #2 accent strength.", "$ref": "#/$defs/knobPoints" },
+        "tb303_2.waveform": { "description": "TB-303 #2 waveform.", "$ref": "#/$defs/waveformPoints" },
+        "tr808.ac_level": { "description": "TR-808 accent level.", "$ref": "#/$defs/knobPoints" },
+        "tr808.bd_level": { "description": "TR-808 bass drum level.", "$ref": "#/$defs/knobPoints" },
+        "tr808.bd_tone": { "description": "TR-808 bass drum tone.", "$ref": "#/$defs/knobPoints" },
+        "tr808.bd_decay": { "description": "TR-808 bass drum decay.", "$ref": "#/$defs/knobPoints" },
+        "tr808.sd_level": { "description": "TR-808 snare level.", "$ref": "#/$defs/knobPoints" },
+        "tr808.sd_tone": { "description": "TR-808 snare tune.", "$ref": "#/$defs/knobPoints" },
+        "tr808.sd_snappy": { "description": "TR-808 snare snappy.", "$ref": "#/$defs/knobPoints" },
+        "tr808.lt_level": { "description": "TR-808 low tom/conga level.", "$ref": "#/$defs/knobPoints" },
+        "tr808.lt_tuning": { "description": "TR-808 low tom/conga tuning.", "$ref": "#/$defs/knobPoints" },
+        "tr808.lt_lc": { "description": "TR-808 LT row sound.", "$ref": "#/$defs/ltPoints" },
+        "tr808.mt_level": { "description": "TR-808 mid tom/conga level.", "$ref": "#/$defs/knobPoints" },
+        "tr808.mt_tuning": { "description": "TR-808 mid tom/conga tuning.", "$ref": "#/$defs/knobPoints" },
+        "tr808.mt_mc": { "description": "TR-808 MT row sound.", "$ref": "#/$defs/mtPoints" },
+        "tr808.ht_level": { "description": "TR-808 high tom/conga level.", "$ref": "#/$defs/knobPoints" },
+        "tr808.ht_tuning": { "description": "TR-808 high tom/conga tuning.", "$ref": "#/$defs/knobPoints" },
+        "tr808.ht_hc": { "description": "TR-808 HT row sound.", "$ref": "#/$defs/htPoints" },
+        "tr808.rs_level": { "description": "TR-808 rim shot/claves level.", "$ref": "#/$defs/knobPoints" },
+        "tr808.rs_cl": { "description": "TR-808 RS row sound.", "$ref": "#/$defs/rsPoints" },
+        "tr808.cp_level": { "description": "TR-808 clap/maracas level.", "$ref": "#/$defs/knobPoints" },
+        "tr808.cp_ma": { "description": "TR-808 CP row sound.", "$ref": "#/$defs/cpPoints" },
+        "tr808.cb_level": { "description": "TR-808 cowbell level.", "$ref": "#/$defs/knobPoints" },
+        "tr808.cy_level": { "description": "TR-808 cymbal level.", "$ref": "#/$defs/knobPoints" },
+        "tr808.cy_tone": { "description": "TR-808 cymbal tone.", "$ref": "#/$defs/knobPoints" },
+        "tr808.cy_decay": { "description": "TR-808 cymbal decay.", "$ref": "#/$defs/knobPoints" },
+        "tr808.oh_level": { "description": "TR-808 open hi-hat level.", "$ref": "#/$defs/knobPoints" },
+        "tr808.oh_decay": { "description": "TR-808 open hi-hat decay.", "$ref": "#/$defs/knobPoints" },
+        "tr808.ch_level": { "description": "TR-808 closed hi-hat level.", "$ref": "#/$defs/knobPoints" },
+        "tr909.ac_level": { "description": "TR-909 accent level.", "$ref": "#/$defs/knobPoints" },
+        "tr909.bd_level": { "description": "TR-909 bass drum level.", "$ref": "#/$defs/knobPoints" },
+        "tr909.bd_tune": { "description": "TR-909 bass drum tune (sample).", "$ref": "#/$defs/knobPoints" },
+        "tr909.bd_attack": { "description": "TR-909 bass drum attack.", "$ref": "#/$defs/knobPoints" },
+        "tr909.bd_decay": { "description": "TR-909 bass drum decay.", "$ref": "#/$defs/knobPoints" },
+        "tr909.sd_level": { "description": "TR-909 snare level.", "$ref": "#/$defs/knobPoints" },
+        "tr909.sd_tune": { "description": "TR-909 snare tune (sample).", "$ref": "#/$defs/knobPoints" },
+        "tr909.sd_tone": { "description": "TR-909 snare tone.", "$ref": "#/$defs/knobPoints" },
+        "tr909.sd_snappy": { "description": "TR-909 snare snappy.", "$ref": "#/$defs/knobPoints" },
+        "tr909.lt_level": { "description": "TR-909 low tom level.", "$ref": "#/$defs/knobPoints" },
+        "tr909.lt_tune": { "description": "TR-909 low tom tune.", "$ref": "#/$defs/knobPoints" },
+        "tr909.lt_decay": { "description": "TR-909 low tom decay.", "$ref": "#/$defs/knobPoints" },
+        "tr909.mt_level": { "description": "TR-909 mid tom level.", "$ref": "#/$defs/knobPoints" },
+        "tr909.mt_tune": { "description": "TR-909 mid tom tune.", "$ref": "#/$defs/knobPoints" },
+        "tr909.mt_decay": { "description": "TR-909 mid tom decay.", "$ref": "#/$defs/knobPoints" },
+        "tr909.ht_level": { "description": "TR-909 high tom level.", "$ref": "#/$defs/knobPoints" },
+        "tr909.ht_tune": { "description": "TR-909 high tom tune.", "$ref": "#/$defs/knobPoints" },
+        "tr909.ht_decay": { "description": "TR-909 high tom decay.", "$ref": "#/$defs/knobPoints" },
+        "tr909.rs_level": { "description": "TR-909 rim shot level.", "$ref": "#/$defs/knobPoints" },
+        "tr909.cp_level": { "description": "TR-909 clap level.", "$ref": "#/$defs/knobPoints" },
+        "tr909.hh_level": { "description": "TR-909 hi-hat level (both hi-hats).", "$ref": "#/$defs/knobPoints" },
+        "tr909.ch_decay": { "description": "TR-909 closed hi-hat decay.", "$ref": "#/$defs/knobPoints" },
+        "tr909.oh_decay": { "description": "TR-909 open hi-hat decay.", "$ref": "#/$defs/knobPoints" },
+        "tr909.cc_level": { "description": "TR-909 crash level.", "$ref": "#/$defs/knobPoints" },
+        "tr909.cc_tune": { "description": "TR-909 crash tune.", "$ref": "#/$defs/knobPoints" },
+        "tr909.rc_level": { "description": "TR-909 ride level.", "$ref": "#/$defs/knobPoints" },
+        "tr909.rc_tune": { "description": "TR-909 ride tune.", "$ref": "#/$defs/knobPoints" },
+        "tr909.flam": { "description": "TR-909 flam spacing.", "$ref": "#/$defs/knobPoints" },
+        "mixer.comp": { "description": "Compressor routing.", "$ref": "#/$defs/compRoutePoints" },
+        "mixer.pcf": { "description": "PCF routing.", "$ref": "#/$defs/pcfRoutePoints" },
+        "mixer.tb303_1.level": { "description": "Channel 1 level.", "$ref": "#/$defs/knobPoints" },
+        "mixer.tb303_1.pan": { "description": "Channel 1 pan.", "$ref": "#/$defs/knobPoints" },
+        "mixer.tb303_1.delay_send": { "description": "Channel 1 delay send.", "$ref": "#/$defs/knobPoints" },
+        "mixer.tb303_1.dist": { "description": "Channel 1 distortion switch.", "$ref": "#/$defs/boolPoints" },
+        "mixer.tb303_2.level": { "description": "Channel 2 level.", "$ref": "#/$defs/knobPoints" },
+        "mixer.tb303_2.pan": { "description": "Channel 2 pan.", "$ref": "#/$defs/knobPoints" },
+        "mixer.tb303_2.delay_send": { "description": "Channel 2 delay send.", "$ref": "#/$defs/knobPoints" },
+        "mixer.tb303_2.dist": { "description": "Channel 2 distortion switch.", "$ref": "#/$defs/boolPoints" },
+        "mixer.tr808.level": { "description": "Channel 3 level.", "$ref": "#/$defs/knobPoints" },
+        "mixer.tr808.pan": { "description": "Channel 3 pan.", "$ref": "#/$defs/knobPoints" },
+        "mixer.tr808.delay_send": { "description": "Channel 3 delay send.", "$ref": "#/$defs/knobPoints" },
+        "mixer.tr808.dist": { "description": "Channel 3 distortion switch.", "$ref": "#/$defs/boolPoints" },
+        "mixer.tr909.level": { "description": "Channel 4 level.", "$ref": "#/$defs/knobPoints" },
+        "mixer.tr909.pan": { "description": "Channel 4 pan.", "$ref": "#/$defs/knobPoints" },
+        "mixer.tr909.delay_send": { "description": "Channel 4 delay send.", "$ref": "#/$defs/knobPoints" },
+        "mixer.tr909.dist": { "description": "Channel 4 distortion switch.", "$ref": "#/$defs/boolPoints" },
+        "delay.on": { "description": "Delay on/off.", "$ref": "#/$defs/boolPoints" },
+        "delay.steps": { "description": "Delay time in steps.", "$ref": "#/$defs/stepsPoints" },
+        "delay.mode": { "description": "Delay step unit.", "$ref": "#/$defs/delayModePoints" },
+        "delay.feedback": { "description": "Delay feedback.", "$ref": "#/$defs/knobPoints" },
+        "delay.pan": { "description": "Delay pan.", "$ref": "#/$defs/knobPoints" },
+        "dist.on": { "description": "Distortion on/off.", "$ref": "#/$defs/boolPoints" },
+        "dist.amount": { "description": "Distortion amount.", "$ref": "#/$defs/knobPoints" },
+        "dist.shape": { "description": "Distortion shape.", "$ref": "#/$defs/knobPoints" },
+        "pcf.on": { "description": "PCF on/off.", "$ref": "#/$defs/boolPoints" },
+        "pcf.freq": { "description": "PCF frequency.", "$ref": "#/$defs/knobPoints" },
+        "pcf.q": { "description": "PCF resonance.", "$ref": "#/$defs/knobPoints" },
+        "pcf.amt": { "description": "PCF amount.", "$ref": "#/$defs/knobPoints" },
+        "pcf.wave": { "description": "PCF trigger pattern (use 0..54).", "$ref": "#/$defs/knobPoints" },
+        "pcf.dec": { "description": "PCF decay.", "$ref": "#/$defs/knobPoints" },
+        "pcf.mode": { "description": "PCF filter mode.", "$ref": "#/$defs/pcfModePoints" },
+        "comp.on": { "description": "Compressor on/off.", "$ref": "#/$defs/boolPoints" },
+        "comp.ratio": { "description": "Compressor ratio.", "$ref": "#/$defs/knobPoints" },
+        "comp.threshold": { "description": "Compressor threshold.", "$ref": "#/$defs/knobPoints" }
+      }
+    },
+    "preserve": {
+      "description": "Written by export only: the bytes the format does not model, so that .rbs to JSON to .rbs is byte for byte. Leave it out when writing a song; drop it after large edits.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "head": { "description": "The HEAD chunk body, 256 bytes.", "$ref": "#/$defs/base64" },
+        "glob": { "description": "The GLOB chunk body, 512 bytes.", "$ref": "#/$defs/base64" },
+        "usri": { "description": "The USRI chunk body, 712 bytes.", "$ref": "#/$defs/base64" },
+        "mixr": { "description": "The MIXR chunk body, 64 bytes.", "$ref": "#/$defs/base64" },
+        "dely": { "description": "The DELY chunk body, 8 bytes.", "$ref": "#/$defs/base64" },
+        "pcf": { "description": "The PCF chunk body, 12 bytes.", "$ref": "#/$defs/base64" },
+        "dist": { "description": "The DIST chunk body, 8 bytes.", "$ref": "#/$defs/base64" },
+        "comp": { "description": "The COMP chunk body, 8 bytes.", "$ref": "#/$defs/base64" },
+        "tb303_1": { "description": "The first 303 chunk body, 1097 bytes.", "$ref": "#/$defs/base64" },
+        "tb303_2": { "description": "The second 303 chunk body, 1097 bytes.", "$ref": "#/$defs/base64" },
+        "tr808": { "description": "The 808 chunk body, 6238 bytes.", "$ref": "#/$defs/base64" },
+        "tr909": { "description": "The 909 chunk body, 6239 bytes.", "$ref": "#/$defs/base64" },
+        "tracks": {
+          "description": "The TRAK chunk bodies by track: event count, events, bytes after the last event.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mixer": { "description": "Track 0, the mixer.", "$ref": "#/$defs/base64" },
+            "tb303_1": { "description": "Track 1, TB-303 #1.", "$ref": "#/$defs/base64" },
+            "tb303_2": { "description": "Track 2, TB-303 #2.", "$ref": "#/$defs/base64" },
+            "tr808": { "description": "Track 3, the TR-808.", "$ref": "#/$defs/base64" },
+            "tr909": { "description": "Track 4, the TR-909.", "$ref": "#/$defs/base64" },
+            "delay": { "description": "Track 5, the Delay.", "$ref": "#/$defs/base64" },
+            "dist": { "description": "Track 6, the Distortion.", "$ref": "#/$defs/base64" },
+            "pcf": { "description": "Track 7, the PCF.", "$ref": "#/$defs/base64" },
+            "comp": { "description": "Track 8, the Compressor.", "$ref": "#/$defs/base64" }
+          }
+        },
+        "unknown": {
+          "description": "Unknown chunks directly under the RB40 catalog, kept as read.",
+          "type": "array",
+          "items": {
+            "description": "One unknown chunk.",
+            "type": "object",
+            "required": ["index", "tag", "body"],
+            "additionalProperties": false,
+            "properties": {
+              "index": {
+                "description": "Its position among the RB40 items.",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000
+              },
+              "tag": {
+                "description": "Its 4-character tag (Latin-1).",
+                "type": "string",
+                "minLength": 4,
+                "maxLength": 4
+              },
+              "body": { "description": "Its body.", "$ref": "#/$defs/base64" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "knob": {
+      "description": "A knob or fader value.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 127
+    },
+    "patternName": {
+      "description": "A pattern as on the panel: bank A to D, number 1 to 8.",
+      "type": "string",
+      "pattern": "^[A-D][1-8]$"
+    },
+    "position": {
+      "description": "bar.beat.16th counted from 1, with an optional fourth field 1 or 2 for the 32nd note; trailing fields may be left out (\"9\" is \"9.1.1\"). Bars 1..999.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,2}(\\.[1-4](\\.[1-4](\\.[12])?)?)?$"
+    },
+    "barStart": {
+      "description": "The start of a bar: \"N\", \"N.1\", \"N.1.1\" or \"N.1.1.1\", bar N 1..999.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,2}(\\.1(\\.1(\\.1)?)?)?$"
+    },
+    "base64": {
+      "description": "Bytes in base64 (RFC 4648, with padding).",
+      "type": "string",
+      "contentEncoding": "base64",
+      "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+    },
+    "compRoute": {
+      "description": "Compressor place: off, the master (stereo) or one channel.",
+      "enum": ["off", "master", "tb303_1", "tb303_2", "tr808", "tr909"]
+    },
+    "pcfRoute": {
+      "description": "PCF place: off or one channel.",
+      "enum": ["off", "tb303_1", "tb303_2", "tr808", "tr909"]
+    },
+    "waveform": {
+      "description": "TB-303 oscillator: saw (bright, buzzy) or square (hollow, darker).",
+      "enum": ["saw", "square"]
+    },
+    "delayMode": {
+      "description": "Delay step unit: triplet (1/3 beat) or sixteenth (1/4 beat).",
+      "enum": ["triplet", "sixteenth"]
+    },
+    "pcfMode": {
+      "description": "PCF filter: bp band-pass or lp low-pass.",
+      "enum": ["bp", "lp"]
+    },
+    "step303": {
+      "description": "A TB-303 step: a key C2 C#2 D2 D#2 E2 F2 F#2 G2 G#2 A2 A#2 B2 C3 (flats accepted) followed by any of acc, slide, up, down, each at most once; a pitch shortcut C1..B1, C#3..B3 or C4 (a key with down or up) followed by acc or slide only; - for a rest (which may carry a key and words); or tie (optionally tie slide) to hold the previous note. A repeated word is an import error the pattern does not catch.",
+      "type": "string",
+      "pattern": "^(?:(?:- )?(?:(?:C|C#|Db|D|D#|Eb|E|F|F#|Gb|G|G#|Ab|A|A#|Bb|B)2|C3)(?: (?:acc|slide|up|down))*|(?:- )?(?:(?:C|C#|Db|D|D#|Eb|E|F|F#|Gb|G|G#|Ab|A|A#|Bb|B)1|(?:C#|Db|D|D#|Eb|E|F|F#|Gb|G|G#|Ab|A|A#|Bb|B)3|C4)(?: (?:acc|slide))*|-(?: (?:acc|slide|up|down))*|tie(?: slide)?)$"
+    },
+    "pattern303": {
+      "description": "A TB-303 pattern. steps holds length strings, or 16 (the steps after length are stored but not played). Without length the pattern is as long as steps.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "length": {
+          "description": "How many steps the pattern plays before it repeats. Default: as many as steps holds; 16 when there is no steps.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "shuffle": {
+          "description": "The pattern's Shuffle button: its off-beat 16ths swing by the global shuffle.",
+          "type": "boolean",
+          "default": false
+        },
+        "steps": {
+          "description": "The steps from step 1.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/step303" }
+        }
+      }
+    },
+    "row808": {
+      "description": "A TR-808 row: one character per step, x hit, . rest.",
+      "type": "string",
+      "pattern": "^[.x]{1,16}$"
+    },
+    "row909": {
+      "description": "A TR-909 instrument row: one character per step, x hit, X high (accented) hit, f flam, F high flam, . rest.",
+      "type": "string",
+      "pattern": "^[.xXfF]{1,16}$"
+    },
+    "acc909": {
+      "description": "The TR-909 accent row: x (or X) accent, . none.",
+      "type": "string",
+      "pattern": "^[.xX]{1,16}$"
+    },
+    "pattern808": {
+      "description": "A TR-808 pattern. Every row has length characters, or 16; without length the pattern is as long as its rows. A missing row is all rests.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "length": {
+          "description": "How many steps the pattern plays before it repeats. Default: the length of the rows; 16 when there are no rows.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "shuffle": {
+          "description": "The pattern's Shuffle button.",
+          "type": "boolean",
+          "default": false
+        },
+        "rows": {
+          "description": "One row per instrument.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ACC": { "description": "Accent: every instrument louder on the step.", "$ref": "#/$defs/row808" },
+            "BD": { "description": "Bass drum.", "$ref": "#/$defs/row808" },
+            "SD": { "description": "Snare drum.", "$ref": "#/$defs/row808" },
+            "LT": { "description": "Low tom or low conga (lt_lc).", "$ref": "#/$defs/row808" },
+            "MT": { "description": "Mid tom or mid conga (mt_mc).", "$ref": "#/$defs/row808" },
+            "HT": { "description": "High tom or high conga (ht_hc).", "$ref": "#/$defs/row808" },
+            "RS": { "description": "Rim shot or claves (rs_cl).", "$ref": "#/$defs/row808" },
+            "CP": { "description": "Hand clap or maracas (cp_ma).", "$ref": "#/$defs/row808" },
+            "CB": { "description": "Cowbell.", "$ref": "#/$defs/row808" },
+            "CY": { "description": "Cymbal.", "$ref": "#/$defs/row808" },
+            "OH": { "description": "Open hi-hat (cut by a closed hi-hat).", "$ref": "#/$defs/row808" },
+            "CH": { "description": "Closed hi-hat.", "$ref": "#/$defs/row808" }
+          }
+        }
+      }
+    },
+    "pattern909": {
+      "description": "A TR-909 pattern. Every row has length characters, or 16; without length the pattern is as long as its rows. A missing row is all rests.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "length": {
+          "description": "How many steps the pattern plays before it repeats. Default: the length of the rows; 16 when there are no rows.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "shuffle": {
+          "description": "The pattern's Shuffle button.",
+          "type": "boolean",
+          "default": false
+        },
+        "rows": {
+          "description": "One row per instrument.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ACC": { "description": "Accent: every instrument louder on the step.", "$ref": "#/$defs/acc909" },
+            "BD": { "description": "Bass drum.", "$ref": "#/$defs/row909" },
+            "SD": { "description": "Snare drum.", "$ref": "#/$defs/row909" },
+            "LT": { "description": "Low tom.", "$ref": "#/$defs/row909" },
+            "MT": { "description": "Mid tom.", "$ref": "#/$defs/row909" },
+            "HT": { "description": "High tom.", "$ref": "#/$defs/row909" },
+            "RS": { "description": "Rim shot.", "$ref": "#/$defs/row909" },
+            "CP": { "description": "Hand clap.", "$ref": "#/$defs/row909" },
+            "CH": { "description": "Closed hi-hat.", "$ref": "#/$defs/row909" },
+            "OH": { "description": "Open hi-hat (cut by a closed hi-hat).", "$ref": "#/$defs/row909" },
+            "CC": { "description": "Crash cymbal.", "$ref": "#/$defs/row909" },
+            "RC": { "description": "Ride cymbal.", "$ref": "#/$defs/row909" }
+          }
+        }
+      }
+    },
+    "patterns303": {
+      "description": "TB-303 patterns by name A1..D8; a missing one is empty (16 rests).",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-D][1-8]$": { "$ref": "#/$defs/pattern303" }
+      }
+    },
+    "patterns808": {
+      "description": "TR-808 patterns by name A1..D8; a missing one is empty.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-D][1-8]$": { "$ref": "#/$defs/pattern808" }
+      }
+    },
+    "patterns909": {
+      "description": "TR-909 patterns by name A1..D8; a missing one is empty.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-D][1-8]$": { "$ref": "#/$defs/pattern909" }
+      }
+    },
+    "tb303": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on": {
+          "description": "The section's on/off: off plays nothing, from the next bar line. In song mode set it with the arrangement.",
+          "type": "boolean",
+          "default": true
+        },
+        "pattern": {
+          "description": "The selected pattern, which pattern mode loops and song mode starts with.",
+          "$ref": "#/$defs/patternName",
+          "default": "A1"
+        },
+        "waveform": {
+          "description": "Oscillator: saw is the bright, buzzy acid tone; square is hollower and darker.",
+          "$ref": "#/$defs/waveform",
+          "default": "saw"
+        },
+        "tune": {
+          "description": "Transposes every note in semitones: 52..75 is no change, each 4 steps below or above moves one semitone, down to -12 (0..7) and up to +12 (124..127).",
+          "$ref": "#/$defs/knob",
+          "default": 64
+        },
+        "cutoff": {
+          "description": "Filter cutoff: low is dark and muffled, high is bright; the main knob of an acid sweep.",
+          "$ref": "#/$defs/knob",
+          "default": 20
+        },
+        "reso": {
+          "description": "Filter resonance: higher adds the squelchy, whistling peak at the cutoff.",
+          "$ref": "#/$defs/knob",
+          "default": 90
+        },
+        "envmod": {
+          "description": "How far each note's envelope opens the filter: higher gives a stronger wow on every note.",
+          "$ref": "#/$defs/knob",
+          "default": 20
+        },
+        "decay": {
+          "description": "How long the filter envelope of a normal note lasts: low gives short plucks, high long sweeps (accented notes use a fixed short decay).",
+          "$ref": "#/$defs/knob",
+          "default": 100
+        },
+        "accent": {
+          "description": "How much harder, louder and brighter the accented steps hit.",
+          "$ref": "#/$defs/knob",
+          "default": 64
+        },
+        "patterns": {
+          "description": "The 32 patterns A1..D8.",
+          "$ref": "#/$defs/patterns303"
+        }
+      }
+    },
+    "tr808": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on": {
+          "description": "The section's on/off: off plays nothing, from the next bar line. In song mode set it with the arrangement.",
+          "type": "boolean",
+          "default": true
+        },
+        "pattern": {
+          "description": "The selected pattern, which pattern mode loops and song mode starts with.",
+          "$ref": "#/$defs/patternName",
+          "default": "A1"
+        },
+        "ac_level": { "description": "Strength of the ACC row: how much louder every instrument is on an accented step.", "$ref": "#/$defs/knob", "default": 40 },
+        "bd_level": { "description": "Bass drum volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "bd_tone": { "description": "Bass drum tone: the brightness of the kick.", "$ref": "#/$defs/knob", "default": 64 },
+        "bd_decay": { "description": "Bass drum length: high gives the long, booming 808 kick.", "$ref": "#/$defs/knob", "default": 64 },
+        "sd_level": { "description": "Snare drum volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "sd_tone": { "description": "Snare tune (labeled TUNE): switches between five snare body samples across its range.", "$ref": "#/$defs/knob", "default": 64 },
+        "sd_snappy": { "description": "Amount of the noisy snare wires.", "$ref": "#/$defs/knob", "default": 64 },
+        "lt_level": { "description": "Low tom (or low conga) volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "lt_tuning": { "description": "Low tom pitch: 64 is the sample's pitch, a third of an octave down or up at the ends.", "$ref": "#/$defs/knob", "default": 64 },
+        "lt_lc": { "description": "What the LT row plays: LT the low tom or LC the low conga.", "enum": ["LT", "LC"], "default": "LC" },
+        "mt_level": { "description": "Mid tom (or mid conga) volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "mt_tuning": { "description": "Mid tom pitch: 64 is the sample's pitch, a third of an octave down or up at the ends.", "$ref": "#/$defs/knob", "default": 64 },
+        "mt_mc": { "description": "What the MT row plays: MT the mid tom or MC the mid conga.", "enum": ["MT", "MC"], "default": "MC" },
+        "ht_level": { "description": "High tom (or high conga) volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "ht_tuning": { "description": "High tom pitch: 64 is the sample's pitch, a third of an octave down or up at the ends.", "$ref": "#/$defs/knob", "default": 64 },
+        "ht_hc": { "description": "What the HT row plays: HT the high tom or HC the high conga.", "enum": ["HT", "HC"], "default": "HC" },
+        "rs_level": { "description": "Rim shot (or claves) volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "rs_cl": { "description": "What the RS row plays: RS the rim shot or CL the claves.", "enum": ["RS", "CL"], "default": "CL" },
+        "cp_level": { "description": "Hand clap (or maracas) volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "cp_ma": { "description": "What the CP row plays: CP the hand clap or MA the maracas.", "enum": ["CP", "MA"], "default": "MA" },
+        "cb_level": { "description": "Cowbell volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "cy_level": { "description": "Cymbal volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "cy_tone": { "description": "Cymbal tone: the brightness of the cymbal.", "$ref": "#/$defs/knob", "default": 0 },
+        "cy_decay": { "description": "Cymbal length.", "$ref": "#/$defs/knob", "default": 100 },
+        "oh_level": { "description": "Open hi-hat volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "oh_decay": { "description": "Open hi-hat length.", "$ref": "#/$defs/knob", "default": 100 },
+        "ch_level": { "description": "Closed hi-hat volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "patterns": {
+          "description": "The 32 patterns A1..D8.",
+          "$ref": "#/$defs/patterns808"
+        }
+      }
+    },
+    "tr909": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on": {
+          "description": "The section's on/off: off plays nothing, from the next bar line. In song mode set it with the arrangement.",
+          "type": "boolean",
+          "default": true
+        },
+        "pattern": {
+          "description": "The selected pattern, which pattern mode loops and song mode starts with.",
+          "$ref": "#/$defs/patternName",
+          "default": "A1"
+        },
+        "ac_level": { "description": "Strength of the ACC row: how much louder every instrument is on an accented step.", "$ref": "#/$defs/knob", "default": 32 },
+        "bd_level": { "description": "Bass drum volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "bd_tune": { "description": "Bass drum tune: picks one of four kick samples (0..31, 32..63, 64..95, 96..127).", "$ref": "#/$defs/knob", "default": 64 },
+        "bd_attack": { "description": "Bass drum attack: the click at the start of the kick.", "$ref": "#/$defs/knob", "default": 64 },
+        "bd_decay": { "description": "Bass drum length.", "$ref": "#/$defs/knob", "default": 127 },
+        "sd_level": { "description": "Snare drum volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "sd_tune": { "description": "Snare tune: switches between five snare body samples across its range.", "$ref": "#/$defs/knob", "default": 64 },
+        "sd_tone": { "description": "Snare tone: how long the snare's noise rings before it fades.", "$ref": "#/$defs/knob", "default": 64 },
+        "sd_snappy": { "description": "Amount of the noisy snare wires.", "$ref": "#/$defs/knob", "default": 64 },
+        "lt_level": { "description": "Low tom volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "lt_tune": { "description": "Low tom pitch: 64 is the sample's pitch, about 5 semitones down or up at the ends.", "$ref": "#/$defs/knob", "default": 64 },
+        "lt_decay": { "description": "Low tom length.", "$ref": "#/$defs/knob", "default": 127 },
+        "mt_level": { "description": "Mid tom volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "mt_tune": { "description": "Mid tom pitch: 64 is the sample's pitch, about 5 semitones down or up at the ends.", "$ref": "#/$defs/knob", "default": 64 },
+        "mt_decay": { "description": "Mid tom length (in pattern mode the original plays the low tom's decay here).", "$ref": "#/$defs/knob", "default": 127 },
+        "ht_level": { "description": "High tom volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "ht_tune": { "description": "High tom pitch: 64 is the sample's pitch, about 5 semitones down or up at the ends.", "$ref": "#/$defs/knob", "default": 64 },
+        "ht_decay": { "description": "High tom length.", "$ref": "#/$defs/knob", "default": 127 },
+        "rs_level": { "description": "Rim shot volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "cp_level": { "description": "Hand clap volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "hh_level": { "description": "Volume of both hi-hats (closed and open).", "$ref": "#/$defs/knob", "default": 100 },
+        "ch_decay": { "description": "Closed hi-hat length.", "$ref": "#/$defs/knob", "default": 32 },
+        "oh_decay": { "description": "Open hi-hat length.", "$ref": "#/$defs/knob", "default": 127 },
+        "cc_level": { "description": "Crash cymbal volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "cc_tune": { "description": "Crash cymbal pitch.", "$ref": "#/$defs/knob", "default": 64 },
+        "rc_level": { "description": "Ride cymbal volume.", "$ref": "#/$defs/knob", "default": 100 },
+        "rc_tune": { "description": "Ride cymbal pitch.", "$ref": "#/$defs/knob", "default": 64 },
+        "flam": { "description": "Flam spacing for the f and F steps: higher puts the second hit later.", "$ref": "#/$defs/knob", "default": 64 },
+        "patterns": {
+          "description": "The 32 patterns A1..D8.",
+          "$ref": "#/$defs/patterns909"
+        }
+      }
+    },
+    "channel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on": {
+          "description": "The channel's mute button: false silences it. Not automatable; in song mode use the machine's on in the arrangement.",
+          "type": "boolean",
+          "default": true
+        },
+        "level": {
+          "description": "The channel's volume fader.",
+          "$ref": "#/$defs/knob",
+          "default": 100
+        },
+        "pan": {
+          "description": "Stereo position: 0 hard left, 64 center, 127 hard right.",
+          "$ref": "#/$defs/knob",
+          "default": 64
+        },
+        "delay_send": {
+          "description": "How much of the channel goes to the Delay.",
+          "$ref": "#/$defs/knob",
+          "default": 0
+        },
+        "dist": {
+          "description": "Sends the channel through the Distortion (any number of channels can).",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "arrangementList": {
+      "type": "array",
+      "items": {
+        "description": "From this bar: a new pattern, the machine on or off, or both.",
+        "type": "object",
+        "required": ["at"],
+        "minProperties": 2,
+        "additionalProperties": false,
+        "properties": {
+          "at": { "description": "The bar where the change happens.", "$ref": "#/$defs/barStart" },
+          "pattern": { "description": "The pattern the machine plays from this bar.", "$ref": "#/$defs/patternName" },
+          "on": { "description": "The machine is on (true) or off (false) from this bar.", "type": "boolean" }
+        }
+      }
+    },
+    "knobPoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "A point: the value from this position; with ramp true a straight ramp to the next point.",
+        "type": "object",
+        "required": ["at", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "description": "When.", "$ref": "#/$defs/position" },
+          "value": { "description": "The value.", "$ref": "#/$defs/knob" },
+          "ramp": { "description": "Ramp to the next point's value.", "type": "boolean", "default": false }
+        }
+      }
+    },
+    "stepsPoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "A point: the value from this position; with ramp true a straight ramp to the next point.",
+        "type": "object",
+        "required": ["at", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "description": "When.", "$ref": "#/$defs/position" },
+          "value": { "description": "Delay steps.", "type": "integer", "minimum": 1, "maximum": 32 },
+          "ramp": { "description": "Ramp to the next point's value.", "type": "boolean", "default": false }
+        }
+      }
+    },
+    "boolPoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "A point: on or off from this position.",
+        "type": "object",
+        "required": ["at", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "description": "When.", "$ref": "#/$defs/position" },
+          "value": { "description": "On (true) or off (false).", "type": "boolean" }
+        }
+      }
+    },
+    "waveformPoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "A point: the waveform from this position.",
+        "type": "object",
+        "required": ["at", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "description": "When.", "$ref": "#/$defs/position" },
+          "value": { "description": "The waveform.", "$ref": "#/$defs/waveform" }
+        }
+      }
+    },
+    "compRoutePoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "A point: the Compressor's place from this position.",
+        "type": "object",
+        "required": ["at", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "description": "When.", "$ref": "#/$defs/position" },
+          "value": { "description": "The place.", "$ref": "#/$defs/compRoute" }
+        }
+      }
+    },
+    "pcfRoutePoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "A point: the PCF's channel from this position.",
+        "type": "object",
+        "required": ["at", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "description": "When.", "$ref": "#/$defs/position" },
+          "value": { "description": "The channel.", "$ref": "#/$defs/pcfRoute" }
+        }
+      }
+    },
+    "delayModePoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "A point: the delay's step unit from this position.",
+        "type": "object",
+        "required": ["at", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "description": "When.", "$ref": "#/$defs/position" },
+          "value": { "description": "The step unit.", "$ref": "#/$defs/delayMode" }
+        }
+      }
+    },
+    "pcfModePoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "A point: the PCF's mode from this position.",
+        "type": "object",
+        "required": ["at", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "description": "When.", "$ref": "#/$defs/position" },
+          "value": { "description": "The mode.", "$ref": "#/$defs/pcfMode" }
+        }
+      }
+    },
+    "ltPoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "A point: the LT row's sound from this position.",
+        "type": "object",
+        "required": ["at", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "description": "When.", "$ref": "#/$defs/position" },
+          "value": { "description": "LT the low tom or LC the low conga.", "enum": ["LT", "LC"] }
+        }
+      }
+    },
+    "mtPoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "A point: the MT row's sound from this position.",
+        "type": "object",
+        "required": ["at", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "description": "When.", "$ref": "#/$defs/position" },
+          "value": { "description": "MT the mid tom or MC the mid conga.", "enum": ["MT", "MC"] }
+        }
+      }
+    },
+    "htPoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "A point: the HT row's sound from this position.",
+        "type": "object",
+        "required": ["at", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "description": "When.", "$ref": "#/$defs/position" },
+          "value": { "description": "HT the high tom or HC the high conga.", "enum": ["HT", "HC"] }
+        }
+      }
+    },
+    "rsPoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "A point: the RS row's sound from this position.",
+        "type": "object",
+        "required": ["at", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "description": "When.", "$ref": "#/$defs/position" },
+          "value": { "description": "RS the rim shot or CL the claves.", "enum": ["RS", "CL"] }
+        }
+      }
+    },
+    "cpPoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "A point: the CP row's sound from this position.",
+        "type": "object",
+        "required": ["at", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "description": "When.", "$ref": "#/$defs/position" },
+          "value": { "description": "CP the hand clap or MA the maracas.", "enum": ["CP", "MA"] }
+        }
+      }
+    }
+  }
+}

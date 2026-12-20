@@ -1,0 +1,75 @@
+{
+  "$schema": "../../schema/ai_song.schema.json",
+  "format": "orb-song",
+  "version": 1,
+  "info": {
+    "title": "Acid Loop",
+    "text": "A short acid loop in pattern mode.\nTB-303 #1 with a slide line, the 909 with a four-on-the-floor kick.",
+    "show_on_open": false
+  },
+  "mode": "pattern",
+  "tempo": 128,
+  "shuffle": 40,
+  "tb303_1": {
+    "on": true,
+    "pattern": "A1",
+    "waveform": "saw",
+    "tune": 64,
+    "cutoff": 42,
+    "reso": 105,
+    "envmod": 72,
+    "decay": 55,
+    "accent": 90,
+    "patterns": {
+      "A1": {
+        "length": 16,
+        "shuffle": true,
+        "steps": [
+          "C2 acc", "C2", "C3 slide", "C2",
+          "D#2", "-", "C2 acc", "G2 slide",
+          "G2", "-", "C2 down", "C3 acc",
+          "A#2 slide", "G2", "F2 acc slide", "tie"
+        ]
+      }
+    }
+  },
+  "tb303_2": {
+    "on": false
+  },
+  "tr808": {
+    "on": false
+  },
+  "tr909": {
+    "on": true,
+    "pattern": "A1",
+    "bd_decay": 90,
+    "ch_decay": 20,
+    "patterns": {
+      "A1": {
+        "shuffle": true,
+        "rows": {
+          "BD":  "x...x...x...x...",
+          "CP":  "....x.......x...",
+          "OH":  "..x...x...x...x.",
+          "CH":  "x.......x.......",
+          "ACC": "x...x...x...x..."
+        }
+      }
+    }
+  },
+  "mixer": {
+    "master": 100,
+    "tb303_1": { "level": 95, "pan": 64, "delay_send": 35, "dist": true },
+    "tr909": { "level": 110 }
+  },
+  "delay": {
+    "steps": 3,
+    "mode": "sixteenth",
+    "feedback": 60,
+    "pan": 40
+  },
+  "dist": {
+    "amount": 45,
+    "shape": 20
+  }
+}

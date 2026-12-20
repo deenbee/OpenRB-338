@@ -350,7 +350,7 @@ Parse `sub_43348D` + `sub_43363E` + `sub_43375D` (via `sub_43392A`), pack `sub_4
 Msg 52 builds a new song with new device objects (§2 step 3; `docs/export_state.md` §3). Each
 device ctor fills **both** parameter blocks, the live one and the pattern-mode copy, with one
 default function; then the song ctor (`sub_10011350`) calls slot 7 on every device (0x10011941;
-a no-op `0x1000F4E0` except the 303/808/909's `0x10026C40`, which quantises controllers 0 and 1
+a no-op `0x1000F4E0` except the 303/808/909's `0x10026C40`, which quantizes controllers 0 and 1
 to a bar) and slot 8 with tick 0 (0x10011985), which inserts a **tick-0 event of every
 automatable controller with the pattern copy's value** into the device's own track
 (`sub_1001F900` → `sub_10014750`). A song's own tick-0 event of the same controller replaces it
@@ -874,7 +874,16 @@ Every engine-side point of task-003 is now answered:
   investigation §5.3. The exe's save writes the tracks it reads back from the DLL with song msg
   22 (`sub_437CFF`, 0x437DE6), so a saved song carries the recording and the ctor's tick-0
   events (every shipped song has exactly those: 18, 9, 9, 29, 30, 5, 3, 7, 3 events at position
-  0 in tracks 0..8).
+  0 in tracks 0..8). They are saved in descending controller order (the mixer's 27, 26, 25, 24,
+  21, 20, 19, 18, 15, 14, 13, 12, 9, 8, 7, 6, 2, 1), observed in the 18 shipped songs read with
+  `tools/rbs.py` (task-227). The insert rule explains it: `sub_10014750` (called from slot 8
+  through `sub_1001F900` at 0x1001F967, the song ctor's slot 8 call at 0x10011985) links a node
+  before the first node whose tick is not below its own (`docs/initial_investigation.md`
+  section 5, "Insert" [C]), so each tick-0 insert goes before the tick-0 nodes already there.
+  [G] That each device's slot 8 inserts its controllers in ascending order was not read in the
+  disassembly; it is inferred from the saved order. At a later position the order of a pattern
+  event and an enable event at one position varies: 70 pairs with controller 1 first and 67 with
+  controller 0 first in the shipped songs (the script is in task-227's notes).
 - [C] Byte 22 (`+0x16E`) has no effect on the engine (§3, task-034).
 
 Still open:
@@ -1059,7 +1068,7 @@ and in the msg-37 batch.
 
 **The DLL sorts as it inserts.** Msg 37 (`sub_10021010`) inserts each event of a batch with
 `sub_10014750`, in the batch's order:
-- The tick is quantised (`sub_100146E4`), and dropped above 0xBB4FF (0x1001477B).
+- The tick is quantized (`sub_100146E4`), and dropped above 0xBB4FF (0x1001477B).
 - The walk 0x10014794..0x100147A2 (`cmp eax, [next+4]; jg`) moves on while the new tick is greater
   than the next node's, so it stops before the first node whose tick is not below the new one.
 - Among the nodes of that tick it looks for the same controller (+8, 0x100147B4..0x100147E3); one

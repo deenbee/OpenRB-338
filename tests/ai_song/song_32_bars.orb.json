@@ -1,0 +1,168 @@
+{
+  "$schema": "../../schema/ai_song.schema.json",
+  "format": "orb-song",
+  "version": 1,
+  "info": {
+    "title": "Thirty-Two Bars",
+    "text": "A 32-bar song: 909 intro, the acid line enters at bar 5 with a filter ramp,\nthe 808 at bar 9, the second 303 at bar 17, and the acid line stops at bar 29.",
+    "web_page": "",
+    "show_on_open": true
+  },
+  "mode": "song",
+  "tempo": 132,
+  "shuffle": 64,
+  "loop": { "on": true, "start": 1, "length": 32 },
+  "tb303_1": {
+    "on": false,
+    "pattern": "A1",
+    "waveform": "saw",
+    "cutoff": 30,
+    "reso": 110,
+    "envmod": 80,
+    "decay": 60,
+    "accent": 100,
+    "patterns": {
+      "A1": {
+        "steps": [
+          "C2 acc", "C2", "C3", "C2 slide",
+          "D#2", "C2", "-", "G2 acc slide",
+          "G2", "C2", "C3 acc", "C2",
+          "A#2 slide", "G2", "-", "C2 up acc"
+        ]
+      },
+      "A2": {
+        "steps": [
+          "F2 acc", "F2", "F3", "F2 slide",
+          "G#2", "F2", "-", "C3 acc slide",
+          "C3", "F2", "F3 acc", "F2",
+          "D#2 slide", "C2", "-", "F2 up acc"
+        ]
+      }
+    }
+  },
+  "tb303_2": {
+    "on": false,
+    "pattern": "B1",
+    "waveform": "square",
+    "tune": 64,
+    "cutoff": 70,
+    "reso": 40,
+    "envmod": 30,
+    "decay": 90,
+    "accent": 50,
+    "patterns": {
+      "B1": {
+        "length": 8,
+        "steps": [
+          "C2 down", "tie", "-", "C2 down",
+          "-", "D#2 down slide", "F2 down", "-"
+        ]
+      }
+    }
+  },
+  "tr808": {
+    "on": false,
+    "pattern": "A1",
+    "lt_lc": "LT",
+    "mt_mc": "MT",
+    "ht_hc": "HT",
+    "rs_cl": "RS",
+    "cp_ma": "CP",
+    "patterns": {
+      "A1": {
+        "rows": {
+          "RS": "..x..x....x..x..",
+          "CB": "......x.......x.",
+          "CH": "x.x.x.x.x.x.x.x."
+        }
+      },
+      "A2": {
+        "rows": {
+          "RS":  "..x..x....x..x..",
+          "LT":  "............x.x.",
+          "MT":  "..........x.....",
+          "HT":  "........x.......",
+          "CH":  "x.x.x.x.........",
+          "ACC": "............x.x."
+        }
+      }
+    }
+  },
+  "tr909": {
+    "on": true,
+    "pattern": "A1",
+    "patterns": {
+      "A1": {
+        "rows": {
+          "BD":  "x...x...x...x...",
+          "OH":  "..x...x...x...x.",
+          "ACC": "x...x...x...x..."
+        }
+      },
+      "A2": {
+        "rows": {
+          "BD":  "x...x...x...x...",
+          "SD":  "....X.......X..f",
+          "OH":  "..x...x...x...x.",
+          "CC":  "x...............",
+          "ACC": "x...x...x...x..."
+        }
+      }
+    }
+  },
+  "mixer": {
+    "tb303_1": { "level": 100, "delay_send": 30 },
+    "tb303_2": { "level": 90, "pan": 40 },
+    "tr808": { "level": 85, "pan": 88 },
+    "tr909": { "level": 105 }
+  },
+  "delay": { "steps": 3, "feedback": 70 },
+  "pcf": { "freq": 60, "q": 90, "amt": 70, "wave": 12, "dec": 80, "mode": "lp" },
+  "arrangement": {
+    "tb303_1": [
+      { "at": "5", "on": true },
+      { "at": "17", "pattern": "A2" },
+      { "at": "25.1.1", "pattern": "A1" },
+      { "at": "29", "on": false }
+    ],
+    "tb303_2": [
+      { "at": "17", "on": true },
+      { "at": "25", "on": false }
+    ],
+    "tr808": [
+      { "at": "9", "on": true },
+      { "at": "16", "pattern": "A2" },
+      { "at": "17", "pattern": "A1" },
+      { "at": "24", "pattern": "A2" },
+      { "at": "25", "pattern": "A1" }
+    ],
+    "tr909": [
+      { "at": "1", "pattern": "A1" },
+      { "at": "17", "pattern": "A2" },
+      { "at": "31", "pattern": "A1" }
+    ]
+  },
+  "automation": {
+    "tb303_1.cutoff": [
+      { "at": "5.1.1", "value": 30, "ramp": true },
+      { "at": "13.1.1", "value": 110 },
+      { "at": "17.1.1", "value": 60, "ramp": true },
+      { "at": "25.1.1", "value": 95 }
+    ],
+    "tb303_1.envmod": [
+      { "at": "17.1.1", "value": 60 }
+    ],
+    "mixer.pcf": [
+      { "at": "17", "value": "tr808" },
+      { "at": "25", "value": "off" }
+    ],
+    "mixer.tr909.level": [
+      { "at": "29.1.1", "value": 105, "ramp": true },
+      { "at": "32.4.4.2", "value": 60 }
+    ],
+    "delay.feedback": [
+      { "at": "28.3.1", "value": 110 },
+      { "at": "29.1.1", "value": 70 }
+    ]
+  }
+}
