@@ -55,8 +55,19 @@ pub enum Then {
     Demo(PathBuf),
     /// Start over with the new song of the app's start ([`App::new_song`]).
     New,
+    /// Open the song of the AI Song window's answer ([`App::import_now`], task-232).
+    Import,
     /// Close the window.
     Quit,
+}
+
+/// Whether the file is an AI song (`NAME.orb.json`, docs/ai_song_format.md), by its name.
+pub fn is_ai_song(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| {
+        n.to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".orb.json")
+    })
 }
 
 /// The prompt's answers.
@@ -72,6 +83,8 @@ pub enum Answer {
 pub enum Cmd {
     New,
     Open,
+    /// File > AI Song...: the window to write an idea and import the AI's answer (task-232).
+    AiSong,
     Save,
     SaveAs,
     Export,
@@ -448,6 +461,12 @@ impl App {
 
     /// Opens the song at `path`: with unsaved changes first asks what to do with them.
     pub fn open_song(&mut self, path: &Path) {
+        // an AI song (`NAME.orb.json`, task-232): the AI Song window's import, which asks
+        // about unsaved changes itself and, on an error, shows the problems
+        if is_ai_song(path) {
+            self.open_ai_file(path);
+            return;
+        }
         if self.doc.modified && self.link.is_some() {
             self.prompt = Some(Then::Open(path.to_path_buf()));
         } else {
@@ -476,6 +495,12 @@ impl App {
     /// with that kit.
     pub fn adopt(&mut self, path: &Path, opened: session::Opened) {
         self.action(|s| s.adopt_as(Some(path.to_path_buf()), opened, None));
+    }
+
+    /// Makes an imported AI song the open document: Untitled, on the mod it names
+    /// ([`App::import_now`]).
+    pub(crate) fn adopt_new(&mut self, opened: session::Opened) {
+        self.adopt_as(None, opened, None);
     }
 
     /// [`App::adopt`] for a song that may have no file (`path` is `None`: Untitled) and may be
@@ -604,7 +629,8 @@ impl App {
             source,
             facts_1x,
             path,
-            modified: false,
+            // an imported AI song was never saved: closing asks first (task-232)
+            modified: std::mem::take(&mut self.ai.mark_modified),
             mod_name,
             kit,
         };
@@ -637,6 +663,12 @@ impl App {
     pub fn start(&mut self, song: Option<(PathBuf, session::Opened)>) {
         self.refresh_mods();
         match song {
+            // an AI song on the command line is a never-saved song, not the file's own
+            Some((path, opened)) if is_ai_song(&path) => {
+                self.ai.mark_modified = true;
+                self.action(|s| s.adopt_new(opened));
+                self.ai.mark_modified = false;
+            }
             Some((path, opened)) => self.adopt(&path, opened),
             None => self.fresh(),
         }
@@ -708,7 +740,7 @@ impl App {
             .map_err(|e| format!("cannot write the song: {e}"))
     }
 
-    fn song_for_save(&mut self) -> Result<rbs::Song, String> {
+    pub(crate) fn song_for_save(&mut self) -> Result<rbs::Song, String> {
         let Some(link) = &mut self.link else {
             return Err("There is no song to save.".into());
         };
@@ -1056,6 +1088,7 @@ impl App {
             Cmd::Tracker => self.open_tracker(),
             Cmd::New => self.new_song(),
             Cmd::Open => self.open_browser(Mode::OpenSong),
+            Cmd::AiSong => self.show_ai_song(),
             Cmd::Save => self.save(),
             Cmd::SaveAs => self.open_browser(Mode::SaveSong),
             Cmd::Export => {
@@ -1181,6 +1214,8 @@ impl App {
             Mode::ChooseMod => self.use_kit(Kit::Mod(path)),
             Mode::OpenRack => self.load_rack_file(&path),
             Mode::SaveRack => self.save_rack_file(&path),
+            Mode::OpenAnswer => self.ai_load_answer(&path),
+            Mode::SavePrompt => self.ai_save_prompt(&path),
         }
     }
 
@@ -1216,6 +1251,7 @@ impl App {
             Then::Open(p) => self.open_now(&p),
             Then::Demo(p) => self.open_demo_now(&p),
             Then::New => self.new_now(),
+            Then::Import => self.import_now(),
             Then::Quit => self.allow_close = true,
         }
     }
@@ -1227,7 +1263,12 @@ impl App {
             return;
         };
         match answer {
-            Answer::Cancel => {}
+            Answer::Cancel => {
+                if then == Then::Import {
+                    self.ai.pending = None;
+                    self.ai.outcome = crate::ai_song::Outcome::Cancelled;
+                }
+            }
             Answer::DontSave => self.proceed(then),
             Answer::Save => {
                 self.after_save = Some(then);
@@ -1256,7 +1297,7 @@ impl App {
             answer = Some(Answer::Cancel);
         }
         let what = match then {
-            Then::Open(_) | Then::Demo(_) => "before opening another song",
+            Then::Open(_) | Then::Demo(_) | Then::Import => "before opening another song",
             Then::New => "before starting a new song",
             Then::Quit => "before closing",
         };
@@ -1358,6 +1399,9 @@ impl App {
                             }
                             if item(ui, "Open...", Some(&shortcuts::OPEN)) {
                                 cmd = Some(Cmd::Open);
+                            }
+                            if item(ui, "AI Song...", None) {
+                                cmd = Some(Cmd::AiSong);
                             }
                             if item(ui, "Save", Some(&shortcuts::SAVE)) {
                                 cmd = Some(Cmd::Save);

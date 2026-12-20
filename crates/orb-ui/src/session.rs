@@ -22,6 +22,21 @@ pub struct Opened {
 /// Reads and converts an `.rbs` song, keeping the file's `rbs` song.
 pub fn open_song(path: &Path) -> Result<Opened, String> {
     let data = std::fs::read(path).map_err(|e| format!("{}: cannot read: {e}", path.display()))?;
+    // an AI song (`NAME.orb.json`) named on the command line: the import's errors are the
+    // message; File > Open opens the AI Song window with them instead (task-232)
+    if crate::menu::is_ai_song(path) {
+        let text = String::from_utf8(data)
+            .map_err(|_| format!("{}: not a UTF-8 text file.", path.display()))?;
+        let report = orb_cli::ai_song::import_text(&text);
+        let song = match report.song.as_ref().filter(|_| !report.has_errors()) {
+            Some(s) => s,
+            None => return Err(format!("{}:\n{}", path.display(), report.to_text())),
+        };
+        let bytes = song
+            .write()
+            .map_err(|e| format!("cannot write the song: {e}"))?;
+        return open_bytes(&bytes, &path.display().to_string());
+    }
     open_bytes(&data, &path.display().to_string())
 }
 

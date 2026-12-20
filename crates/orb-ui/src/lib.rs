@@ -6,6 +6,7 @@
 //! built-in kit; `behavior` is the widgets' interaction math; `app` is the window.
 
 pub mod about;
+pub mod ai_song;
 pub mod app;
 pub mod art;
 pub mod automation_editor;

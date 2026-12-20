@@ -943,3 +943,39 @@ own place or open a block. The current song is put in byte for byte (a fence or 
 string stays as it is); only a line that is exactly a marker, which a valid song never has,
 is neutralized. The `--with-format` correction prompt carries the format part only
 (`format_text`), without the idea's place.
+
+## 20. The AI Song window (task-232)
+
+File > AI Song... (second item after New and Open...) opens a closable window, centered at
+each open, that does what `orb song prompt`, `orb song check` and `orb song import` do, for
+a person who does not use the command line. The code is `crates/orb-ui/src/ai_song.rs`; the
+text it holds lives only while the app runs (`ui.toml` keeps only the visual preferences,
+task-215), and nothing in it writes a `.rbr`.
+
+- **Your idea:** a multi-line box (style, tempo, machines, bars, filter sweeps, mood) and the
+  check "Start from the open song", which adds the open song, as the panel shows it, exported
+  without `preserve` (`export_rbs`), so that the AI varies it.
+- **Generate** builds `default_prompt` with the idea (and the song) and shows its size;
+  **Copy** puts it on the system clipboard and **Save...** writes it as a `.txt` (the in-app
+  browser, "ai-song-prompt.txt"). Editing the idea or the check clears the prompt: Copy and
+  Save... are off until the next Generate, so they never hold a stale prompt.
+- **The AI's answer:** a box to paste into, and **Import**; **Open...** reads a `.json` or
+  `.txt` file into the box and imports it at once. The import is `import_text`: a fenced block
+  or text around the JSON is fine.
+- **A valid answer** opens as a new song: Untitled, marked modified (it was never saved), on the
+  default Master Rack. As File > New does, an open song with unsaved changes asks first (Save,
+  Don't Save, Cancel); Cancel opens nothing ("Not opened."). Warnings are listed under the
+  line "Opened as a new song." and never block.
+- **An invalid answer** opens nothing and the song stays as it was. The line "Nothing opened: N
+  errors." is followed by the problems, errors first and then warnings, each with its path,
+  what was found and what the format expects; **Copy correction for the AI** copies
+  `correction_prompt` with the answer as it is in the box and every problem, to paste into the
+  same conversation. The user pastes the corrected answer over the box and imports again.
+- **File > Open** also lists and takes `NAME.orb.json`: the same import, from the file (the
+  song does not take the file's name: Save asks for an `.rbs`); on an error the window opens
+  with the problems. `OpenRB-338 NAME.orb.json` on the command line opens it the same way
+  (errors in the message box).
+
+The tests are `crates/orb-ui/tests/ai_song.rs` (headless, with the clipboard abstracted to a list
+in memory, `App::capture_clipboard`). For screenshots `OpenRB-338 --ai-song [--ai-idea TEXT]
+[--ai-answer FILE] --screenshot OUT.png` starts with the window open.

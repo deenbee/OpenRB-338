@@ -1034,6 +1034,7 @@ the window, `App::menu`; the headless panel tests run without it) and the comman
 |---|---|---|
 | File | New (Ctrl+N, Cmd+N on macOS) | the state of a start without a song argument: the empty Untitled song on the standard mod, unmodified, stopped, the panel at its start values; the startup sound follows the preference (18.1); the settings are kept; playback stops (`Link::load_new`); with unsaved changes the prompt first (task-091; the original's File New opens a template song, section 12) |
 | File | Open... (Ctrl+O, Cmd+O on macOS) | the browser for a song; with unsaved changes the prompt first |
+| File | AI Song... | the window to write an idea, copy the prompt for an AI and import its answer as a new song, with the problems and the correction prompt when it fails; `NAME.orb.json` also opens from Open... (task-232; `docs/ai_song_format.md` section 20) |
 | File | Save (Ctrl+S, Cmd+S on macOS) | writes the song's file; a song with none goes to Save As |
 | File | Save As... | the browser for a `.rbs`; the file becomes the song's file |
 | File | Export Loop as Audio File... | the browser for `.wav`, `.flac` or `.ogg`; enabled in song mode only (the original disables it in pattern mode, section 12) |

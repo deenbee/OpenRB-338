@@ -30,7 +30,9 @@
 //! overrides the pixel density. `--screenshot` saves the window to a PNG after a few frames and
 //! quits. Ctrl/Cmd+O opens the in-app file browser (task-046) to open a song, Ctrl/Cmd+S saves;
 //! `--about` starts with the About window open (for screenshots, task-115), `--info` with File >
-//! Info's Song Information window (task-117). `--play` presses Play once the song is open (CPU
+//! Info's Song Information window (task-117), `--ai-song` with File > AI Song (task-232; with
+//! `--ai-idea TEXT` the idea typed and the prompt generated, with `--ai-answer FILE` that file
+//! imported). `--play` presses Play once the song is open (CPU
 //! measurements, task-153).
 //! `--browse MODE` starts with the browser open for a mode. The browser's folders are kept in the
 //! settings file (`OpenRB-338/ui.toml` in the configuration folder, or `$ORB_UI_CONFIG`).
@@ -67,6 +69,11 @@ struct Args {
     demo: bool,
     about: bool,
     info: bool,
+    /// `--ai-song [--ai-idea TEXT] [--ai-answer FILE]`: start with File > AI Song open, with
+    /// that idea (the prompt generated) and that answer file (imported), for screenshots.
+    ai_song: bool,
+    ai_idea: Option<String>,
+    ai_answer: Option<PathBuf>,
     /// `--play`: press Play once the song is open (CPU measurements, task-153).
     play: bool,
     /// `--rack` / `--rack-back`: start with the Master Rack open on its front (false) or its
@@ -109,6 +116,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Exit> {
         demo: false,
         about: false,
         info: false,
+        ai_song: false,
+        ai_idea: None,
+        ai_answer: None,
         play: false,
         rack: None,
         tracker: false,
@@ -127,6 +137,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Exit> {
             "--demo" => r.demo = true,
             "--about" => r.about = true,
             "--info" => r.info = true,
+            "--ai-song" => r.ai_song = true,
+            "--ai-idea" => r.ai_idea = Some(args.next().ok_or(Exit::Bad)?),
+            "--ai-answer" => r.ai_answer = Some(args.next().ok_or(Exit::Bad)?.into()),
             "--play" => r.play = true,
             "--rack" => r.rack = Some(false),
             "--rack-back" => r.rack = Some(true),
@@ -226,6 +239,9 @@ fn main() -> eframe::Result {
         demo,
         about,
         info,
+        ai_song,
+        ai_idea,
+        ai_answer,
         play,
         rack,
         tracker,
@@ -320,10 +336,15 @@ fn main() -> eframe::Result {
             app.menu = true;
             app.enable_logo_anim();
             app.settings = settings;
+            if let Some(idea) = ai_idea {
+                app.ai.idea = idea;
+            }
+            app.ai.startup_answer = ai_answer;
             let startup_ui = orb_ui::app::StartupUi {
                 browse,
                 about,
                 info,
+                ai_song,
                 play,
                 rack,
                 tracker,
@@ -562,6 +583,23 @@ mod tests {
         assert_eq!(a.ppp, Some(2.0));
         assert_eq!(a.browse, Some(Mode::Export));
         assert_eq!(a.shot, Some("out.png".into()));
+    }
+
+    #[test]
+    fn the_ai_song_options_are_for_screenshots() {
+        let a = parse(&[
+            "--ai-song",
+            "--ai-idea",
+            "dub techno",
+            "--ai-answer",
+            "a.orb.json",
+        ])
+        .unwrap();
+        assert!(a.ai_song);
+        assert_eq!(a.ai_idea.as_deref(), Some("dub techno"));
+        assert_eq!(a.ai_answer, Some("a.orb.json".into()));
+        assert_eq!(parse(&["--ai-idea"]), Err(Exit::Bad));
+        assert!(!USAGE.contains("--ai-song"));
     }
 
     #[test]

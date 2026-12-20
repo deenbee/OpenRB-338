@@ -62,6 +62,10 @@ pub enum Mode {
     OpenRack,
     /// A `.rbr` Master Rack preset to write.
     SaveRack,
+    /// The AI's answer, a `.json` or `.txt` file (File > AI Song..., task-232).
+    OpenAnswer,
+    /// The prompt of File > AI Song... as a `.txt` file to write.
+    SavePrompt,
 }
 
 impl Mode {
@@ -73,19 +77,24 @@ impl Mode {
             Mode::ChooseMod => "Choose mod",
             Mode::OpenRack => "Load rack preset",
             Mode::SaveRack => "Save rack preset",
+            Mode::OpenAnswer => "Open the AI's answer",
+            Mode::SavePrompt => "Save the prompt",
         }
     }
 
     fn button(self) -> &'static str {
         match self {
-            Mode::OpenSong | Mode::ChooseMod | Mode::OpenRack => "Open",
-            Mode::SaveSong | Mode::SaveRack => "Save",
+            Mode::OpenSong | Mode::ChooseMod | Mode::OpenRack | Mode::OpenAnswer => "Open",
+            Mode::SaveSong | Mode::SaveRack | Mode::SavePrompt => "Save",
             Mode::Export => "Export",
         }
     }
 
     fn writes(self) -> bool {
-        matches!(self, Mode::SaveSong | Mode::Export | Mode::SaveRack)
+        matches!(
+            self,
+            Mode::SaveSong | Mode::Export | Mode::SaveRack | Mode::SavePrompt
+        )
     }
 }
 
@@ -358,6 +367,8 @@ impl Browser {
             Mode::Export => vec![self.format.extension()],
             Mode::ChooseMod => vec!["rbm"],
             Mode::OpenRack | Mode::SaveRack => vec![crate::rack_file::EXTENSION],
+            Mode::OpenAnswer => vec!["json", "txt"],
+            Mode::SavePrompt => vec!["txt"],
         }
     }
 
@@ -407,7 +418,10 @@ impl Browser {
                     .extension()
                     .and_then(|x| x.to_str())
                     .map(str::to_ascii_lowercase);
-                if !ext.is_some_and(|x| exts.contains(&x.as_str())) {
+                // File > Open also lists the AI songs (`NAME.orb.json`, task-232)
+                let ai_song =
+                    self.mode == Mode::OpenSong && name.to_ascii_lowercase().ends_with(".orb.json");
+                if !ai_song && !ext.is_some_and(|x| exts.contains(&x.as_str())) {
                     continue;
                 }
             }
@@ -548,6 +562,13 @@ impl Browser {
                     name.to_string()
                 } else {
                     format!("{name}.rbs")
+                }
+            }
+            Mode::SavePrompt => {
+                if ext.is_some() {
+                    name.to_string()
+                } else {
+                    format!("{name}.txt")
                 }
             }
             Mode::SaveRack => {

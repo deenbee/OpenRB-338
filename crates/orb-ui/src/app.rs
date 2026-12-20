@@ -118,6 +118,8 @@ pub struct StartupUi {
     pub browse: Option<Mode>,
     pub about: bool,
     pub info: bool,
+    /// `--ai-song`: the AI Song window open (screenshots).
+    pub ai_song: bool,
     pub play: bool,
     /// `--rack` / `--rack-back`: the Master Rack open, on its front or its back (screenshots).
     pub rack: Option<bool>,
@@ -160,7 +162,7 @@ pub struct App {
     /// The folders of the file browser (task-046).
     pub settings: Settings,
     /// The open file browser, if any (`open_browser`).
-    browser: Option<Browser>,
+    pub(crate) browser: Option<Browser>,
     /// The open song: its file, its mod, whether it has unsaved changes (task-047).
     pub doc: Document,
     /// Whether a song has settled yet; until then the "previous kit" of the startup sound's
@@ -212,6 +214,8 @@ pub struct App {
     pub(crate) splash: Option<(orb_cli::mods::Kit, Option<egui::TextureHandle>)>,
     /// Whether the File > Info window is open (`App::info_ui`).
     pub(crate) info_open: bool,
+    /// The File > AI Song window and its text (task-232, `crate::ai_song`).
+    pub ai: crate::ai_song::AiSong,
     /// The number of the info window's opens; it is in the window's id, so that each open
     /// starts with no stored place and egui centers it (`App::info_ui`).
     pub(crate) info_serial: u32,
@@ -324,6 +328,7 @@ impl App {
             demo_cache: None,
             splash: None,
             info_open: false,
+            ai: crate::ai_song::AiSong::default(),
             info_serial: 0,
             about_open: false,
             about_serial: 0,
@@ -556,6 +561,15 @@ impl App {
         }
         if ui.info {
             self.show_info();
+        }
+        if ui.ai_song {
+            self.show_ai_song();
+            if !self.ai.idea.is_empty() {
+                self.ai_generate();
+            }
+            if let Some(path) = self.ai.startup_answer.take() {
+                self.action(|s| s.ai_load_answer(&path));
+            }
         }
         if ui.play {
             self.panel.press("transport.play", 0.0);
@@ -1391,7 +1405,8 @@ impl App {
                 if self.panel.transport.song_mode {
                     self.copy_song_mode(crate::clipboard::CopyFilter::MixerFx, false);
                 }
-            } else if shortcuts::consume(ui, &sc_copy) {
+            } else if !ui.ctx().text_edit_focused() && shortcuts::consume(ui, &sc_copy) {
+                // (in a text box, Copy and Paste are the box's: the AI Song window, task-232)
                 if self.panel.transport.song_mode {
                     self.copy_song_mode(
                         crate::clipboard::CopyFilter::MachineAll(self.panel.focus),
@@ -1400,7 +1415,7 @@ impl App {
                 } else {
                     self.copy_pattern_mode();
                 }
-            } else if shortcuts::consume(ui, &sc_paste) {
+            } else if !ui.ctx().text_edit_focused() && shortcuts::consume(ui, &sc_paste) {
                 self.paste();
             } else {
                 // Ctrl/Cmd+F and +G: the Options menu's two keyboard modes.
@@ -1490,6 +1505,7 @@ impl App {
         self.browse(&ctx);
         self.prompt_ui(&ctx);
         self.info_ui(&ctx);
+        self.ai_song_ui(&ctx);
         self.about_ui(&ctx);
         self.key_help_ui(&ctx);
         self.mod_info_ui(&ctx);
