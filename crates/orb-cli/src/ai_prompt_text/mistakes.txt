@@ -1,0 +1,13 @@
+
+## Common mistakes to avoid
+- A drum row whose length differs from `length` (or from the other rows), or has a character that is not allowed (808: only `.` and `x`).
+- A 303 `steps` array with other than `length` (or 16) strings; a note outside the 13 keys without `up`/`down`; a word twice; `tie` first or after a rest.
+- A pattern selected (`pattern`, an arrangement entry) that has no entry in `patterns`: it plays silence.
+- A knob above 127 or below 0, a decimal knob, a name in the wrong case ("Saw"), `"on": "true"` as text.
+- An arrangement entry or point written in pattern mode (it is ignored; set "mode": "song"), an entry off a bar start, two entries at one bar, a `pattern` entry for a machine that is off.
+- Automation: points not in increasing order, a ramp on a name or boolean, a ramp on the last point, a target that is not in the list.
+- `loop.start + loop.length - 1` above 999.
+- Keys that are not in the format: a typo is an error, so copy the key names exactly.
+
+## A complete example (valid; pattern mode)
+```json

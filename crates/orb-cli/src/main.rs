@@ -179,7 +179,7 @@ enum Cmd {
     #[command(name = "mod", subcommand)]
     Mod(ModCmd),
     /// Work with songs written in the AI song format (docs/ai_song_format.md): import a JSON
-    /// song into an .rbs, or check it.
+    /// song into an .rbs, check it, or print the prompt for an AI.
     #[command(name = "song", subcommand)]
     Song(SongCmd),
 }
@@ -209,6 +209,31 @@ enum SongCmd {
         /// Print the problems as JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// Print the prompt to give an AI so that it writes a song in the AI song format, generated
+    /// from the schema and the specification. `--idea` puts your idea in its place (without
+    /// it, a marked place is left to fill in); `--current SONG.orb.json` asks for a variation
+    /// of that song; `--correction PROBLEMS.json --current SONG.orb.json` builds the correction
+    /// prompt instead (PROBLEMS.json is an array of {"path", "found", "expected", "severity"}).
+    Prompt {
+        /// Your idea for the song, in your own words.
+        #[arg(long, conflicts_with = "idea_file")]
+        idea: Option<String>,
+        /// A text file with your idea.
+        #[arg(long)]
+        idea_file: Option<PathBuf>,
+        /// The current song (.orb.json): the song to vary, or with --correction the one to fix.
+        #[arg(long)]
+        current: Option<PathBuf>,
+        /// The import's problems (JSON): build the correction prompt ("fix only these").
+        #[arg(long, requires = "current")]
+        correction: Option<PathBuf>,
+        /// With --correction: add the whole format first, for a fresh conversation.
+        #[arg(long, requires = "correction")]
+        with_format: bool,
+        /// Write the prompt to this file instead of the standard output.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
     },
 }
 
@@ -425,6 +450,29 @@ fn main() -> ExitCode {
             json,
         }) => orb_cli::ai_song::run_import(&input, &output, json),
         Cmd::Song(SongCmd::Check { input, json }) => orb_cli::ai_song::run_check(&input, json),
+        Cmd::Song(SongCmd::Prompt {
+            idea,
+            idea_file,
+            current,
+            correction,
+            with_format,
+            output,
+        }) => orb_cli::ai_prompt::run(&orb_cli::ai_prompt::CliArgs {
+            idea,
+            idea_file,
+            current,
+            correction,
+            with_format,
+        })
+        .and_then(|text| match output {
+            Some(p) => {
+                std::fs::write(&p, text).map_err(|e| fail(1, format!("{}: {e}", p.display())))
+            }
+            None => {
+                print!("{text}");
+                Ok(())
+            }
+        }),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

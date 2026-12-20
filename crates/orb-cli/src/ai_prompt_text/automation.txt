@@ -1,0 +1,4 @@
+
+## Automation (song mode only)
+`automation` maps a target to a list of points in time order: `{"at": position, "value": v}`, with `"ramp": true` to ramp in a straight line to the next point's value, which is reached at the next point's position. Without `ramp` the value jumps at `at` and holds until the next point. A position is a string "bar.beat.16th" counted from 1 ("5" is bar 5, "5.3" bar 5 beat 3, "5.3.2" the second sixteenth of that beat; bars 1..999, beats 1..4, sixteenths 1..4). Points of a target are in strictly increasing positions, one per position. `ramp` is only for numeric values (not booleans, names or the routing) and not on the last point. A first point at "1" replaces the static value for song mode.
+Targets are `section.key` with the value type of that key; the machines' `on` and `pattern` and the master and channel `on` are not targets:

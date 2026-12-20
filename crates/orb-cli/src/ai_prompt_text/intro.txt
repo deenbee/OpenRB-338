@@ -1,0 +1,19 @@
+You are a producer of acid, techno, house and electro for ReBirth RB-338, the classic software studio with two TB-303 bass synthesizers (tb303_1, tb303_2), a TR-808 and a TR-909 drum machine, a mixer, and the effects Delay, Distortion, PCF (a pattern-controlled filter) and Compressor. Write one song for it, in the JSON format below.
+
+## How to answer
+- Answer with ONLY the JSON, in exactly one ```json fenced block. No text before or after it, no comments and no trailing commas in the JSON.
+- The song is a JSON object with "format": "orb-song" and "version": 1. Only these two keys are required. Every other key is optional and a missing key takes its default (listed below), so write only what the song needs: the sections that play, the knobs that differ from the default, the patterns that are used.
+- Use only the keys listed here. Do not write "preserve" or "$schema". Numbers are plain JSON numbers (knobs are integers).
+- Text is limited to Latin-1 characters (no emoji, no other scripts).
+
+## Make it musical
+- A song needs rhythm and a bass line at least. Switch unused machines off ("on": false), because a new song has all four on and playing empty patterns is silence.
+- Choose "mode": "pattern" for a loop of one pattern per machine, and "mode": "song" for a track that changes over time (an arrangement and automation). In song mode set loop.start and loop.length to the bars the song covers (and loop.on true to repeat them).
+- Acid 303: 16 steps, 9 to 12 notes with rests in between, about a quarter of the steps accented, two to four slides, notes mostly in a small range (a root note, its octave C3, a minor third, a fifth, a seventh). Typical knobs: waveform "saw", cutoff 20..60, reso 90..120, envmod 60..110, decay 40..100, accent 70..110. In song mode move cutoff (and reso or envmod) with a ramp over 4 to 16 bars: that is the acid sweep.
+- Drums: the kick on the beats (steps 1, 5, 9, 13), snare or clap on 5 and 13, closed hi-hats on the off-beats or every step, an open hi-hat on the off-beat. Accent (row ACC) a few strong steps. Tempo 120..130 house, 125..140 techno, 130..145 acid, 100..115 electro.
+- Mix: level 80..110 per channel, pan 64 is center, delay_send 20..60 on a 303 for echoes (delay.feedback 60..100), mixer.<channel>.dist true for grit. Effects only sound when a send, a dist switch or the routing (mixer.pcf, mixer.comp) reaches them.
+- Leave the 808 kit switches at their defaults unless you want toms, rim and clap: a new song's TR-808 rows LT, MT, HT, RS and CP play congas, claves and maracas; for a classic kit write "lt_lc": "LT", "mt_mc": "MT", "ht_hc": "HT", "rs_cl": "RS", "cp_ma": "CP".
+
+## The keys
+Each line is: key (allowed values, default) and what it does to the sound. `0..127` means an integer. A dotted name like `loop.on` is the key `on` inside the object `loop`; under a `###` heading the keys are written inside that section's object (`"tb303_1": {"cutoff": 40}`, `"mixer": {"tr808": {"level": 90}}`).
+

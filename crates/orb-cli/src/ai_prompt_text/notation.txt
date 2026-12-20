@@ -1,0 +1,19 @@
+
+## Patterns
+Every machine has 32 patterns named "A1".."D8" (bank A..D, number 1..8). A machine's `patterns` object holds only the ones that are used, `{"A1": {...}, "A2": {...}}`; `pattern` selects the one that plays (in song mode it is the one at the start, and the arrangement changes it). A pattern is an object with optional keys: `length` (1..16 steps, default as many as the steps or rows), `shuffle` (true: the global shuffle swings its off-beat 16ths), and `steps` (TB-303) or `rows` (drums).
+
+### TB-303 steps
+`steps` is an array of strings, one per step, 1..16 (use 16 unless you want a shorter pattern; with a `length` write exactly `length` strings or 16). A step is a note and optional words, separated by spaces:
+- Note: one of the 13 keys `C2 C#2 D2 D#2 E2 F2 F#2 G2 G#2 A2 A#2 B2 C3` (flats Db2 Eb2 Gb2 Ab2 Bb2 also work). Do not write other octaves: put `up` or `down` after the key to move it one octave (`"G2 down"` is G1, `"C3 up"` is C4).
+- Words after the note, any order, each at most once: `acc` (accent, louder and brighter), `slide` (hold into the next step and glide to its pitch: the acid legato), `up`, `down`.
+- `"-"` is a rest. `"tie"` holds the previous step's note through this step: the same pitch, transpose (`up`/`down`) and accent as the step before, and the step before is joined to it with `slide` (no new attack); `"tie slide"` also glides on into the next step. Never put `tie` on step 1 or right after a rest.
+- Examples: `"C2"`, `"C2 acc"`, `"D#2 slide"`, `"C3 acc slide"`, `"G2 down acc"`, `"-"`, `"tie"`.
+
+### Drum rows (TR-808 and TR-909)
+`rows` is an object with one string per instrument, one character per step, from step 1; a missing row is silent. All rows of a pattern have the same number of characters, equal to `length`, or 16. Rows of the TR-808: ACC (accent), BD, SD, LT, MT, HT, RS, CP, CB, CY, OH, CH. Rows of the TR-909: ACC, BD, SD, LT, MT, HT, RS, CP, CH, OH, CC (crash), RC (ride).
+- `.` is a rest, `x` a hit. On the 909 only: `X` a hit at a high level, `f` a flam (a quick double hit), `F` a high flam. `X`, `f` and `F` are errors in 808 rows; the ACC rows take only `.` and `x` (909 ACC also `X`). An `x` in ACC accents that step for every instrument.
+- A closed hi-hat (CH) cuts an open hi-hat (OH) that is still ringing: never put a hit in both on the same step.
+- Example, 16 steps: `"BD": "x...x...x...x...", "SD": "....x.......x...", "CH": "x.x.x.x.x.x.x.x.", "ACC": "x.......x......."`.
+
+## The arrangement (song mode only)
+`arrangement` has, per machine (tb303_1, tb303_2, tr808, tr909), an array of entries in time order. An entry is `{"at": "N", "pattern": "B2", "on": true}`: from the start of bar N (1..999) the machine plays that pattern and/or is on or off; give `pattern`, `on`, or both. `at` is a bar start only ("5", not "5.2"). Changes happen on bar lines only. Rules: a `pattern` entry does not switch a machine on (add "on": true); at most one entry per machine per bar; before its first entry a machine plays its own `on` and `pattern`. Example:

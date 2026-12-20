@@ -806,3 +806,54 @@ written only by an export of such a file.
 - The `.rbs` model: `crates/rbs/src/lib.rs`; the names of its parameters (`TB303_PARAMS`,
   `TR808_PARAMS`, ...) follow RBS42.txt, the format's keys follow the panel (`assets/ui/layout.tsv`
   ids).
+
+## 19. The prompts (task-231)
+
+`crates/orb-cli/src/ai_prompt.rs` builds the prompts at run time; the AI Song window (task-232)
+and `orb song prompt` call the same functions (the module lives in `orb-cli`, which `orb-ui`
+already depends on for `info.rs`). Nothing in the prompt is a copy of this format: the schema and
+this document are compiled in (`include_str!`) and the prompt takes from them
+
+- every knob's range, default and enum from `schema/ai_song.schema.json`;
+- every knob's order and one-line effect from the tables of sections 5 to 10 of this document (a
+  parenthesis that points to a section, a quirk or an address is dropped);
+- the complete example: the first example of section 1;
+- the automation targets from the schema's `automation` properties.
+
+Only the role, the musical advice, the notation of the steps and rows, the arrangement and
+automation rules, the list of common mistakes and two small fragments are text, in the files of
+`crates/orb-cli/src/ai_prompt_text/`.
+The tests (`crates/orb-cli/tests/ai_prompt.rs`) check that every field of the schema (preserve
+and `$schema` excepted) is in the prompt, that the example and the fragments validate against the
+schema, that the size stays below a bound, and the markers and the correction prompt.
+
+**The default prompt** is written in English, asks for the JSON only in one ```` ```json ````
+block with `"version": 1`, and ends with the idea between the marker lines `<<<IDEA` and
+`IDEA>>>` (without an idea the line `[YOUR IDEA HERE: ...]` stands there) and, for "vary this",
+the current song between `<<<SONG` and `SONG>>>` (`PromptOptions::current`; task-229's export
+gives the text).
+
+**The correction prompt** (`correction_prompt`) takes the AI's JSON and a list of `Problem`
+(`path`, `found`, `expected`, `severity` error or warning) and asks to fix only those problems
+and return the whole corrected JSON in one block. It assumes the conversation still holds the
+format; `with_format` puts the whole default prompt before it for a fresh conversation. task-228's
+import problems (`ai_song::Problem`) convert into `Problem` with `From`, and `Problem::list_from_json` reads
+the output of `orb song check --json` as it is (its `problems` array), so a person or the AI Song
+window chains check and prompt.
+
+**Size.** The default prompt without an idea is 19,507 characters, about 4,880 tokens at 4 characters a
+token (a test prints it and fails above 12,000), and a correction prompt is that of the song plus a
+line per problem. It fits every common context window with room for the answer, which is about
+2,000 to 8,000 tokens for a full song.
+
+```
+orb song prompt [--idea TEXT | --idea-file FILE] [--current SONG.orb.json] [-o FILE]
+orb song prompt --correction PROBLEMS.json --current SONG.orb.json [--with-format] [-o FILE]
+```
+
+The idea and the problem texts are put into a prompt with the marker lines (`<<<`, `>>>`) and
+the code fences neutralized (`neutralize`: `< < <`, `> > >`, `'''`), so that no text can end its
+own place or open a block. The current song is put in byte for byte (a fence or `<<<` inside a
+string stays as it is); only a line that is exactly a marker, which a valid song never has,
+is neutralized. The `--with-format` correction prompt carries the format part only
+(`format_text`), without the idea's place.

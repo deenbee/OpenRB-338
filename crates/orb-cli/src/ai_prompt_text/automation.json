@@ -1,0 +1,1 @@
+{"tb303_1.cutoff":[{"at":"5","value":30,"ramp":true},{"at":"13","value":110},{"at":"17","value":60}],"mixer.pcf":[{"at":"9","value":"tb303_1"},{"at":"25","value":"off"}]}
