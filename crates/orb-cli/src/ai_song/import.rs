@@ -1428,31 +1428,12 @@ impl Imp {
 
     /// The events of the points, the ramps expanded as docs/ai_song_format.md section 12 says.
     fn expand(&mut self, pts: &[(u32, u8, bool)], t: &Target) {
-        for (k, &(a, va, ramp)) in pts.iter().enumerate() {
+        for (pos, value) in expand_points(pts) {
             self.ev[t.track].push(Event {
-                pos: a,
+                pos,
                 ctrl: t.ctrl,
-                value: va,
+                value,
             });
-            let Some(&(b, vb, _)) = pts.get(k + 1).filter(|_| ramp) else {
-                continue;
-            };
-            let (va, vb) = (i64::from(va), i64::from(vb));
-            let mut prev = va;
-            for p in a + 1..b {
-                let n = (vb - va) * i64::from(p - a);
-                let d = i64::from(b - a);
-                let r = n.signum() * ((2 * n.abs() + d) / (2 * d));
-                let v = va + r;
-                if v != prev {
-                    prev = v;
-                    self.ev[t.track].push(Event {
-                        pos: p,
-                        ctrl: t.ctrl,
-                        value: v as u8,
-                    });
-                }
-            }
         }
     }
 
@@ -1680,9 +1661,11 @@ impl Imp {
     }
 
     /// The tracks: at position 0 every automatable controller (the point or entry at 1.1.1 if
-    /// there is one, else the static value) in descending controller order, as the shipped
-    /// songs hold them; then the other events in position order, the controllers of one
-    /// position in descending order too (docs/ai_song_format.md section 14).
+    /// there is one, else the static value) in descending controller order, the order every save
+    /// of the original writes there; then the other events in position order, the controllers of
+    /// one position in descending order too. The original saves either order at other positions,
+    /// and the order is render-neutral (docs/ai_song_format.md section 14, docs/song_load.md
+    /// section 11; the slot-8 direction and the render neutrality are [G] there, task-240).
     fn finish(&mut self) -> Song {
         for t in 0..9 {
             let mut at0: BTreeMap<u8, u8> = self.static_values(t).into_iter().collect();
@@ -1709,6 +1692,40 @@ impl Imp {
         }
         std::mem::replace(&mut self.song, Song::empty())
     }
+}
+
+/// The value of a ramp from `va` at `a` to `vb` at `b` (`a < b`) at the 32nd note `p`
+/// (docs/ai_song_format.md section 12): `va + R((vb - va) * (p - a), b - a)`, where
+/// `R(n, d) = sign(n) * floor((2*|n| + d) / (2*d))` rounds halves away from zero. Integer
+/// arithmetic only; it is monotone in `p`.
+pub(super) fn ramp_value(a: u32, va: u8, b: u32, vb: u8, p: u32) -> i64 {
+    let (va, vb) = (i64::from(va), i64::from(vb));
+    let n = (vb - va) * (i64::from(p) - i64::from(a));
+    let d = i64::from(b - a);
+    va + n.signum() * ((2 * n.abs() + d) / (2 * d))
+}
+
+/// The events (position, value) of the points of one target, each ramp expanded as
+/// docs/ai_song_format.md section 12 says: the point, then each 32nd note before the next point
+/// whose rounded value differs from the event before it, then the next point (always written).
+/// The export's ramp folding checks its result with it (`export::fold_ramps`).
+pub(super) fn expand_points(pts: &[(u32, u8, bool)]) -> Vec<(u32, u8)> {
+    let mut out = Vec::with_capacity(pts.len());
+    for (k, &(a, va, ramp)) in pts.iter().enumerate() {
+        out.push((a, va));
+        let Some(&(b, vb, _)) = pts.get(k + 1).filter(|_| ramp) else {
+            continue;
+        };
+        let mut prev = i64::from(va);
+        for p in a + 1..b {
+            let v = ramp_value(a, va, b, vb, p);
+            if v != prev {
+                prev = v;
+                out.push((p, v as u8));
+            }
+        }
+    }
+    out
 }
 
 fn pat_name(i: u8) -> String {

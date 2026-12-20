@@ -529,9 +529,14 @@ realigns it at that bar.
 **In the `.rbs`** each entry becomes one event per key at its position: controller 1 with the
 pattern number (`A1` = 0 .. `A8` = 7, `B1` = 8 .. `D8` = 31: bank × 8 + number - 1) and controller
 0 with 1 or 0. Two events of one controller at one position are impossible (section 16, quirk
-6), so two entries at the same bar for one machine are an error. The order of the two events of
-one entry does not change the playback (both latch at the bar line); the writer's order is
-task-230's.
+6), so two entries at the same bar for one machine are an error. The import writes the two
+events of one entry with controller 1 before controller 0, the descending order of every
+position (section 14). [G] The order does not change the playback: both latch at the bar line,
+and the original itself saves either order (`docs/song_load.md` section 11, "The order of the
+events of one position": shown with orb's engine, not yet read in the disassembly, task-240).
+The test `the_32_bar_arrangement_plays_the_right_pattern_each_bar`
+(`crates/orb-cli/tests/ai_song_import.rs`) runs the engine through the 32-bar example and reads
+each machine's selected pattern in every bar.
 
 ## 12. Automation (song mode)
 
@@ -599,7 +604,8 @@ A target's first point at `"1.1.1"` replaces the static value for song mode (sec
 A ramp of `tb303_1.cutoff` from 40 at `"1.1.1"` to 120 at `"9.1.1"` (256 32nd notes) gives 80
 events in between, one each time the rounded value steps up by one: 41 at pos32 2
 (`R(80*2, 256) = floor(576/512) = 1`), 42 at pos32 5, and so on, then 120 at pos32 256. The
-expansion is integer arithmetic only. Export writes the events back as points and folds a run
+expansion is integer arithmetic only (`ramp_value` and `expand_points` in
+`crates/orb-cli/src/ai_song/import.rs`). Export writes the events back as points and folds a run
 into a ramp only when expanding the ramp gives exactly the same events (section 15).
 
 ## 13. Defaults, missing patterns and a missing arrangement
@@ -631,13 +637,20 @@ Save writes one:
      `6..9 + 6c`; 303 0..8; 808 0..28; 909 0..29; delay 0..4; dist 0..2; PCF 0..6; comp 0..2), with
      the value of the target's point (or arrangement entry) at `"1.1.1"` if there is one, else the
      static value. Every shipped song holds exactly these 18, 9, 9, 29, 30, 5, 3, 7, 3 events at
-     position 0 (`docs/song_load.md` section 11), in descending controller order (observed in
-     the 18 shipped songs with `tools/rbs.py`; `sub_10014750`, reached from slot 8 through
-     `sub_1001F900` at 0x1001F967, links each tick-0 insert before the tick-0 nodes already
-     there [C]; that slot 8 inserts in ascending order is [G], inferred from the saved order);
+     position 0 (`docs/song_load.md` section 11), in descending controller order, the order
+     every save of the original writes at position 0: [C] `sub_10014750`, reached from slot 8
+     through `sub_1001F900` at 0x1001F967, links each tick-0 insert before the tick-0 nodes
+     already there, and a file's tick-0 event takes the place of the constructor's node; [G]
+     slot 8 inserts in ascending order (observed: the DLL's msg-22 replies of the rbhost
+     sessions equal orb's lists, tick-0 nodes included; the loops are not read, task-240);
   2. then the arrangement's and the automation's events (with the ramps expanded) in position
-     order, the controllers of one position in descending order [G] (not verified against the
-     original's save; task-230 checks it).
+     order, the controllers of one position in descending order. [C] The original has no one
+     order there (its save writes the DLL's list, which holds each tick's events in the
+     reverse of their insertion, so a save of a reopened file reverses every tick). [G] The
+     order is render-neutral: each controller of a device sets its own byte, and the events of
+     one tick are applied between two blocks (shown with orb's engine, `docs/song_load.md`
+     section 11, "The order of the events of one position"; task-240 checks it in the
+     disassembly).
 - Values: a boolean is 0 or 1; the routing names are the ids of section 9; the 303 waveform saw 0,
   square 1; the 808 switches 1 for LT, MT, HT, RS, CP and 0 for LC, MC, HC, CL, MA; the delay mode
   triplet 0, sixteenth 1; the PCF mode bp 0, lp 1; the tempo `round(BPM * 1000)`.
@@ -654,9 +667,25 @@ differ from the new song's unless `--full`.
 
 - **Ramps on export.** One rule: export writes each event as a point, and folds a run of events
   into a ramp (a point with `"ramp": true` and the next point) only when expanding that ramp
-  (section 12) gives exactly the same events, so the import gives back the same track. task-229
-  writes the points (the function `fold_ramps` of `export.rs` is the place where task-230 adds the
-  folding).
+  (section 12) gives exactly the same events, so the import gives back the same track
+  (task-230, `fold_ramps` in `crates/orb-cli/src/ai_song/export.rs`):
+  - only a numeric target folds, and only when every value of its points is in the target's
+    range (a value outside it is written clamped, so it is not the event);
+  - from each point, the export takes the longest run of points from it to a later point, with
+    at least one point between them, that is exactly the ramp from the first to the last:
+    every point between them has the ramp's value at its position and differs from the point
+    before it, and the ramp's value one 32nd note before each point is still the previous
+    point's (the ramp's value is monotone, so then nothing changes between two points). The
+    first point gets `"ramp": true`, the points between go, and the last one may start the next
+    ramp;
+  - the folded list is expanded again with the import's rule (`expand_points` in `import.rs`)
+    and must give the same events, else the points are written unfolded.
+
+  So export, import, export gives the same text. Most recorded automation is not an exact ramp:
+  in the 18 shipped songs 4151 runs fold (none in the 145 diagnostic songs), the documents
+  without `preserve` go from 79667 to 73923 entries with an `"at"` and from 3646150 to 3470289
+  bytes (`Calm.rbs`: 152449 to 147536 bytes). A ramp the import expanded folds back as it was
+  written (the 32-bar example's).
 
 - **What export writes for an older file.** The format describes a 4.2 file. For a file of version
   4.0.0 or 4.1.0, export writes the values the original's load makes of it (the version paths of
@@ -835,8 +864,10 @@ written only by an export of such a file.
   layout) are one warning at `preserve`, and the song is what the values build; a track that the
   document changed (`preserve.tracks.<name>`) and a file older than 4.2 that becomes 4.2.0
   (`preserve.head`) are warnings too.
-- The events of one position are written in descending controller order, as the tick-0 block
-  is [G]; the original's own order for the events of one position is task-230's check.
+- The events of one position are written in descending controller order, as every save of the
+  original writes the tick-0 block ([G] for the slot-8 direction); at other positions the
+  original saves either order, and the order does not change the render ([G], section 14,
+  task-230, task-240).
 
 ## 18. Where things are
 

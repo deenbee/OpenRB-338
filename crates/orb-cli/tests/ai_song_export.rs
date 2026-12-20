@@ -585,13 +585,68 @@ fn the_examples_export_import_export_is_stable() {
         let bytes = song.write().unwrap();
         assert_eq!(import(&kept.text).write().unwrap(), bytes, "{name}");
     }
-    // the 32-bar example: its ramp is points (task-230 folds them back)
+    // the 32-bar example: its ramps fold back into the points they were written as (task-230)
     let text = export(&example("song_32_bars.orb.json"), false).text;
     let doc: Value = serde_json::from_str(&text).unwrap();
-    let cutoff = doc["automation"]["tb303_1.cutoff"].as_array().unwrap();
-    assert!(cutoff.len() > 50 && cutoff.iter().all(|p| p.get("ramp").is_none()));
+    let src: Value =
+        serde_json::from_str(&std::fs::read_to_string(root().join(EXAMPLE_32)).unwrap()).unwrap();
+    assert_eq!(
+        doc["automation"]["tb303_1.cutoff"],
+        src["automation"]["tb303_1.cutoff"]
+    );
+    let level = &doc["automation"]["mixer.tr909.level"];
+    assert_eq!(level, &src["automation"]["mixer.tr909.level"]);
+    assert_eq!(level[0]["ramp"], true);
     assert_eq!(doc["arrangement"]["tb303_1"][0]["at"], "5");
     assert_eq!(doc["arrangement"]["tb303_1"][0]["on"], true);
+}
+
+const EXAMPLE_32: &str = "tests/ai_song/song_32_bars.orb.json";
+
+/// Import, export, import with folded ramps: a document of ramps of every shape (rising,
+/// falling, chained, steep, ending on a repeated value, a jump between two ramps, a target whose
+/// range is not 0..127) gives the same tracks after an export, which writes the ramps back as
+/// they were written, and a second export is the same text.
+#[test]
+fn ramps_survive_import_export_import() {
+    let doc = serde_json::json!({
+        "format": "orb-song",
+        "version": 1,
+        "mode": "song",
+        "loop": { "on": true, "start": 1, "length": 16 },
+        "automation": {
+            "tb303_1.cutoff": [
+                { "at": "1.1.1", "value": 40, "ramp": true },
+                { "at": "9.1.1", "value": 120 } ],
+            "tb303_1.reso": [
+                { "at": "2.1.1", "value": 10, "ramp": true },
+                { "at": "2.2.1", "value": 7 } ],
+            "tr909.bd_level": [
+                { "at": "3.1.1", "value": 0, "ramp": true },
+                { "at": "5.1.1", "value": 16, "ramp": true },
+                { "at": "6.1.1", "value": 48 },
+                { "at": "7.1.1", "value": 100, "ramp": true },
+                { "at": "7.1.2", "value": 0 } ],
+            "delay.steps": [
+                { "at": "4.1.1", "value": 1, "ramp": true },
+                { "at": "12.1.1", "value": 32 } ],
+            "mixer.tb303_1.pan": [
+                { "at": "1.2.1", "value": 127, "ramp": true },
+                { "at": "16.4.4.2", "value": 0 } ]
+        }
+    });
+    let text = serde_json::to_string(&doc).unwrap();
+    let song = import(&text);
+    let first = export(&song, false);
+    assert!(first.warnings.is_empty(), "{:?}", first.warnings);
+    let out: Value = serde_json::from_str(&first.text).unwrap();
+    for (key, points) in doc["automation"].as_object().unwrap() {
+        assert_eq!(&out["automation"][key], points, "{key}");
+    }
+    let again = import(&first.text);
+    assert_eq!(again.tracks, song.tracks);
+    assert_same_song(&engine(&song), &engine(&again), "ramps");
+    assert_eq!(export(&again, false).text, first.text);
 }
 
 #[test]

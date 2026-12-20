@@ -617,10 +617,72 @@ fn points(map: &BTreeMap<(u32, u8), u8>, ctrl: u8, stat: u8, def: u8) -> Vec<(u3
     v
 }
 
-/// The extension point of task-230: folds a run of points that is exactly a ramp (docs section
-/// 12) into a ramp point. The export writes every event as a point until then.
-fn fold_ramps(points: Vec<(u32, u8)>, _t: &Target) -> Vec<(u32, u8, bool)> {
-    points.into_iter().map(|(p, v)| (p, v, false)).collect()
+/// The points of one target with every run that is exactly a ramp folded into one (docs
+/// sections 12 and 15, task-230): from each point, the longest run of points `i..=j` (`j >= i +
+/// 2`, so that at least one point goes) whose ramp from point `i` to point `j` expands to
+/// exactly these points; point `j` may start the next ramp. Only a numeric target with every
+/// value in its range folds (an out-of-range value is written clamped, so it is not the event).
+/// The result is expanded again with the import's rule and must give the same events, else the
+/// points are written as they are: folding is lossless or not done.
+fn fold_ramps(points: Vec<(u32, u8)>, kind: Kind) -> Vec<(u32, u8, bool)> {
+    let flat = |points: Vec<(u32, u8)>| points.into_iter().map(|(p, v)| (p, v, false)).collect();
+    let Kind::Int(lo, hi) = kind else {
+        return flat(points);
+    };
+    if points.iter().any(|&(_, v)| v < lo || v > hi) {
+        return flat(points);
+    }
+    let mut out = Vec::with_capacity(points.len());
+    let mut i = 0;
+    while i < points.len() {
+        // A ramp's events between its points step one way: the candidates end at most one
+        // point after the strictly monotone run that starts at point i.
+        let mut end = i + 1;
+        if let Some(&(_, v1)) = points.get(i + 1) {
+            let dir = v1.cmp(&points[i].1);
+            if dir != std::cmp::Ordering::Equal {
+                while end + 1 < points.len() && points[end + 1].1.cmp(&points[end].1) == dir {
+                    end += 1;
+                }
+                end = (end + 1).min(points.len() - 1);
+            }
+        }
+        match (i + 2..=end).rev().find(|&j| is_ramp(&points[i..=j])) {
+            Some(j) => {
+                out.push((points[i].0, points[i].1, true));
+                i = j;
+            }
+            None => {
+                out.push((points[i].0, points[i].1, false));
+                i += 1;
+            }
+        }
+    }
+    if super::import::expand_points(&out) == points {
+        out
+    } else {
+        flat(points)
+    }
+}
+
+/// Whether the ramp from the first point of `run` to its last expands to exactly `run`. The
+/// ramp's value is monotone, so it is enough that each inner point has the ramp's value and
+/// differs from the point before it, and that the value before each point (one 32nd note
+/// earlier) is still the previous point's: then nothing changes between two points.
+fn is_ramp(run: &[(u32, u8)]) -> bool {
+    let ((a, va), (b, vb)) = (run[0], run[run.len() - 1]);
+    let f = |p: u32| super::import::ramp_value(a, va, b, vb, p);
+    for k in 1..run.len() {
+        let ((q, prev), (p, v)) = (run[k - 1], run[k]);
+        let inner = k + 1 < run.len();
+        if inner && (v == prev || f(p) != i64::from(v)) {
+            return false;
+        }
+        if p - 1 > q && f(p - 1) != i64::from(prev) {
+            return false;
+        }
+    }
+    true
 }
 
 fn arrangement(e: &EngineSong, w: &mut Warnings) -> Option<J> {
@@ -675,7 +737,7 @@ fn automation(e: &EngineSong, w: &mut Warnings) -> Option<J> {
             if pts.is_empty() {
                 continue;
             }
-            let list = fold_ramps(pts, &t)
+            let list = fold_ramps(pts, t.kind)
                 .into_iter()
                 .map(|(pos, v, ramp)| {
                     let mut o = vec![
@@ -914,4 +976,91 @@ fn preserve(song: &rbs::Song, doc: &J) -> Result<J, String> {
         m.push(("unknown".to_string(), J::Arr(list)));
     }
     Ok(J::Obj(m))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::import::expand_points;
+    use super::*;
+
+    const NUM: Kind = Kind::Int(0, 127);
+
+    fn events(pts: &[(u32, u8, bool)]) -> Vec<(u32, u8)> {
+        expand_points(pts)
+    }
+
+    /// Folding gives `want`, and `want` expands back to the events.
+    #[track_caller]
+    fn folds(ev: &[(u32, u8)], kind: Kind, want: &[(u32, u8, bool)]) {
+        let got = fold_ramps(ev.to_vec(), kind);
+        assert_eq!(got, want);
+        assert_eq!(events(&got), ev);
+    }
+
+    #[test]
+    fn the_ramp_of_the_specification_folds_back() {
+        let ev = events(&[(0, 40, true), (256, 120, false)]);
+        assert_eq!(ev.len(), 82);
+        folds(&ev, NUM, &[(0, 40, true), (256, 120, false)]);
+    }
+
+    #[test]
+    fn a_falling_ramp_whose_end_repeats_the_value_folds_back() {
+        let ev = [(0, 10), (2, 9), (4, 8), (7, 7), (8, 7)];
+        folds(&ev, NUM, &[(0, 10, true), (8, 7, false)]);
+    }
+
+    #[test]
+    fn chained_ramps_and_jumps_fold_back_as_written() {
+        let pts = [
+            (128, 30, true),
+            (384, 110, false),
+            (512, 60, true),
+            (768, 95, false),
+            (900, 95, false),
+        ];
+        folds(&events(&pts), NUM, &pts);
+        // two ramps meeting at a point, the second one steeper
+        let pts = [(0, 0, true), (64, 16, true), (96, 48, false)];
+        folds(&events(&pts), NUM, &pts);
+        // a ramp steeper than one step per 32nd note
+        let pts = [(10, 0, true), (14, 127, false)];
+        folds(&events(&pts), NUM, &pts);
+    }
+
+    #[test]
+    fn a_run_that_is_not_exactly_a_ramp_stays_points() {
+        // 10 -> 13 over 5 32nd notes gives 11 at 1, not 12
+        let ev = [(0, 10), (1, 12), (5, 13)];
+        folds(&ev, NUM, &[(0, 10, false), (1, 12, false), (5, 13, false)]);
+        // one event too many: the ramp writes no 41 at 3 after the 41 at 2 (only the short ramp
+        // 40 to 41 at 3, whose end point repeats the value, is exact)
+        let mut ev = events(&[(0, 40, true), (256, 120, false)]);
+        ev.insert(2, (3, 41));
+        let got = fold_ramps(ev.clone(), NUM);
+        assert_eq!(events(&got), ev);
+        assert_eq!(got[0], (0, 40, true), "{got:?}");
+        assert_eq!(got[1].0, 3, "{got:?}");
+        // a missing step
+        let mut ev = events(&[(0, 40, true), (256, 120, false)]);
+        ev.remove(40);
+        let got = fold_ramps(ev.clone(), NUM);
+        assert_eq!(events(&got), ev);
+        assert!(got.len() > 2);
+    }
+
+    #[test]
+    fn switches_choices_and_values_out_of_range_do_not_fold() {
+        let ev = [(0, 0), (1, 1), (2, 2)];
+        let flat = [(0, 0, false), (1, 1, false), (2, 2, false)];
+        folds(&ev, Kind::Enum(&COMP_ROUTES), &flat);
+        folds(
+            &[(0, 0), (1, 1)],
+            Kind::Bool,
+            &[(0, 0, false), (1, 1, false)],
+        );
+        // delay.steps is 1..32: a run through 0 is written clamped, so it stays points
+        folds(&ev, Kind::Int(1, 32), &flat);
+        folds(&ev, NUM, &[(0, 0, true), (2, 2, false)]);
+    }
 }

@@ -181,6 +181,73 @@ fn the_song_example_has_its_arrangement_and_ramp_events() {
     }
 }
 
+/// The 32-bar example in song mode plays, bar by bar, the patterns its arrangement selects
+/// (task-230). The engine runs the whole song as the export does (load, locate to the loop
+/// start, play), and in the middle of every bar each machine's selected pattern (the one its
+/// step function latched at the bar line, 0x100253A0 and its 808/909 counterparts) is read;
+/// every bar renders sound, and the 303 #1 only while its arrangement has it on.
+#[test]
+fn the_32_bar_arrangement_plays_the_right_pattern_each_bar() {
+    use orb_engine::frame::{Activation, Devices, Engine};
+    let song = import_text(&example("song_32_bars.orb.json")).song.unwrap();
+    let es = orb_engine::load::convert(&song).unwrap();
+    let mut r = Renderer::new(ModOpts::default());
+    let samples = r.samples("song_32_bars", &es).unwrap();
+    let mut e = Engine::new(r.tables.clone(), Devices::implemented(samples));
+    e.load(&es).unwrap();
+    e.activate(Activation::ReplacesCurrent {
+        current_playing: false,
+    });
+    e.stop();
+    e.render(&mut [], 0);
+    e.locate(0);
+    e.play();
+    e.render(&mut [], 0);
+    let mut seen: Vec<Option<[u8; 4]>> = vec![None; 32];
+    let mut sound = [0u64; 32];
+    let mut buf = vec![0i16; 2 * 256];
+    while seen.iter().any(Option::is_none) {
+        let tick = e.frame.seq.tick_pos();
+        let bar = (tick / 768) as usize;
+        assert!(bar < 32, "the loop of 32 bars wraps");
+        if tick % 768 >= 384 && seen[bar].is_none() {
+            let d = &e.frame.devices.channels;
+            seen[bar] = Some(std::array::from_fn(|m| d[m].playing_pattern().unwrap()));
+        }
+        e.render(&mut buf, 256);
+        sound[bar] += buf.iter().map(|s| s.unsigned_abs() as u64).sum::<u64>();
+    }
+    // A1 = 0, A2 = 1, B1 = 8 (bank * 8 + number - 1)
+    let want = |bar: usize| -> [u8; 4] {
+        let tb1 = u8::from((17..=24).contains(&bar));
+        let tr808 = u8::from(bar == 16 || bar == 24);
+        let tr909 = u8::from((17..=30).contains(&bar));
+        [tb1, 8, tr808, tr909]
+    };
+    for (i, got) in seen.iter().enumerate() {
+        assert_eq!(got.unwrap(), want(i + 1), "bar {}", i + 1);
+        assert!(sound[i] > 0, "bar {} is silent", i + 1);
+    }
+    // the 303 #1 (on from bar 5 to 28) sounds: a render without its channel differs there only
+    let mut quiet = song.clone();
+    quiet.tracks[1]
+        .events
+        .retain(|ev| !(ev.ctrl == 0 && ev.pos > 0));
+    let a = r.render("a", &es, 0).unwrap();
+    let b = r
+        .render("b", &orb_engine::load::convert(&quiet).unwrap(), 0)
+        .unwrap();
+    // the loop is the 32 bars; the first difference is at the start of bar 5 (within a block)
+    let frames_per_bar = a.len() as f64 / 2.0 / 32.0;
+    let first = a.iter().zip(&b).position(|(x, y)| x != y).unwrap() / 2;
+    let at = first as f64 / frames_per_bar;
+    assert!(
+        (at - 4.0).abs() < 0.01,
+        "the 303 #1 starts at bar {}",
+        at + 1.0
+    );
+}
+
 // ------------------------------------------------------------------ ramps and positions
 
 #[test]

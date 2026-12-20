@@ -880,10 +880,58 @@ Every engine-side point of task-003 is now answered:
   through `sub_1001F900` at 0x1001F967, the song ctor's slot 8 call at 0x10011985) links a node
   before the first node whose tick is not below its own (`docs/initial_investigation.md`
   section 5, "Insert" [C]), so each tick-0 insert goes before the tick-0 nodes already there.
-  [G] That each device's slot 8 inserts its controllers in ascending order was not read in the
-  disassembly; it is inferred from the saved order. At a later position the order of a pattern
-  event and an enable event at one position varies: 70 pairs with controller 1 first and 67 with
-  controller 0 first in the shipped songs (the script is in task-227's notes).
+  [G] That each device's slot 8 inserts its controllers in ascending order is observed at run
+  time, not read in the disassembly (task-230; task-240 reads the loops). What the evidence
+  shows: `crates/orb-player/tests/live_messages.rs` compares the nine tracks the DLL gave back
+  to msg-22 queries in its two recorded sessions (rbhost `--live-replies`, 2026-10-27, task-057)
+  byte for byte with orb's lists, tick-0 nodes included and in list order, and orb's
+  `init_track` inserts ascending; so in those sessions the DLL's tick-0 list order equals orb's
+  (descending). What it does not show: the direction of each slot-8 loop as code (only its
+  result, for the songs of those sessions). At a later
+  position the order of a pattern event and an enable event at one position varies: 70 pairs
+  with controller 1 first and 67 with controller 0 first in the shipped songs (the script is in
+  task-227's notes); the next item says why.
+- **The order of the events of one position** (task-230). [C] (from main's docs: section 12.6
+  and investigation section 5, "Insert") The save writes each track in
+  the DLL's list order (`sub_437CFF` asks with song msg 22 at 0x437DE6, and the reply
+  `sub_10020EC0` walks the list, 0x10020FB3; section 12.6), and the list holds the events of one
+  tick in the reverse of their insertion: `sub_10014750` links a new node before the first node
+  whose tick is not below its own (the walk 0x10014794..0x100147A2, the link
+  0x10014818..0x1001481C), and an event of a (tick, controller) already there takes that node's
+  value in its place (0x10014820). So:
+  - at position 0 the song constructor's slot-8 nodes come first (0x10011985), and each file
+    event at tick 0 replaces one of them, so every save writes position 0 in the reverse of slot
+    8's order, whatever the file's order: descending controller order if slot 8 inserts
+    ascending ([G], the item above);
+  - at any other position there is no one order: a load inserts the file's events in file order
+    (msg 37, `sub_10021010`), so the list holds each tick's events in reverse file order and the
+    save writes that. Each save of a reopened song reverses every tick that has two or more
+    events, which is why the shipped songs hold both orders. A recording inserts them in the
+    order the controls moved (investigation section 5.3).
+  - [G] The order plays no role. Not read in the disassembly for task-230: the argument rests on
+    orb's engine, which equals the DLL over the corpus and the rbhost sessions, and on facts in
+    main's docs; task-240 checks it in the disassembly. The parts:
+    - the events of one tick are applied one after another between two blocks (orb's
+      `Sequencer::advance`, whose comments name the clock's apply loop 0x1001F2C6, 0x1001F032,
+      0x1001FADB; not in the docs before);
+    - the chase sets the controllers from a per-controller state in ascending order
+      (`sub_100151F0`, section 6 and investigation section 5, [C] there);
+    - every device's slot 11 stores one byte per controller (the set-param addresses are in
+      investigation section 2's class table and the device sections: the mixer 0x10015C00, the
+      303 0x10026180, the 808 0x10029050, the 909 0x1002C6D0 with 20..22 mapped to three
+      distinct bytes as section 4.8 here and investigation section 7.2 say, the delay
+      0x1000FDC0, the distortion 0x10010FB0, the PCF 0x10016EF0, the compressor 0x1000F220),
+      checked here against orb's `set_param` of each device, not against the code; that the
+      "changed" flags they also set are read by the panel only is in investigation sections
+      6.4 and 7.2 for the 303, 808 and 909 and is assumed for the others;
+    - a machine's pattern and enable events are both taken at the next bar line by its step
+      function (0x100253A0 for the 303, investigation section 5), in either order (orb's
+      `Tb303::step`);
+    - the stop prune `sub_100149F0` looks at one controller at a time (investigation section 5,
+      "Stop prune").
+
+    So two orders of one position are the same song for orb's engine; the AI song import writes
+    descending controller order at every position (`docs/ai_song_format.md` section 14).
 - [C] Byte 22 (`+0x16E`) has no effect on the engine (§3, task-034).
 
 Still open:
