@@ -315,7 +315,7 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
                 w.color.gamma_multiply(0.8)
             };
             let phase = k as f32 * 1.3 + side as f32 * 0.4;
-            cable(ui, a, b, shade, swing(phase), 1.0);
+            cable(ui, a, b, shade, swing(phase), (1.0, 1.0));
         }
     }
     // the CV cables over the audio ones, each a little out of step with the others
@@ -1164,9 +1164,16 @@ fn warning_label(ui: &Ui, r: Rect, serial: usize) {
 
 /// A patch cable from `a` to `b` in `color`: its shadow, the cable hanging on a curve that sags
 /// with its length (pushed off its rest by `swing`), a highlight along it, and a plug at each
-/// end. `scale` is its thickness and its plugs' size against an audio cable's (1; the CV
-/// cables are thinner).
-pub(super) fn cable(ui: &Ui, a: Pos2, b: Pos2, color: Color32, swing: Swing, scale: f32) {
+/// end. `scale` is its plugs' size and `line` its thickness against an audio cable's (1 and
+/// 1; the CV cables are thinner).
+pub(super) fn cable(
+    ui: &Ui,
+    a: Pos2,
+    b: Pos2,
+    color: Color32,
+    swing: Swing,
+    (scale, line): (f32, f32),
+) {
     let p = ui.painter();
     let d = (b - a).length();
     // the sag never goes above the jacks, however the cable swings
@@ -1194,16 +1201,16 @@ pub(super) fn cable(ui: &Ui, a: Pos2, b: Pos2, color: Color32, swing: Swing, sca
         color.g().saturating_add(70),
         color.b().saturating_add(70),
     );
-    let k = scale;
+    let (k, w) = (scale, line);
     p.add(curve(
         pts(vec2(3.0, 6.0)),
-        Stroke::new(6.0 * k, Color32::from_black_alpha(70)),
+        Stroke::new(6.0 * w, Color32::from_black_alpha(70)),
     ));
-    p.add(curve(pts(vec2(0.0, 0.0)), Stroke::new(6.5 * k, dark)));
-    p.add(curve(pts(vec2(0.0, 0.0)), Stroke::new(4.5 * k, color)));
+    p.add(curve(pts(vec2(0.0, 0.0)), Stroke::new(6.5 * w, dark)));
+    p.add(curve(pts(vec2(0.0, 0.0)), Stroke::new(4.5 * w, color)));
     p.add(curve(
-        pts(vec2(-0.8, -1.2) * k),
-        Stroke::new(1.2 * k, light.gamma_multiply(0.7)),
+        pts(vec2(-0.8, -1.2) * w),
+        Stroke::new(1.2 * w, light.gamma_multiply(0.7)),
     ));
     for c in [a, b] {
         p.circle_filled(c, 7.5 * k, dark);

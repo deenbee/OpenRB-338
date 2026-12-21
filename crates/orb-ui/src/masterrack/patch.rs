@@ -99,8 +99,10 @@ pub(super) const CV_COLORS: [Color32; 8] = [
     Color32::from_rgb(0x6c, 0xf0, 0xb0),
 ];
 
-/// The thickness of a CV cable and its plugs against an audio cable's.
-const CV_CABLE_SCALE: f32 = 0.6;
+/// The size of a CV cable's plugs against an audio cable's (they fit the small jacks), and
+/// the thickness of its line (a bit thinner than the plugs, 0.4, task-239): the `scale` and
+/// `line` of [`back::cable`].
+const CV_CABLE_SCALE: (f32, f32) = (0.6, 0.4);
 
 /// The light around a jack a cable in the hand can go to.
 pub(super) const LIT: Color32 = Color32::from_rgb(0x7c, 0xf0, 0x9c);
@@ -1042,17 +1044,14 @@ pub(super) fn cables_ui(
     let at = pointer(ui);
     if g.fixed.is_audio() {
         // a stereo cable: a lead from each jack of the fixed pair, in the color of its output
-        let from = match (g.fixed, g.moving) {
-            (Jack::AudioOut(p), _) | (_, Some(Jack::AudioOut(p))) => p.module,
-            (Jack::AudioIn(p), _) => p.module,
-            _ => ModuleRef::MASTER_IN,
-        };
+        let under = at.and_then(|p| rack.cv.jack_at(p));
+        let from = held_audio_source(g, under);
         if let Some(b) = at {
             let ends: Vec<Pos2> = rack.cv.places(g.fixed).collect();
             for (side, &a) in ends.iter().enumerate() {
                 let off = vec2((side as f32 - 0.5) * back::PAIR, 0.0);
                 let color = back::audio_color(from, side);
-                back::cable(ui, a, b + off, color, Swing::default(), 1.0);
+                back::cable(ui, a, b + off, color, Swing::default(), (1.0, 1.0));
             }
         }
     } else if let (Some(a), Some(b)) = (rack.cv.pos(g.fixed), at) {
@@ -1078,6 +1077,21 @@ pub(super) fn cables_ui(
         rack.notice = Some(loop_notice(g, t));
     }
     rack.cv.drop(&mut rack.settings, g, target)
+}
+
+/// The module whose output colors the audio cable in the hand: the color it gets once
+/// dropped. A cable held from an output, or picked up from an input (its output end stays),
+/// has its source; one started on a free input takes the module of the output under the
+/// pointer, and while over none keeps the input's own module.
+fn held_audio_source(g: Grab, under: Option<Jack>) -> ModuleRef {
+    match (g.fixed, g.moving) {
+        (Jack::AudioOut(p), _) | (_, Some(Jack::AudioOut(p))) => p.module,
+        (Jack::AudioIn(p), _) => match under {
+            Some(Jack::AudioOut(o)) => o.module,
+            _ => p.module,
+        },
+        _ => ModuleRef::MASTER_IN,
+    }
 }
 
 #[cfg(test)]
@@ -1124,6 +1138,33 @@ mod tests {
 
     fn id(key: &str) -> ParamRef {
         ParamRef::from_key(key).unwrap()
+    }
+
+    /// A cable held from an input is drawn in the color of the output it gets when dropped
+    /// (task-239): the output under the pointer, or the picked-up cable's own source.
+    #[test]
+    fn a_cable_held_from_an_input_has_the_color_of_its_output() {
+        let stereo = ModuleRef::new(ModuleKind::Stereo, 0);
+        let eq = ModuleRef::new(ModuleKind::Eq, 0);
+        let new = Grab {
+            fixed: Jack::AudioIn(eq.input(0)),
+            moving: None,
+        };
+        let over = Some(Jack::AudioOut(stereo.output(0)));
+        assert_eq!(held_audio_source(new, over), stereo);
+        assert_eq!(held_audio_source(new, None), eq);
+        assert_eq!(held_audio_source(new, Some(Jack::AudioIn(eq.input(1)))), eq);
+        // picked up from the input: the output end stays, and gives the color
+        let picked = Grab {
+            fixed: Jack::AudioOut(stereo.output(0)),
+            moving: Some(Jack::AudioIn(eq.input(0))),
+        };
+        assert_eq!(held_audio_source(picked, None), stereo);
+        assert_ne!(
+            back::audio_color(stereo, 0),
+            back::audio_color(eq, 0),
+            "the two modules have different colors"
+        );
     }
 
     fn out(i: usize) -> CvSource {

@@ -604,7 +604,8 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
 - **Colores y grosor del audio.** Los cables de audio, los auto-ruteados y los hechos a mano por
   igual, toman el color de la placa de la que salen (`back::audio_color`, la paleta de nueve
   `WIRE_COLORS`, la punta R un poco más oscura) y tienen el grosor entero; los de CV, su paleta
-  de ocho y 0,6 del grosor (abajo). Tooltip de un jack de audio: `MIXER IN 2: audio from
+  de ocho y 0,4 del grosor (abajo). Un cable que se sostiene desde una entrada libre se
+  dibuja ya con el color de la salida que tiene debajo del puntero (el que tendrá al soltarlo). Tooltip de un jack de audio: `MIXER IN 2: audio from
   SPLITTER OUT B`, o que no tiene cable.
 - **Al reproductor y a disco.** Un cambio de cable de audio es un cambio de
   `RackSettings::patch`: `back_ui` lo devuelve, `send_rack` lo manda al reproductor
@@ -614,14 +615,14 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
 - **CV INPUT.** Cada placa trasera con controles (MASTER IN y los módulos; la cabecera, los
   medidores, MASTER OUT y el Splitter no tienen) lleva abajo una franja
   `CV INPUT` con un jack chico por cada control del registro (3b) de su unidad e instancia, en el
-  orden de `params::refs_of` (MASTER IN 1 jack, STEREO 4, el Mixer 8, LEVEL y PAN de cada canal,
-  task-208; ORB-EQ1 tiene 40, los dos de SUB
-  CLEAN primero, `SUB ON` y `SUB CUTOFF`, task-235: cuatro filas a 1x, la última con OUTPUT;
-  ORB-LFO2000 sus 19 controles), con la etiqueta corta del registro debajo y al lado una **perilla de trim** chica
-  (−100 a +100 %). Las celdas (64 × 32 puntos) van en filas que se cortan según el ancho de la
+  orden de `params::refs_of` (MASTER IN 1 jack, STEREO 4, el Mixer 8, LEVEL y PAN de cada
+  canal, task-208; ORB-EQ1 tiene 40, los dos de SUB CLEAN primero, `SUB ON` y `SUB CUTOFF`,
+  task-235: cuatro filas a 1x, la última con OUTPUT; ORB-LFO2000 sus 19 controles), con la
+  etiqueta corta del registro debajo y al lado una **perilla de trim** chica (−100 a +100 %). Las celdas (64 × 32 puntos) van en filas que se cortan según el ancho de la
   placa (13 por fila a 1x en la ventana normal). Lo de antes (rejillas, ventanas, nombre, luz
   BYPASS, etiqueta y jacks de audio) queda en la parte de arriba, de al menos 100 puntos (78 en
-  las placas chicas: MASTER IN, STEREO, Splitter, Mixer y MASTER OUT).
+  las placas chicas: MASTER IN, STEREO, Splitter y MASTER OUT; el Mixer, con sus ocho
+  controles, tiene 150, `plate.rs`).
 - **Alturas.** Una placa crece donde su franja lo pide: `patch::needed_height(placa, ancho)` =
   el mínimo de arriba + la franja. `rack_ui` se lo pasa a cada placa del frente (dato temporal
   de egui) y `unit_with` le pone esa altura mínima, así **el frente y la parte de atrás tienen
@@ -658,7 +659,7 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   violeta, damasco, celeste, amarillo pálido, menta), distinta de la de audio: cada cable nuevo
   toma el siguiente, y el color se queda con el cable (también al mover su salida). Los cables
   que llegan de un `.rbr` o de los ajustes toman colores al dibujarse. Son más finos que los de
-  audio (0,6 del grosor) y se dibujan encima de ellos, con la misma caída y el mismo vaivén
+  audio (la línea 0,4 del grosor, task-239; las puntas 0,6 para entrar en los jacks chicos) y se dibujan encima de ellos, con la misma caída y el mismo vaivén
   (`cable_swing`, CABLES ANIM), cada uno un poco desfasado.
 - **Tooltips.** Sobre una entrada: `CV into EQ band 3 freq, trim +50%` y de dónde viene el
   cable (`Cable from LFO 1 OUT 2`) o que no tiene; sobre una salida: `LFO 1 OUT 2: CV into EQ

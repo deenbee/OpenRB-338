@@ -3605,6 +3605,205 @@ mod tests {
         }
     }
 
+    /// A rack with the modules `kinds` in the empty patch, auto-routed in series and turned to
+    /// its back, drawn three times (the jacks' places are known).
+    fn back_rack_with(
+        kinds: &[orb_engine::master_rack::ModuleKind],
+    ) -> (egui::Context, MasterRack) {
+        let ctx = egui::Context::default();
+        let mut rack = MasterRack::default();
+        rack.settings.active = true;
+        rack.settings.patch = orb_engine::master_rack::RackPatch::empty();
+        for (k, &kind) in kinds.iter().enumerate() {
+            assert!(rack.insert_module(kind, k));
+        }
+        step(&ctx, &mut rack, vec![]);
+        rack.flip();
+        step(&ctx, &mut rack, vec![]);
+        step(&ctx, &mut rack, vec![]);
+        (ctx, rack)
+    }
+
+    /// Every audio cable of `patch` as (output, input), for the modules of the rack and MASTER
+    /// OUT, in input order.
+    fn audio_cables(
+        patch: &orb_engine::master_rack::RackPatch,
+    ) -> Vec<(
+        orb_engine::master_rack::PortRef,
+        orb_engine::master_rack::PortRef,
+    )> {
+        use orb_engine::master_rack::ModuleRef;
+        let mut all: Vec<ModuleRef> = patch.modules().to_vec();
+        all.push(ModuleRef::MASTER_OUT);
+        all.iter()
+            .flat_map(|m| (0..m.kind.inputs() as u8).map(|p| m.input(p)))
+            .filter_map(|i| patch.source(i).map(|o| (o, i)))
+            .collect()
+    }
+
+    /// Task-239: audio cables made by hand with the pointer stay through the editing of the
+    /// modules. A module inserted between two taken ports comes in uncabled and moves around
+    /// uncabled, and the cables it does not touch are the same after it goes; removing a cabled
+    /// module takes only its own cables out. Each step is checked cable by cable.
+    #[test]
+    fn hand_cables_stay_through_inserting_moving_and_removing_modules() {
+        use orb_engine::master_rack::{ModuleKind, ModuleRef, SPLITTER_OUT_B};
+        use patch::Jack;
+        let kinds = [
+            ModuleKind::Splitter,
+            ModuleKind::Stereo,
+            ModuleKind::Eq,
+            ModuleKind::Mixer,
+        ];
+        let (ctx, mut rack) = back_rack_with(&kinds);
+        let [split, stereo, eq, mix] = kinds.map(|k| ModuleRef::new(k, 0));
+        let at = |rack: &MasterRack, j| screen_pos(&ctx, rack, j);
+        let jin = |m: ModuleRef, p| Jack::AudioIn(m.input(p));
+        let jout = |m: ModuleRef, p| Jack::AudioOut(m.output(p));
+        // by hand, as in the splitter test: ORB-EQ1 to the mixer's IN 2, STEREO to IN 1, and
+        // the splitter's OUT B into ORB-EQ1
+        let (a, b) = (at(&rack, jin(mix, 0)), at(&rack, jin(mix, 1)));
+        assert!(drag(&ctx, &mut rack, a, b));
+        let (a, b) = (at(&rack, jin(eq, 0)), at(&rack, jin(mix, 0)));
+        assert!(drag(&ctx, &mut rack, a, b));
+        let (a, b) = (
+            at(&rack, jout(split, SPLITTER_OUT_B)),
+            at(&rack, jin(eq, 0)),
+        );
+        let r = b + vec2(back::PAIR * rack.zoom, 0.0);
+        assert!(drag(&ctx, &mut rack, a, r));
+        let hand = [
+            (split.output(SPLITTER_OUT_B), eq.input(0)),
+            (eq.output(0), mix.input(1)),
+            (stereo.output(0), mix.input(0)),
+        ];
+        let has = |rack: &MasterRack, c: (_, _)| audio_cables(&rack.settings.patch).contains(&c);
+        for c in hand {
+            assert!(has(&rack, c), "{c:?}");
+        }
+        let before = audio_cables(&rack.settings.patch);
+        // insert: a compressor between STEREO and ORB-EQ1, whose neighbors' ports are all
+        // taken: it takes none of the hand cables and comes in uncabled
+        let at_eq = rack.settings.patch.position(eq).unwrap();
+        assert!(rack.insert_module(ModuleKind::Compressor, at_eq));
+        let comp = ModuleRef::new(ModuleKind::Compressor, 0);
+        assert_eq!(audio_cables(&rack.settings.patch), before);
+        // move it to the top and to the bottom of the rack, and through the column's drop
+        for pos in [0, rack.settings.patch.len() - 1, 2] {
+            rack.move_module(comp, pos);
+            let now = audio_cables(&rack.settings.patch);
+            for c in hand {
+                assert!(now.contains(&c), "moved to {pos}: {c:?} in {now:?}");
+            }
+        }
+        // the draw of the frames after the edits changes nothing
+        step(&ctx, &mut rack, vec![]);
+        for c in hand {
+            assert!(has(&rack, c), "{c:?}");
+        }
+        // remove: the compressor, and its own cables with it
+        assert!(rack.remove_module(comp));
+        for c in hand {
+            assert!(has(&rack, c), "after removing the compressor: {c:?}");
+        }
+        assert!(
+            audio_cables(&rack.settings.patch)
+                .iter()
+                .all(|c| c.0.module != comp)
+        );
+        // remove a module that has a hand cable: only the cables that touch it go
+        let others: Vec<_> = audio_cables(&rack.settings.patch)
+            .into_iter()
+            .filter(|c| c.0.module != stereo && c.1.module != stereo)
+            .collect();
+        assert!(rack.remove_module(stereo));
+        let after = audio_cables(&rack.settings.patch);
+        for c in &others {
+            assert!(
+                after.contains(c),
+                "after removing STEREO: {c:?} in {after:?}"
+            );
+        }
+        assert!(
+            after
+                .iter()
+                .all(|c| c.0.module != stereo && c.1.module != stereo)
+        );
+        assert!(has(&rack, hand[0]) && has(&rack, hand[1]));
+        // the plan of what is left is valid for the player
+        assert!(orb_engine::master_rack::RackUpdate::new(rack.settings).is_ok());
+    }
+
+    /// Task-239: a rack with two copies of ORB-EQ1, the second cabled by hand and the two with
+    /// their own settings, in bypass, is saved as a `.rbr`, File > New in between, and comes
+    /// back equal: patch, params of both copies and bypass.
+    #[test]
+    fn two_copies_cabled_by_hand_come_back_from_the_rbr_after_file_new() {
+        use orb_engine::master_rack::{ModuleKind, ModuleRef};
+        use patch::Jack;
+        let (ctx, mut rack) = back_rack_with(&[ModuleKind::Eq, ModuleKind::Eq]);
+        let [e1, e2] = [0, 1].map(|i| ModuleRef::new(ModuleKind::Eq, i));
+        let at = |rack: &MasterRack, j| screen_pos(&ctx, rack, j);
+        let jin = |m: ModuleRef, p| Jack::AudioIn(m.input(p));
+        let jout = |m: ModuleRef, p| Jack::AudioOut(m.output(p));
+        // free the first copy's input and the second's, then MASTER IN into the second copy
+        // by hand: the first copy stays in the rack, uncabled
+        for j in [jin(e1, 0), jin(e2, 0)] {
+            let a = at(&rack, j);
+            let nowhere = a + vec2(0.0, -24.0 * rack.zoom);
+            assert!(drag(&ctx, &mut rack, a, nowhere));
+        }
+        let (a, b) = (
+            at(&rack, jout(ModuleRef::MASTER_IN, 0)),
+            at(&rack, jin(e2, 0)),
+        );
+        assert!(drag(&ctx, &mut rack, a, b));
+        let patch = rack.settings.patch;
+        assert_eq!(
+            patch.source(e2.input(0)),
+            Some(ModuleRef::MASTER_IN.output(0))
+        );
+        assert_eq!(patch.source(e1.input(0)), None);
+        assert_eq!(
+            patch.source(ModuleRef::MASTER_OUT.input(0)),
+            Some(e2.output(0))
+        );
+        // the copies' own params, and the rack in bypass
+        // (the LFOs off as in a new rack: the file keeps an LFO on only with a CV cable)
+        for bank in &mut rack.settings.banks {
+            bank.lfo = crate::rack_file::lfo_off();
+        }
+        rack.settings.banks[0].eq.output_db = 3.0;
+        rack.settings.banks[1].eq.output_db = -4.5;
+        rack.settings.banks[1].eq.bands[2].freq = 1234.0;
+        rack.settings.banks[0].eq.enabled = false;
+        rack.settings.active = false;
+        rack.bypass = true;
+        let saved = rack.settings;
+        let text = crate::rack_file::to_text_rack(&rack.settings, rack.rack_trims());
+        assert!(text.contains("active = false"));
+        // File > New
+        rack.apply_rack(crate::rack_file::default_rack());
+        assert_eq!(rack.settings, crate::rack_file::default_rack());
+        assert_ne!(rack.settings.patch, saved.patch);
+        // the file again
+        let (loaded, trims, report) = crate::rack_file::from_text_rack(&text).unwrap();
+        rack.apply_rack(loaded);
+        rack.set_rack_trims(trims);
+        assert_eq!(report.audio_dropped, 0);
+        assert_eq!(rack.settings.patch, saved.patch);
+        assert_eq!(rack.settings.banks[0], saved.banks[0]);
+        assert_eq!(rack.settings.banks[1], saved.banks[1]);
+        // (the file keeps the two copies in the rack; the unused banks come back as new)
+        assert_eq!(rack.settings.active, saved.active);
+        assert_eq!(rack.settings.cv, saved.cv);
+        assert!(rack.bypass && !rack.settings.active);
+        // and it draws and takes the pointer as before
+        step(&ctx, &mut rack, vec![]);
+        assert_eq!(rack.settings.patch, saved.patch);
+        assert_eq!(rack.settings.banks[..2], saved.banks[..2]);
+    }
+
     /// The fronts of task-208: the mixer has LEVEL and PAN under each input's name, turned by
     /// the pointer in its own bank (OFF at -60 dB); the splitter has no control, only its flow
     /// printed. Both are drawn in every TEXTURE.
