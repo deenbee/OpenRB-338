@@ -111,7 +111,9 @@ impl Transport {
         let len = self.loop_end - self.loop_start;
         let start = BAR * ((self.loop_start + d).clamp(0, MAX_POS) / BAR);
         self.loop_start = start;
-        self.loop_end = (len + start).clamp(start + BAR, MAX_POS);
+        // Not `clamp`: at the top bar `start + BAR > MAX_POS` and `clamp` would panic. The
+        // one-bar minimum wins there, and the end is the length rule's limit (`MAX_END`).
+        self.loop_end = (len + start).min(MAX_POS).max(start + BAR);
     }
 
     /// Loop length up / down by `d` ticks (`sub_429F18`), at least one bar.
@@ -1321,6 +1323,43 @@ mod tests {
         assert_eq!(t.loop_length_display(), 3);
         t.loop_start_step(-100 * BAR);
         assert_eq!(t.loop_start, 0);
+    }
+
+    #[test]
+    fn loop_start_up_at_the_top_bars_does_not_panic() {
+        // Displayed bar 998 (internal 997 * BAR): up reaches bar 999 and stops there.
+        let mut t = Transport {
+            loop_start: 997 * BAR,
+            loop_end: 998 * BAR,
+            ..Transport::default()
+        };
+        t.loop_start_step(BAR);
+        assert_eq!(t.loop_start_display(), 999);
+        assert_eq!(t.loop_start, MAX_POS);
+        assert_eq!(t.loop_end, MAX_POS + BAR);
+        assert_eq!(t.loop_length_display(), 1);
+        t.loop_start_step(BAR);
+        assert_eq!((t.loop_start, t.loop_end), (MAX_POS, MAX_POS + BAR));
+        t.loop_length_step(BAR);
+        assert_eq!(t.loop_end, MAX_POS + BAR);
+        // A long loop is shortened to fit.
+        t.loop_start = 0;
+        t.loop_end = 10 * BAR;
+        t.loop_start_step(2000 * BAR);
+        assert_eq!((t.loop_start, t.loop_end), (MAX_POS, MAX_POS + BAR));
+    }
+
+    #[test]
+    fn the_panel_loop_start_arrow_holds_the_top_bar() {
+        let mut p = Panel::new();
+        p.transport.song_mode = true;
+        p.transport.loop_start = 997 * BAR;
+        p.transport.loop_end = 998 * BAR;
+        for _ in 0..3 {
+            p.arrow("transport.loop_start_up");
+        }
+        assert_eq!(p.transport.loop_start, MAX_POS);
+        assert_eq!(p.transport.loop_end, MAX_POS + BAR);
     }
 
     #[test]

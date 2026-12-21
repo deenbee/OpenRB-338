@@ -256,7 +256,10 @@ Behavior (all [C], `sub_42A058` and its callees, ticks: 768 per bar):
   does not (step recording, manual page 77).
 - **Loop start up / down** (`sub_429E5B`): new start = `768 * (clamp(start + d, 0, 766464) / 768)`;
   the length is kept: end = `clamp(old_length + start, start + 768, 766464)`; sends `{12, start}`
-  then `{16, end}`.
+  then `{16, end}`. At the top (start = 766464, bar 999) `start + 768 > 766464`, so the clamp's
+  minimum exceeds its maximum; what `sub_429E5B` returns then was not traced [G]. orb lets the
+  one-bar minimum win: end = 767232, the limit of the length rule below, so start stops at bar
+  999 and never panics (`Transport::loop_start_step`).
 - **Loop length up / down** (`sub_429F18`): length = `768 * (clamp(end - start + d, 768,
   767232 - start) / 768)`, end = start + length, sends `{16, end}`. Length is 1 bar at least.
 - **Displays.** In song mode: bar = `position / 768 + 1` (when the transport's flag `+76` is set,
