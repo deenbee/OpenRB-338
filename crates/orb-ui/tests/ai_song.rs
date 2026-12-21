@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use eframe::egui::{self, Event, Modifiers, Pos2, RawInput, Rect, Vec2};
+use eframe::egui::{self, Event, Key, Modifiers, Pos2, RawInput, Rect, Vec2};
 use orb_engine::samples::SampleSet;
 use orb_engine::tables::Tables;
 use orb_player::Audio;
@@ -73,6 +73,35 @@ impl Harness {
         let mut out = self.ctx.run_ui(input, |ui| app.show(ui));
         out.textures_delta.clear();
         format!("{:?}", out.shapes)
+    }
+
+    /// A key press and release with `mods` held, each in a frame of the window.
+    fn key(&mut self, key: Key, mods: Modifiers) {
+        for pressed in [true, false] {
+            self.time += 0.016;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(PANEL_W, PANEL_H + MENU_H),
+                )),
+                time: Some(self.time),
+                events: vec![
+                    Event::ModifiersChanged(mods),
+                    Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed,
+                        repeat: false,
+                        modifiers: mods,
+                    },
+                ],
+                ..Default::default()
+            };
+            let app = &mut self.app;
+            let mut out = self.ctx.run_ui(input, |ui| app.show(ui));
+            out.textures_delta.clear();
+        }
+        self.frame();
     }
 }
 
@@ -256,10 +285,70 @@ fn open_reads_an_answer_file_and_file_open_takes_an_ai_song() {
 }
 
 #[test]
-fn tests_never_open_a_window_without_a_player() {
+fn copy_and_clipboard_do_nothing_before_there_is_something_to_copy() {
     // the clipboard sink is memory: copying nothing (no prompt yet) does nothing
     let mut h = Harness::new();
     h.app.ai_copy_prompt();
     h.app.ai_copy_correction();
     assert!(h.app.copied_texts().is_empty());
+}
+
+#[test]
+fn escape_closes_the_window_and_its_text_stays() {
+    let mut h = Harness::new();
+    h.app.command(Cmd::AiSong);
+    h.frame();
+    h.app.ai.idea = "Dub techno".into();
+    h.app.ai.answer = broken();
+    h.app.ai_import();
+    h.frame();
+    assert!(h.app.ai.open);
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(!h.app.ai.open);
+    assert_eq!(h.app.ai.idea, "Dub techno");
+    assert_eq!(h.app.ai.answer, broken());
+    assert_eq!(h.app.ai.outcome, Outcome::Failed);
+    // opened again, it has its text
+    h.app.command(Cmd::AiSong);
+    h.frame();
+    assert!(h.app.ai.open);
+    assert_eq!(h.app.ai.idea, "Dub techno");
+}
+
+#[test]
+fn the_panel_copy_and_paste_shortcuts_work_with_no_text_box_focused() {
+    let mut h = Harness::new();
+    h.app.command(Cmd::AiSong);
+    h.frame();
+    assert!(!h.ctx.text_edit_focused());
+    assert!(
+        h.app
+            .status
+            .as_deref()
+            .is_none_or(|s| !s.starts_with("Copied"))
+    );
+    h.key(Key::C, Modifiers::COMMAND);
+    let status = h.app.status.clone().unwrap_or_default();
+    assert!(status.starts_with("Copied Pattern"), "{status:?}");
+    // the window's own Copy was not involved
+    assert!(h.app.copied_texts().is_empty());
+    assert!(!h.app.doc.modified);
+    h.key(Key::V, Modifiers::COMMAND);
+    assert!(h.app.doc.modified, "Paste did nothing");
+    let status = h.app.status.clone().unwrap_or_default();
+    assert!(status.starts_with("Pasted"), "{status:?}");
+}
+
+#[test]
+fn an_import_without_a_player_says_so_and_clears_nothing_half_done() {
+    let mut app = App::with_settings(Panel::new(), None, orb_ui::settings::Settings::default());
+    app.ai.answer = example("acid_loop.orb.json");
+    app.ai_import();
+    assert_eq!(app.ai.outcome, Outcome::Failed);
+    assert!(
+        app.errors.iter().any(|e| e.contains("no player")),
+        "{:?}",
+        app.errors
+    );
+    assert!(!app.doc.modified);
 }

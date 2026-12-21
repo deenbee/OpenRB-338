@@ -2374,4 +2374,39 @@ mod rack_tests {
         let saved = std::fs::read_to_string(dir.path().join("saved.rbr")).unwrap();
         assert!(saved.contains("active = false"));
     }
+
+    /// An imported AI song (task-232) is a new song: its rack is the default one (bypass, no
+    /// cable) even when the song before had a busy rack on, and nothing is written beside that
+    /// song (no `NAME.rbr`).
+    #[test]
+    fn an_imported_ai_song_resets_the_rack_and_writes_no_rbr_beside_the_old_song() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.rbs");
+        std::fs::copy(diag_song(), &old).unwrap();
+        let mut l = Live::new();
+        l.open(&old);
+        let mut want = busy();
+        want.0.active = true;
+        l.app.master_rack.apply_rack(want.0);
+        l.app.master_rack.set_rack_trims(want.1.clone());
+        l.app.send_rack();
+        assert!(!l.app.master_rack.bypass);
+        assert_ne!(l.app.master_rack.settings, rack_file::default_rack());
+        let answer =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ai_song/acid_loop.orb.json");
+        l.app.ai.answer = std::fs::read_to_string(answer).unwrap();
+        l.app.ai_import();
+        l.calls(2);
+        assert!(l.app.errors.is_empty(), "{:?}", l.app.errors);
+        assert_eq!(l.app.ai.outcome, crate::ai_song::Outcome::Opened);
+        assert!(l.app.doc.path.is_none());
+        assert_eq!(l.app.master_rack.settings, rack_file::default_rack());
+        assert!(l.app.master_rack.bypass);
+        let mut names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["old.rbs"]);
+    }
 }

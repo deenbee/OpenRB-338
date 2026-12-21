@@ -239,6 +239,12 @@ impl App {
         let Some(bytes) = self.ai.pending.take() else {
             return;
         };
+        if self.link.is_none() {
+            // the load needs the player: say so instead of silently opening nothing
+            self.ai.outcome = Outcome::Failed;
+            self.fail("There is no player to open the song in.");
+            return;
+        }
         self.action(|s| match session::open_bytes(&bytes, "the AI song") {
             Ok(opened) => {
                 s.ai.mark_modified = true;
@@ -283,6 +289,11 @@ impl App {
     /// Draws the window when it is open.
     pub fn ai_song_ui(&mut self, ctx: &Context) {
         if !self.ai.open {
+            return;
+        }
+        // Escape closes it, as the other windows (About, File > Info); the text stays
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.ai.open = false;
             return;
         }
         let mut open = true;
