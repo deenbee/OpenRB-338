@@ -1670,6 +1670,11 @@ pub fn window_start_center(panel: Rect) -> Pos2 {
     panel.center() - vec2(WINDOW_LEFT_OF_CENTER, 0.0)
 }
 
+/// The id of the rack's window.
+pub(crate) fn window_id() -> egui::Id {
+    egui::Id::unique("master_rack_window")
+}
+
 /// Shows the window. `panel` is where the main panel is drawn (the window first opens centered
 /// on it, a little to the left). Returns whether a setting changed (the app sends the rack to
 /// the player).
@@ -1699,7 +1704,7 @@ pub fn show(ctx: &egui::Context, rack: &mut MasterRack, panel: Rect) -> bool {
     };
     let width = width_with(column_w);
     let grown = width_with(column::COLUMN_W) - width_with(0.0);
-    let id = egui::Id::unique("master_rack_window");
+    let id = window_id();
     let mut window = egui::Window::new("OpenRB-F38  Master Rack")
         .id(id)
         .open(&mut open)

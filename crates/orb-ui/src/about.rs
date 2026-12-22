@@ -2,7 +2,7 @@
 //! project link in a small centered window. The version string is computed by `build.rs`
 //! (`crate::version`).
 
-use eframe::egui::{self, Context, Key, Modifiers, RichText};
+use eframe::egui::{self, Context, RichText};
 
 use crate::app::{self, App};
 use crate::logo_anim::{self, LOGO_H, LOGO_W};
@@ -77,12 +77,13 @@ impl App {
         self.about_open
     }
 
-    /// Draws the About window when it is open. Escape and the close button close it.
+    /// Draws the About window when it is open. The close button closes it, and Escape when it
+    /// is on top.
     pub fn about_ui(&mut self, ctx: &Context) {
         if !self.about_open {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if crate::escape::take(ctx, self.about_id()) {
             self.about_open = false;
             return;
         }

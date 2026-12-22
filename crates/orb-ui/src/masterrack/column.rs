@@ -14,8 +14,8 @@
 use std::collections::HashMap;
 
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Modifiers, Order, PointerButton,
-    Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
+    self, Align2, Color32, CursorIcon, FontId, Id, LayerId, Order, PointerButton, Pos2, Rect,
+    Sense, Shape, Stroke, StrokeKind, Ui,
     emath::TSTransform,
     epaint::ClippedShape,
     layers::{PaintList, ShapeIdx},
@@ -616,14 +616,15 @@ fn take_from(list: &mut PaintList, first: ShapeIdx, clip: Rect) -> Vec<ClippedSh
 }
 
 /// The module in the hand: its card at the pointer and the line where it goes, and the drop
-/// when the button is let go. Escape lets it go where it was. Returns whether the rack changed.
+/// when the button is let go. Escape lets it go where it was (when the rack is on top). Returns
+/// whether the rack changed.
 pub(super) fn hand_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     let Some(held) = rack.column.held else {
         return false;
     };
     let ctx = ui.ctx().clone();
     ctx.request_repaint();
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::escape::take(&ctx, super::window_id()) {
         rack.column.let_go();
         return false;
     }

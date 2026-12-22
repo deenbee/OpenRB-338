@@ -605,8 +605,8 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   igual, toman el color de la placa de la que salen (`back::audio_color`, la paleta de nueve
   `WIRE_COLORS`, la punta R un poco más oscura) y tienen el grosor entero; los de CV, su paleta
   de ocho y 0,4 del grosor (abajo). Un cable que se sostiene desde una entrada libre se
-  dibuja ya con el color de la salida que tiene debajo del puntero (el que tendrá al soltarlo). Tooltip de un jack de audio: `MIXER IN 2: audio from
-  SPLITTER OUT B`, o que no tiene cable.
+  dibuja ya con el color de la salida que tiene debajo del puntero (el que tendrá al soltarlo).
+  Tooltip de un jack de audio: `MIXER IN 2: audio from SPLITTER OUT B`, o que no tiene cable.
 - **Al reproductor y a disco.** Un cambio de cable de audio es un cambio de
   `RackSettings::patch`: `back_ui` lo devuelve, `send_rack` lo manda al reproductor
   (`RackUpdate::new` compila el plan) y la canción lo guarda en `NOMBRE.rbr` (`[[audio]]`,
@@ -618,11 +618,12 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   orden de `params::refs_of` (MASTER IN 1 jack, STEREO 4, el Mixer 8, LEVEL y PAN de cada
   canal, task-208; ORB-EQ1 tiene 40, los dos de SUB CLEAN primero, `SUB ON` y `SUB CUTOFF`,
   task-235: cuatro filas a 1x, la última con OUTPUT; ORB-LFO2000 sus 19 controles), con la
-  etiqueta corta del registro debajo y al lado una **perilla de trim** chica (−100 a +100 %). Las celdas (64 × 32 puntos) van en filas que se cortan según el ancho de la
-  placa (13 por fila a 1x en la ventana normal). Lo de antes (rejillas, ventanas, nombre, luz
-  BYPASS, etiqueta y jacks de audio) queda en la parte de arriba, de al menos 100 puntos (78 en
-  las placas chicas: MASTER IN, STEREO, Splitter y MASTER OUT; el Mixer, con sus ocho
-  controles, tiene 150, `plate.rs`).
+  etiqueta corta del registro debajo y al lado una **perilla de trim** chica (−100 a +100 %).
+  Las celdas (64 × 32 puntos) van en filas que se cortan según el ancho de la placa (13 por fila
+  a 1x en la ventana normal). Lo de antes (rejillas, ventanas, nombre, luz BYPASS, etiqueta y
+  jacks de audio) queda en la parte de arriba, de al menos 100 puntos (78 en las placas chicas:
+  MASTER IN, STEREO, Splitter y MASTER OUT; el Mixer, con sus ocho controles, tiene 150,
+  `plate.rs`).
 - **Alturas.** Una placa crece donde su franja lo pide: `patch::needed_height(placa, ancho)` =
   el mínimo de arriba + la franja. `rack_ui` se lo pasa a cada placa del frente (dato temporal
   de egui) y `unit_with` le pone esa altura mínima, así **el frente y la parte de atrás tienen
@@ -751,8 +752,9 @@ todos con el rack lleno, se ve oscurecido y no se puede arrastrar; el tooltip di
   cable que haya en la mano, y los trims de todas las copias vuelven a 50 %, salvo los de los
   cables que trae y los que trae el archivo (`apply_rack`, `set_rack_trims`). STORE guarda en la
   lista, para la sesión, el rack entero: copias, ajustes, cables y trims.
-- Escape, o soltar fuera del rack y de la columna, lo deja como estaba. Con el puntero cerca del
-  borde de arriba o de abajo de la vista, el rack se desplaza solo.
+- Escape (con la ventana del rack arriba de las otras), o soltar fuera del rack y de la columna,
+  lo deja como estaba. Escape suelta igual un cable que se sostiene (de audio o CV). Con el
+  puntero cerca del borde de arriba o de abajo de la vista, el rack se desplaza solo.
 - La cabecera, los medidores, MASTER IN y MASTER OUT no se mueven ni se quitan.
 - Con el rack dado vuelta también se inserta desde la columna; mover y quitar se hace por el
   título, en el frente.

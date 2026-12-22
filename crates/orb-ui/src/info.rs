@@ -4,7 +4,7 @@
 //! [`set_field`]): an edit changes the document's song and marks it modified; the other facts
 //! are read-only.
 
-use eframe::egui::{self, Context, Key, Modifiers, RichText};
+use eframe::egui::{self, Context, RichText};
 use orb_cli::info::{SongFacts, last_tick};
 use orb_cli::mods::{Kit, STANDARD};
 use orb_engine::seq::Event as TrackEvent;
@@ -386,12 +386,13 @@ impl App {
     }
 
     /// Draws the info window when it is open; it shows the document of the moment, so it
-    /// follows an open of another song. Escape and the close button close it.
+    /// follows an open of another song. The close button closes it, and Escape when it is on
+    /// top.
     pub fn info_ui(&mut self, ctx: &Context) {
         if !self.info_open {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if crate::escape::take(ctx, self.info_id()) {
             self.info_open = false;
             self.info_shown = None;
             return;

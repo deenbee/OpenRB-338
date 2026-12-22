@@ -1054,8 +1054,15 @@ the window, `App::menu`; the headless panel tests run without it) and the comman
 The Help menu is last in the bar. Its items are the list `HELP_ITEMS` in `menu.rs`, so a new item
 is one more entry.
 
+**Escape and the floating windows** (task-243; `crates/orb-ui/src/escape.rs`). The file browser,
+the unsaved-changes prompt and the error box are modals and take Escape first. Else it goes to
+the topmost window only, the one opened or clicked last: About, File > Info, Keyboard
+Shortcuts, Mods > Info and AI Song close; ORB-TKR in full screen leaves it; the Master Rack lets
+go a module or a cable in the hand. A window on top with no use for Escape (ORB-TKR in a window,
+an idle rack, the editors) leaves it, and the windows below do not get it.
+
 - **Help > Keyboard Shortcuts** (task-105; `crates/orb-ui/src/key_help.rs`). Centered as About is
-  (`App::key_help_serial`); Escape is consumed after the other windows. The text is one table,
+  (`App::key_help_serial`); Escape closes it when it is on top. The text is one table,
   `key_help::groups(is_mac)`: each line carries the binds it stands for (key, Shift state, the
   modes and focused rows it holds in, the `keys::Action` it must give). Two unit tests keep it
   true: every bind is run through `keys::map`, and every (key, Shift, mode, row) for which
@@ -1207,7 +1214,7 @@ is one more entry.
   `mod_opened`.
 - **Mods > Info** (task-106; `crates/orb-ui/src/mod_info.rs`). A centered window "Mod Information"
   (pivot CENTER_CENTER, `default_pos` at the content center, a fresh id per open:
-  `App::mod_info_serial`; Escape is consumed after the other windows' Escape) for the kit that
+  `App::mod_info_serial`; Escape closes it when it is on top) for the kit that
   plays (`doc.kit`): the built-in kit is the embedded `assets/Standard.rbm`. It shows the splash
   (the same texture as the 808's mod window: `App::splash_texture`, `session::splash_image`), the
   INFO chunk (docs/rbm.md 2: name, version as a.b.c or "the app's version", description with its

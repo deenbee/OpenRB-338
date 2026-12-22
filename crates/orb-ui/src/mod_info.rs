@@ -17,7 +17,7 @@
 //! When the physical size does not fit the window, the splash is scaled down to fit and the
 //! window says so ([`splash_width`]).
 
-use eframe::egui::{self, Color32, Context, Key, Modifiers, RichText};
+use eframe::egui::{self, Color32, Context, RichText};
 use orb_cli::mods::{Kit, STANDARD};
 
 use crate::app::App;
@@ -269,13 +269,13 @@ impl App {
         }
     }
 
-    /// Draws the window when it is open: it shows the kit of the moment. Escape and the close
-    /// button close it.
+    /// Draws the window when it is open: it shows the kit of the moment. The close button
+    /// closes it, and Escape when it is on top.
     pub fn mod_info_ui(&mut self, ctx: &Context) {
         if !self.mod_info_open {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if crate::escape::take(ctx, self.mod_info_id()) {
             self.mod_info_open = false;
             self.mod_info_shown = None;
             return;

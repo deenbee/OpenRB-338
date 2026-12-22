@@ -8,7 +8,7 @@
 //! action fails the first, a new or removed binding the second. The menu shortcuts come from
 //! [`crate::shortcuts`], the one definition of them.
 
-use eframe::egui::{self, Color32, Context, Key, KeyboardShortcut, Modifiers, RichText};
+use eframe::egui::{self, Color32, Context, Key, KeyboardShortcut, RichText};
 
 use crate::app::App;
 use crate::keys::{Action, KeyMode};
@@ -530,8 +530,9 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
             rows: vec![
                 row(
                     "Escape",
-                    "Close the Info, About and this window; cancel the browser or the \
-                     unsaved-changes prompt",
+                    "Close the window on top (Info, Mod Information, About, AI Song, this \
+                     one); let go of a module or cable held in the Master Rack; cancel the \
+                     browser or the unsaved-changes prompt",
                     vec![],
                 ),
                 row(
@@ -646,12 +647,13 @@ impl App {
         self.key_help_open
     }
 
-    /// Draws the window when it is open. Escape and the close button close it.
+    /// Draws the window when it is open. The close button closes it, and Escape when it is on
+    /// top.
     pub fn key_help_ui(&mut self, ctx: &Context) {
         if !self.key_help_open {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if crate::escape::take(ctx, self.key_help_id()) {
             self.key_help_open = false;
             return;
         }

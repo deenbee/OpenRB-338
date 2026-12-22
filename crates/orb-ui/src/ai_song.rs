@@ -291,8 +291,8 @@ impl App {
         if !self.ai.open {
             return;
         }
-        // Escape closes it, as the other windows (About, File > Info); the text stays
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        // Escape closes it when it is on top (escape.rs); the text stays
+        if crate::escape::take(ctx, self.ai_song_id()) {
             self.ai.open = false;
             return;
         }

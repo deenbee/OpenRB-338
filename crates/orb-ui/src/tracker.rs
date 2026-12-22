@@ -740,6 +740,11 @@ fn layout(sheet: &Sheet, t: &Tracker, cw: f32) -> (Vec<Col>, Vec<Group>, f32) {
     (cols, groups, x)
 }
 
+/// The id of ORB-TKR's window: the maximized and full-screen one is another window to egui.
+pub(crate) fn window_id(serial: u32, max: bool) -> Id {
+    Id::unique(("orb_tkr", serial, max))
+}
+
 impl App {
     /// Opens ORB-TKR (the View follows the transport: song mode shows the song).
     pub(crate) fn open_tracker(&mut self) {
@@ -865,13 +870,13 @@ impl App {
         let mut open = true;
         let serial = t.serial;
         let was_fullscreen = t.fullscreen;
-        if t.fullscreen && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        if t.fullscreen && crate::escape::take(ctx, window_id(t.serial, true)) {
             t.fullscreen = false;
         }
         let max = t.maximized || t.fullscreen;
         // the maximized window is another window to egui, so the normal one keeps its place
         let window = egui::Window::new("ORB-TKR")
-            .id(Id::unique(("orb_tkr", t.serial, max)))
+            .id(window_id(t.serial, max))
             .open(&mut open)
             .collapsible(!max);
         let window = if max {

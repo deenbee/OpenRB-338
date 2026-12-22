@@ -19,6 +19,7 @@ pub mod document;
 pub mod drum_editor;
 pub mod drum_presets;
 pub mod error_box;
+mod escape;
 pub mod hires;
 pub mod info;
 pub mod key_help;

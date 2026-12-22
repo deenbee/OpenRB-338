@@ -946,11 +946,12 @@ is neutralized. The `--with-format` correction prompt carries the format part on
 
 ## 20. The AI Song window (task-232)
 
-File > AI Song... (the third item, after New and Open...) opens a window (closed by its button or Escape,
-keeping its text), centered at each open, that does what `orb song prompt`,
-`orb song check` and `orb song import` do, for a person who does not use the command line. The code is `crates/orb-ui/src/ai_song.rs`; the
-text it holds lives only while the app runs (`ui.toml` keeps only the visual preferences,
-task-215), and nothing in it writes a `.rbr`.
+File > AI Song... (the third item, after New and Open...) opens a window (closed by the close
+box of its title bar or by Escape, keeping its text), centered at each open, that does what
+`orb song prompt`, `orb song check` and `orb song import` do, for a person who does not use the
+command line. The code is `crates/orb-ui/src/ai_song.rs`; the text it holds lives only while the
+app runs (`ui.toml` keeps only the visual preferences, task-215), and nothing in it writes a
+`.rbr`.
 
 - **Your idea:** a multi-line box (style, tempo, machines, bars, filter sweeps, mood) and the
   check "Start from the open song", which adds the open song, as the panel shows it, exported

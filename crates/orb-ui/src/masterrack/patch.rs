@@ -1041,6 +1041,11 @@ pub(super) fn cables_ui(
     let Some(g) = rack.cv.grab else {
         return false;
     };
+    // Escape lets the cable go where it was, as a module's (when the rack is on top)
+    if crate::escape::take(ui.ctx(), super::window_id()) {
+        rack.cv.grab = None;
+        return false;
+    }
     let at = pointer(ui);
     if g.fixed.is_audio() {
         // a stereo cable: a lead from each jack of the fixed pair, in the color of its output

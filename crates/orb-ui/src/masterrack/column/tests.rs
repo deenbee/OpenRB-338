@@ -1,6 +1,7 @@
 //! The module column and the dragging in a headless egui context: the whole window (`show`)
 //! with real pointer events.
 
+use eframe::egui::{Key, Modifiers};
 use orb_engine::master_rack::params::{self, ParamRef};
 use orb_engine::master_rack::{
     CvMeter, CvOutput, CvSource, MASTER_IN_MIX, RackCvCable, RackSettings,
