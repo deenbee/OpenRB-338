@@ -5,6 +5,7 @@ status: To Do
 assignee:
   - '@pingw33n'
 created_date: '2026-12-22T00:48:43Z'
+updated_date: '2026-12-22T23:56:46Z'
 labels:
   - decision
   - docs
@@ -46,3 +47,9 @@ modules. Only you can decide it, as the owner of the code. Details: docs/third_p
 <!-- AC:BEGIN -->
 - [ ] #1 The license is chosen, and the outcome and its date are in the final summary
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-22, the user: "licencia de kit eso puede usarse gratuito y de codigo abierto". Both options meet that. Still open: whether a module made with the kit may be closed (A, MIT OR Apache-2.0) or must be open (B, GPL).
+<!-- SECTION:NOTES:END -->

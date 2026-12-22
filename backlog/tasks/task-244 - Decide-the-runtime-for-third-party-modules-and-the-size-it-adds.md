@@ -1,11 +1,11 @@
 ---
 id: TASK-244
 title: 'Decide: the runtime for third-party modules, and the size it adds'
-status: To Do
+status: Done
 assignee:
   - '@pingw33n'
 created_date: '2026-12-22T00:46:47Z'
-updated_date: '2026-12-22T23:42:03Z'
+updated_date: '2026-12-22T23:56:45Z'
 labels:
   - decision
   - engine
@@ -70,5 +70,11 @@ Details: docs/third_party_modules.md, section 1.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The runtime is chosen, and the outcome and its date are in the final summary
+- [x] #1 The runtime is chosen, and the outcome and its date are in the final summary
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Decided by the user on 2026-12-22: option A, wasmtime. The user's words: "motor rapido y mas pesado". The added size (about 11.9 MB per program, 7.7 MB more download) is accepted. docs/third_party_modules.md 1.4.
+<!-- SECTION:FINAL_SUMMARY:END -->

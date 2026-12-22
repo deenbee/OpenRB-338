@@ -12,9 +12,9 @@ of 2.3, the folder of 6.1 and the limits of 6.4. The rest is for orb's own devel
 
 - **[U]**: the user's decision (task-217, 2026-12-17, or an earlier one named there).
 - **[D]**: a design decision of this document.
-- **[?]**: waits for a `Decide:` task: the runtime and its size (task-244), the license of the
-  SDK (task-245), the modules folder and how the modules look in the column (task-246). The text
-  describes the recommended option.
+- **[?]**: waits for a `Decide:` task: the license of the SDK (task-245). The text describes the
+  recommended option. The runtime (task-244) and the modules folder (task-246) were decided on
+  2026-12-22.
 
 **Fixed before this document** [U]:
 
@@ -179,7 +179,7 @@ a task of its own connects it, the web version treats every third-party module a
 
 ### 1.4 The choice
 
-**wasmtime, the LTS branch 48.0.x, with Cranelift** [?] (task-244: the size is the user's call).
+**wasmtime, the LTS branch 48.0.x, with Cranelift** [U] (task-244, 2026-12-22).
 
 - It is the only runtime tried that compiles modules on Windows, and takes 1.1 to 2.1 times the time
   of the same code natively. wasmi takes 13 to 22 times: one EQ would be bearable, a rack of them
@@ -1037,7 +1037,7 @@ save is in its controls: ABI 1 has no other state.
 
 ## 6. Where modules live and how they load
 
-### 6.1 The folder [?] (task-246)
+### 6.1 The folder [U] (task-246, 2026-12-22)
 
 `ORB_MODULES_DIR` if set, else the folder `modules` beside `ui.toml` (`settings::default_file`:
 `%APPDATA%\OpenRB-338\modules`, `~/Library/Application Support/OpenRB-338/modules`,
@@ -1070,7 +1070,7 @@ RESCAN repeats step 1. The modules in the rack keep the version they run until t
 the song is opened again. A song opened during the scan waits for it before it calls a module
 missing. Links to folders outside the modules folder are not followed.
 
-### 6.3 In the module column [?] (task-246)
+### 6.3 In the module column [D] (task-246)
 
 After the built-in kinds comes a heading **THIRD PARTY** and one cell per module: the front drawn
 small, the name, the author and the count, dragged like any other.

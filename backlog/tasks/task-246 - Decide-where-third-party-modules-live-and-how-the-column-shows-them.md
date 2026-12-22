@@ -1,10 +1,11 @@
 ---
 id: TASK-246
 title: 'Decide: where third-party modules live and how the column shows them'
-status: To Do
+status: Done
 assignee:
   - '@pingw33n'
 created_date: '2026-12-22T00:49:53Z'
+updated_date: '2026-12-22T23:56:46Z'
 labels:
   - decision
   - ui
@@ -50,5 +51,11 @@ always clear what is ours and what is not. Details: docs/third_party_modules.md,
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The folder, the way to install and the look in the column are chosen, with the date
+- [x] #1 The folder, the way to install and the look in the column are chosen, with the date
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Decided by the user on 2026-12-22. The folder: option 1A, `modules` beside the app's settings; the user's words: "hacer una carpeta para los modulos" and, asked where, "Junto a mis ajustes". Installing by hand (2A) and the limits (4 copies, 24 in all) were part of what was put to the user. The look (3A, a THIRD PARTY heading with the author's name) was told to the user as what would be done unless they said otherwise, and they did not object; it is not a choice in their own words, so ask again if it matters. docs/third_party_modules.md 6.1, 6.3.
+<!-- SECTION:FINAL_SUMMARY:END -->
