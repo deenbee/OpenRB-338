@@ -305,10 +305,11 @@ del rack, una columna lista los tipos de módulo movibles con su nombre y una im
 su frente (en la skin y la textura del rack). Se muestra u oculta con un control; mientras se
 ve, la ventana se ensancha en el ancho de la columna y el rack conserva su tamaño y aspecto.
 Arrastrar un tipo de la columna al rack lo **inserta** entre los dos módulos donde se suelta
-(auto-ruteado, 4); arrastrar un módulo dentro del rack lo **mueve**; arrastrarlo de vuelta a
-la columna, o la acción Remove, lo **quita**. Los fijos no se mueven ni se quitan. La columna
-muestra el límite de copias (4 por tipo, 24 en total, 3.2): un tipo en su límite, o el rack
-lleno, no se puede arrastrar.
+(auto-ruteado, 4); arrastrar un módulo dentro del rack lo **mueve** (también auto-ruteado);
+las **flechas** de la parte de atrás (task-258) lo mueven un lugar **sin tocar ningún cable**;
+arrastrarlo de vuelta a la columna, o la acción Remove, lo **quita**. Los fijos no se mueven ni
+se quitan. La columna muestra el límite de copias (4 por tipo, 24 en total, 3.2): un tipo en su
+límite, o el rack lleno, no se puede arrastrar.
 
 **Implementado (task-207)**: `crates/orb-ui/src/masterrack/plate.rs` (la lista de placas de un
 *patch*, delante y detrás) y `masterrack/column.rs` (la columna y los arrastres); cómo se usa está
@@ -413,10 +414,12 @@ y el test que recorre los campos sigue valiendo. Hasta task-204, task-203 trabaj
 
 ### 3.4 Orden de proceso [D]
 
-- Orden topológico (Kahn) del grafo de audio; entre módulos listos, primero el que está más
-  arriba en el rack. Así el orden es determinista y en el *patch* por defecto es el de hoy.
+- Orden topológico (Kahn) del grafo de audio; entre módulos listos, primero el de menor nodo
+  (tipo y copia, `ModuleRef::node`), no el que está más arriba en el rack (task-258). Así el
+  orden es determinista, en el *patch* por defecto es el de hoy, y mover un módulo sin tocar
+  sus cables da el mismo plan: el reproductor no cambia nada ni atenúa.
 - MASTER IN va primero; METERS y MASTER OUT al final.
-- Un módulo sin cables **corre igual**, en su lugar del orden (su estado y sus medidores siguen
+- Un módulo sin cables **corre igual**, en el orden que le toca (su estado y sus medidores siguen
   vivos; su salida no va a ningún lado).
 - Los `Lfo` corren al empezar cada bloque de control, como hoy (`control_block`), no en el
   orden de audio.
@@ -1061,7 +1064,7 @@ cambios de *patch* (6.6).
 **Implementado como dice el diseño.** `RackSettings { active, banks, patch, cv }` y
 `RackUpdate { settings, plan }` (3.1, 6.2); los límites y errores de 3.2; un cable por entrada
 y por salida, la prueba de ciclo por DFS sobre arreglos fijos (3.3); Kahn con desempate por
-posición en el rack (3.4; un módulo sin cables corre en su lugar); las reglas de insertar,
+nodo (3.4; un módulo sin cables corre igual); las reglas de insertar,
 quitar (curación `X → Y`, y los cables de CV del módulo) y mover de 4, con la regla 4 (el
 cable que cerraría un ciclo se salta y la operación sigue; `Routed::skipped_in/out` lo dice
 para la barra de estado); la latencia `L_out = A + lat` y la llave de cada ORB-ClassComp

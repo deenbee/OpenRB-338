@@ -289,7 +289,7 @@ fn the_plan_runs_in_topological_order() {
     for (s, step) in plan.steps().iter().enumerate().skip(1) {
         assert_eq!(step.inputs[0], Some((s as u8 - 1, 0)));
     }
-    // copies in series, and one without cables: it runs in its place
+    // copies in series, and one without cables: it runs too, in its node's place
     let mut p = RackPatch::empty();
     let a = p.insert(K::Eq, 0).unwrap().module;
     let b = p.insert(K::Eq, 1).unwrap().module;
@@ -299,8 +299,8 @@ fn the_plan_runs_in_topological_order() {
     p.connect(from, to).unwrap();
     assert_eq!(chain(&p), series(&[a, b]));
     let plan = RunPlan::compile(&p).unwrap();
-    assert_eq!(steps(&plan), series(&[a, lone, b]));
-    assert_eq!(plan.steps()[2].inputs[0], None);
+    assert_eq!(steps(&plan), series(&[a, b, lone]));
+    assert_eq!(plan.steps()[3].inputs[0], None);
     assert!(plan.contains(lone));
 }
 

@@ -25,6 +25,7 @@ use orb_engine::master_rack::{
     band_response_db, response_db,
 };
 
+mod arrows;
 mod back;
 mod classcomp;
 mod column;
@@ -187,6 +188,7 @@ pub struct MasterRack {
     plates: Vec<(Plate, Rect)>,
     /// The module column and the module in the hand.
     column: column::Column,
+    arrows: arrows::Arrows,
 }
 
 impl Default for MasterRack {
@@ -218,6 +220,7 @@ impl Default for MasterRack {
             cv: patch::PatchUi::default(),
             plates: Vec::new(),
             column: column::Column::default(),
+            arrows: arrows::Arrows::default(),
         }
     }
 }

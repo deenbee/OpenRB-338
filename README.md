@@ -170,7 +170,8 @@ the machines or their effects.
   otherwise it takes the free ports.
 - **The back of the rack** (Tab, or FLIP RACK): drag from jack to jack to patch audio and CV
   cables. Right-click a jack to disconnect it. Every CV input has a trim knob, and MASTER IN also
-  has the 808 and 909 buses as audio outputs.
+  has the 808 and 909 buses as audio outputs. The small arrows at the top of a module's
+  plate move it up or down and leave its cables where they are.
 - **ORB-METER 9700:** input and output peaks, gain reduction, short-term and momentary loudness
   (LUFS) and phase correlation.
 - **Presets:** factory presets, and `.rbr` files with the whole rack. Saving a song also writes

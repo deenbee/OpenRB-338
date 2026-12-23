@@ -135,6 +135,11 @@ impl Column {
         -std::mem::take(&mut self.toggled) * grown / 2.0
     }
 
+    /// Whether a module is in the hand.
+    pub(super) fn holds(&self) -> bool {
+        self.held.is_some()
+    }
+
     /// Lets the module in the hand go where it was.
     pub(super) fn let_go(&mut self) {
         self.held = None;
@@ -214,6 +219,19 @@ impl MasterRack {
         self.cv.grab = Some(super::patch::grab(&self.settings, jack));
     }
 
+    /// Where on the screen `m`'s title handle (on the front) or its arrow (on the back, `up`
+    /// or down) was last drawn.
+    pub(crate) fn module_widget(ctx: &egui::Context, m: ModuleRef, arrow: Option<bool>) -> Pos2 {
+        let id = match arrow {
+            Some(up) => super::arrows::arrow_id(m, up),
+            None => Id::unique(("master_rack_module", m)),
+        };
+        let r = ctx.read_response(id).expect("the widget is drawn");
+        let c = r.rect.center();
+        ctx.layer_transform_to_global(r.layer_id)
+            .map_or(c, |t| t * c)
+    }
+
     /// Whether a module or a cable end (CV or audio) is in the hand.
     pub(crate) fn holding(&self) -> bool {
         self.column.held.is_some() || self.cv.grab.is_some()
@@ -245,6 +263,24 @@ impl MasterRack {
         }
         let done = self.settings.move_to(m, pos);
         self.routed(done)
+    }
+
+    /// Moves `m` to `pos` from the top and leaves every cable where it is (the arrows on the
+    /// back).
+    pub(super) fn reorder_module(&mut self, m: ModuleRef, pos: usize) -> bool {
+        if self.settings.patch.position(m) == Some(pos) {
+            return false;
+        }
+        match self.settings.reorder(m, pos) {
+            Ok(()) => {
+                self.selected_preset = CUSTOM;
+                true
+            }
+            Err(e) => {
+                self.notice = Some(format!("{}: {e}", module_name(m)));
+                false
+            }
+        }
     }
 
     /// Takes `m` out of the rack, with its CV cables and their trims.

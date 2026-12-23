@@ -1051,6 +1051,11 @@ impl Audio {
         &mut self.current
     }
 
+    /// The Master Rack the callback runs (for tests and diagnostics).
+    pub fn master_rack(&self) -> &MasterRack {
+        &self.master_rack
+    }
+
     /// The preview player's state: its position in frames while it plays, `None` when it does
     /// not (for tests and diagnostics).
     pub fn preview_position(&self) -> Option<usize> {

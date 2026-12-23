@@ -368,6 +368,15 @@ impl RackPatch {
         Ok(self.auto_route(m))
     }
 
+    /// Puts `m` at position `pos` from the top (its index after the move, clamped) and touches
+    /// no cable: only its place in the rack changes, so what is heard does not (task-258).
+    pub fn reorder(&mut self, m: ModuleRef, pos: usize) -> Result<(), PatchError> {
+        self.check_movable(m)?;
+        self.unplace(m);
+        self.place(m, pos);
+        Ok(())
+    }
+
     /// Takes `m` out of the rack: its audio cables come off and the output that fed it is
     /// cabled to the input it fed (healing the gap). Its CV cables are the settings'
     /// ([`RackSettings::remove`]).
@@ -570,12 +579,13 @@ impl Default for RunPlan {
 
 impl RunPlan {
     /// Orders the patch's audio modules topologically (Kahn): of the modules ready, the one
-    /// highest in the rack first, so MASTER IN runs first, MASTER OUT last, and a series chain
-    /// runs top to bottom (docs/modular_rack.md 3.4). A module without cables runs in its
-    /// place. Checks again what the patch's operations refuse: a cycle, a cable from a port
-    /// that is not there.
+    /// with the lowest [`ModuleRef::node`] first, MASTER IN before them all and MASTER OUT
+    /// after, so a series chain runs from MASTER IN to MASTER OUT and the plan does not depend
+    /// on where the modules are in the rack (task-258, docs/modular_rack.md 3.4). A module
+    /// without cables runs too. Checks again what the patch's operations refuse: a cycle, a cable
+    /// from a port that is not there.
     pub fn compile(patch: &RackPatch) -> Result<RunPlan, PatchError> {
-        // the nodes with audio, by rack position: MASTER IN, the movables, MASTER OUT
+        // the nodes with audio: MASTER IN, the movables by node, MASTER OUT
         let mut nodes = [ModuleRef::MASTER_IN; MAX_STEPS];
         let mut count = 1;
         for &m in patch.modules() {
@@ -584,6 +594,7 @@ impl RunPlan {
                 count += 1;
             }
         }
+        nodes[1..count].sort_unstable_by_key(|m| m.node());
         nodes[count] = ModuleRef::MASTER_OUT;
         count += 1;
         let mut occupied = 1u64 << ModuleRef::MASTER_IN.node() | 1 << ModuleRef::MASTER_OUT.node();
@@ -738,6 +749,11 @@ impl RackSettings {
     /// [`RackPatch::move_to`]: the CV cables stay.
     pub fn move_to(&mut self, m: ModuleRef, pos: usize) -> Result<Routed, PatchError> {
         self.patch.move_to(m, pos)
+    }
+
+    /// [`RackPatch::reorder`].
+    pub fn reorder(&mut self, m: ModuleRef, pos: usize) -> Result<(), PatchError> {
+        self.patch.reorder(m, pos)
     }
 
     /// [`RackPatch::remove`], and the CV cables of `m` come off: those into the controls of

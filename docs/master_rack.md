@@ -756,10 +756,34 @@ todos con el rack lleno, se ve oscurecido y no se puede arrastrar; el tooltip di
   lo deja como estaba. Escape suelta igual un cable que se sostiene (de audio o CV). Con el
   puntero cerca del borde de arriba o de abajo de la vista, el rack se desplaza solo.
 - La cabecera, los medidores, MASTER IN y MASTER OUT no se mueven ni se quitan.
-- Con el rack dado vuelta también se inserta desde la columna; mover y quitar se hace por el
-  título, en el frente.
+- Con el rack dado vuelta también se inserta desde la columna; quitar se hace por el título, en
+  el frente, y mover por el título o por las flechas de atrás (abajo).
 - Si el auto-ruteo salta un cable porque cerraría un ciclo, o una operación no se puede hacer, lo
   dice la barra de estado de la app.
+
+**Mover con las flechas de atrás** (task-258, `masterrack/arrows.rs`): con el rack dado vuelta,
+cada módulo movible tiene dos flechas pequeñas, arriba y abajo, centradas en la franja del borde
+superior de su placa (la única libre de jacks, rótulos, trims y placas de serie en todos los
+tipos; se dibujan sobre los cables). Un clic mueve el módulo un lugar.
+- **No toca ningún cable** (pedido del usuario, 2026-12-22: los cables siguen siempre en su
+  módulo salvo que el usuario los cambie). Quedan iguales los de audio (automáticos o puestos a
+  mano), los de CV, los trims y los ajustes: solo cambia el orden en el rack
+  (`RackSettings::reorder`). Arrastrar por el título, en cambio, rehace los de audio.
+- **El sonido es el mismo**, muestra por muestra, y no hay corte: el plan compilado no depende
+  del lugar de los módulos (entre los que están listos corre primero el de menor nodo, tipo y
+  copia; `docs/modular_rack.md` 3.4), también con caminos en paralelo (splitter, mixer). El
+  reproductor recibe el mismo plan y no hace ningún fundido (test
+  `a_reorder_leaves_the_audio_as_it_was`).
+- El `.rbr` guarda el orden en `rack` y los cables en `[[audio]]`, que se escribe siempre: un
+  rack cuyos cables no siguen su orden se carga igual.
+- La flecha de arriba del primer módulo y la de abajo del último están apagadas; la cabecera,
+  los medidores, MASTER IN y MASTER OUT no tienen. Con un cable o un módulo en la mano no se
+  encienden ni hacen nada.
+- **La vista sigue al módulo**: el rack se desplaza lo que mide la placa que pasó, así la misma
+  flecha queda bajo el puntero. Si el desplazamiento no alcanza (arriba o abajo de todo) y bajo
+  el puntero queda la flecha de otro módulo, no hace nada hasta que el puntero se mueva (o gire
+  la rueda).
+- El preset pasa a Custom y el cambio va al reproductor como los demás.
 
 Cada cambio va al reproductor como cualquier perilla (`show` → `send_rack` → `Player::set_rack`,
 que compila el plan en el hilo de la UI) y la exportación usa el mismo `RackSettings`. Un preset

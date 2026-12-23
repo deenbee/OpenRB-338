@@ -212,15 +212,15 @@ fn the_plan_runs_parallel_paths_in_topological_order() {
     let steps: Vec<_> = plan.steps().iter().map(|s| s.module).collect();
     assert_eq!(
         steps,
-        [ModuleRef::MASTER_IN, sp, st, eq, mx, ModuleRef::MASTER_OUT]
+        [ModuleRef::MASTER_IN, sp, eq, st, mx, ModuleRef::MASTER_OUT]
     );
     let s = plan.steps();
     assert_eq!(s[1].inputs[0], Some((0, MASTER_IN_MIX)));
-    // STEREO from the splitter's `out_b`, ORB-EQ1 from its `out_a`
-    assert_eq!(s[2].inputs[0], Some((1, SPLITTER_OUT_B)));
-    assert_eq!(s[3].inputs[0], Some((1, SPLITTER_OUT_A)));
+    // ORB-EQ1 from the splitter's `out_a`, STEREO from its `out_b`
+    assert_eq!(s[2].inputs[0], Some((1, SPLITTER_OUT_A)));
+    assert_eq!(s[3].inputs[0], Some((1, SPLITTER_OUT_B)));
     // the mixer: `in1` from ORB-EQ1, `in2` from STEREO, `in3` and `in4` silent
-    assert_eq!(s[4].inputs, [Some((3, 0)), Some((2, 0)), None, None]);
+    assert_eq!(s[4].inputs, [Some((2, 0)), Some((3, 0)), None, None]);
     assert_eq!(s[5].inputs[0], Some((4, 0)));
     // each output its own buffer: MASTER IN 3, the splitter 2
     let bases: Vec<u8> = s.iter().map(|s| s.out_base).collect();
@@ -555,4 +555,99 @@ fn the_worked_example_of_the_design() {
     same_bits("export, left", &el, &live_l[256..]);
     same_bits("export, right", &er, &live_r[256..]);
     assert!(el.iter().any(|&x| x != 0.0));
+}
+
+// ---------------------------------------------------------------------------------------------
+// A move that keeps the cables (task-258)
+
+/// Two parallel paths of different latency into the mixer, a serial tail and a module without
+/// cables.
+fn parallel_rack() -> (RackSettings, [ModuleRef; 2]) {
+    let mut p = RackPatch::empty();
+    let sp = p.insert(K::Splitter, 0).unwrap().module;
+    let mx = p.insert(K::Mixer, 1).unwrap().module;
+    let lim = p.insert(K::Limiter, 1).unwrap().module;
+    let sat = ModuleRef::new(K::Saturation, 0);
+    p.place_unrouted(sat).unwrap();
+    p.connect(sp.output(SPLITTER_OUT_B), sat.input(0)).unwrap();
+    p.connect(sat.output(0), mx.input(1)).unwrap();
+    p.place_unrouted(ModuleRef::new(K::Eq, 0)).unwrap();
+    let mut bank = quiet_bank();
+    bank.limiter.enabled = true;
+    bank.saturation.enabled = true;
+    bank.eq.enabled = true;
+    (settings(p, bank), [lim, sat])
+}
+
+/// The cables of `p`.
+fn cables(p: &RackPatch) -> Vec<(PortRef, PortRef)> {
+    p.cables().collect()
+}
+
+#[test]
+fn a_reorder_changes_the_order_and_no_cable() {
+    let (s, [_, sat]) = parallel_rack();
+    let mut moved = s;
+    moved.reorder(sat, 0).unwrap();
+    assert_eq!(moved.patch.position(sat), Some(0));
+    assert_eq!(moved.patch.len(), s.patch.len());
+    assert_eq!(cables(&moved.patch), cables(&s.patch));
+    assert_eq!(moved.cv, s.cv);
+    moved.reorder(sat, 99).unwrap();
+    assert_eq!(moved.patch.position(sat), Some(s.patch.len() - 1));
+    assert!(moved.reorder(ModuleRef::MASTER_OUT, 0).is_err());
+    assert!(moved.reorder(ModuleRef::new(K::Vinyl, 0), 0).is_err());
+    // a chain in series keeps its plan, so the player swaps nothing
+    let chain = RackSettings::default();
+    let mut moved = chain;
+    moved.reorder(ModuleRef::new(K::Eq, 0), 5).unwrap();
+    let plan = |s: &RackSettings| RunPlan::compile(&s.patch).unwrap();
+    assert_eq!(plan(&moved), plan(&chain));
+}
+
+/// A reorder of parallel paths compiles to the same plan, so the player swaps nothing and not
+/// a sample differs, from the start or moved while playing.
+#[test]
+fn a_reorder_leaves_the_audio_as_it_was() {
+    let (s, [lim, sat]) = parallel_rack();
+    let n = 8_192;
+    let (l, r, k) = program(n);
+    let at = 4_096;
+    let input = [&l[..], &r[..], &k[..], &k[..]];
+    let head = [&l[..at], &r[..at], &k[..at], &k[..at]];
+    let tail = [&l[at..], &r[at..], &k[at..], &k[at..]];
+    let mut still = MasterRack::with_settings(s).unwrap();
+    let (el, er) = run(&mut still, input, 333);
+    assert!(el.iter().any(|&x| x != 0.0), "it sounds");
+    for (first, second) in [(0, 4), (4, 0), (1, 3), (99, 0)] {
+        let mut moved = s;
+        moved.reorder(sat, first).unwrap();
+        moved.reorder(lim, second).unwrap();
+        assert_ne!(moved.patch, s.patch);
+        assert_eq!(cables(&moved.patch), cables(&s.patch));
+        let update = RackUpdate::new(moved).unwrap();
+        assert_eq!(update.plan, *still.plan(), "{first} {second}");
+
+        let mut fresh = MasterRack::with_settings(moved).unwrap();
+        assert_eq!(fresh.latency_samples(), still.latency_samples());
+        let (bl, br) = run(&mut fresh, input, 333);
+        same_bits("moved from the start, left", &bl, &el);
+        same_bits("moved from the start, right", &br, &er);
+
+        let mut live = MasterRack::with_settings(s).unwrap();
+        let (mut ll, mut lr) = run(&mut live, head, 333);
+        live.update(&update);
+        assert!(!live.swap_pending(), "no duck");
+        let (tl, tr) = run(&mut live, tail, 333);
+        ll.extend(tl);
+        lr.extend(tr);
+        // the calls of the two halves fall elsewhere than one run's: compare with those
+        let mut whole = MasterRack::with_settings(s).unwrap();
+        let (mut wl, mut wr) = run(&mut whole, head, 333);
+        let (tl, tr) = run(&mut whole, tail, 333);
+        wl.extend(tl);
+        wr.extend(tr);
+        same_bits("moved while playing, left", &ll, &wl);
+        same_bits("moved while playing, right", &lr, &wr);
+    }
 }

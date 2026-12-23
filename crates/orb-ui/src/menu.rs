@@ -2219,6 +2219,91 @@ mod rack_tests {
             .join("../../tests/songs/diag/songs/303_saw_lowcut.rbs")
     }
 
+    impl Live {
+        /// A frame on a screen with room for the rack's window, with `events`, then an engine
+        /// call, which takes what the frame sent.
+        fn rack_frame(&mut self, events: Vec<egui::Event>) {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let app = &mut self.app;
+            let mut out = self.ctx.run_ui(input, |ui| app.show(ui));
+            out.textures_delta.clear();
+            let mut audio = vec![0i16; 2 * orb_player::CALL_FRAMES];
+            self.audio.render_i16(&mut audio);
+        }
+
+        /// Presses at `from`, moves to `to` and lets go; a click when they are the same.
+        fn pointer(&mut self, from: egui::Pos2, to: egui::Pos2) {
+            let through = if from == to {
+                from
+            } else {
+                from + egui::vec2(0.0, 12.0)
+            };
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            for events in [
+                vec![egui::Event::PointerMoved(from)],
+                vec![button(from, true)],
+                vec![egui::Event::PointerMoved(through)],
+                vec![egui::Event::PointerMoved(to)],
+                vec![button(to, false)],
+                vec![],
+                vec![],
+            ] {
+                self.rack_frame(events);
+            }
+        }
+    }
+
+    /// A click on a back arrow reaches the player as the front's drag does, and leaves the
+    /// song's modified mark as that does (task-258).
+    #[test]
+    fn an_arrow_reaches_the_player_as_a_drag_does() {
+        let eq = ModuleRef::new(ModuleKind::Eq, 0);
+        let mut marks = vec![];
+        for arrow in [false, true] {
+            let mut l = Live::new();
+            l.open(&diag_song());
+            l.app.master_rack.open = true;
+            if arrow {
+                l.app.master_rack.flip();
+            }
+            for _ in 0..40 {
+                l.rack_frame(vec![]);
+            }
+            let before = l.audio.master_rack().settings.patch;
+            assert_eq!(before, l.app.master_rack.settings.patch);
+            assert!(!l.app.doc.modified);
+            let at = |l: &Live, m, a| crate::masterrack::MasterRack::module_widget(&l.ctx, m, a);
+            if arrow {
+                let p = at(&l, eq, Some(true));
+                l.pointer(p, p);
+            } else {
+                // by its title, above ORB-LFO2000
+                let lfo = ModuleRef::new(ModuleKind::Lfo, 0);
+                let (from, to) = (at(&l, eq, None), at(&l, lfo, None));
+                l.pointer(from, to);
+            }
+            let patch = l.app.master_rack.settings.patch;
+            assert_eq!(patch.position(eq), Some(0), "arrow {arrow}");
+            assert_eq!(l.audio.master_rack().settings.patch, patch, "arrow {arrow}");
+            // Custom: no preset's number
+            assert_eq!(l.app.master_rack.selected_preset, usize::MAX);
+            marks.push(l.app.doc.modified);
+        }
+        assert_eq!(marks[0], marks[1], "marked as a drag marks it");
+    }
+
     /// A busy modular rack saved with the song comes back when the song is opened again; the
     /// same through Save and Load `.rbr`; File > New and a song without a `.rbr` after it give
     /// the default rack; the export renders the modular patch, as the engine does.

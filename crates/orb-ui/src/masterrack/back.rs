@@ -7,7 +7,7 @@
 //! modules as they are cabled, and MASTER OUT back to the audio output and to the meters. The
 //! patch's audio cables are patched by hand like the CV cables (`patch.rs`, task-208); the
 //! fixed ones are not. The cables hang on a curve that sags with their length and sway a
-//! little.
+//! little. Every movable module has two small arrows to move it up or down (`arrows.rs`).
 //!
 //! Under the audio part each plate has its CV INPUT strip, and ORB-LFO2000's plate its CV
 //! outputs; the CV cables between them are patched by hand (`patch.rs`, task-196). The plates
@@ -21,6 +21,7 @@ use orb_engine::master_rack::{
     SPLITTER_OUT_A, SPLITTER_OUT_B,
 };
 
+use super::arrows;
 use super::patch::Jack;
 use super::plate::{Plate, plates};
 use super::{
@@ -320,6 +321,8 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     }
     // the CV cables over the audio ones, each a little out of step with the others
     changed |= patch::cables_ui(ui, rack, |slot| swing(0.7 + slot as f32 * 1.1));
+    // over the cables, so that one crossing a plate hides no arrow
+    changed |= arrows::arrows_ui(ui, rack, &plates);
     ui.ctx().request_repaint();
     changed
 }

@@ -7,11 +7,13 @@ use orb_engine::master_rack::{
     CvMeter, CvOutput, CvSource, MASTER_IN_MIX, RackCvCable, RackSettings,
 };
 
+use super::super::arrows::arrow_id;
 use super::super::plate::plates;
 use super::super::tests::{texts, textured};
 use super::super::{RackTrims, fmt_db, patch, show};
 use super::*;
 use crate::art;
+use crate::rack_file;
 use crate::settings::RackTexture;
 
 /// A screen tall enough for the whole rack at 1.5x, with room at its left for the column.
@@ -948,4 +950,310 @@ fn column_cost() {
             );
         }
     }
+}
+
+// ---- the arrows on the back (task-258) ------------------------------------------------------
+
+/// The window turned to its back.
+fn back(zoom: f32, texture: RackTexture) -> Win {
+    let mut w = Win::new(zoom, texture);
+    w.rack.flip();
+    w.frames(3);
+    w
+}
+
+impl Win {
+    /// The arrow of `m` on the screen, if it is drawn.
+    fn arrow(&self, m: ModuleRef, up: bool) -> Option<Rect> {
+        let r = self.ctx.read_response(arrow_id(m, up))?;
+        let t = self.ctx.layer_transform_to_global(r.layer_id);
+        Some(t.map_or(r.rect, |t| t * r.rect))
+    }
+
+    /// Where the arrow of `m` is.
+    fn arrow_at(&self, m: ModuleRef, up: bool) -> Pos2 {
+        self.arrow(m, up).expect("the arrow is drawn").center()
+    }
+
+    /// The number of shapes drawn in `r` in the color of a lit arrow.
+    fn lit(&self, r: Rect) -> usize {
+        self.shapes
+            .iter()
+            .filter(|c| {
+                let amber = match &c.shape {
+                    egui::Shape::Path(p) => p.fill == AMBER,
+                    egui::Shape::Rect(s) => s.stroke.color == AMBER,
+                    _ => false,
+                };
+                amber && r.expand(1.0).contains_rect(c.shape.visual_bounding_rect())
+            })
+            .count()
+    }
+}
+
+/// Every circle and filled rectangle of `shapes` smaller than a plate, and every text: what the
+/// arrows must not cover.
+fn furniture(shapes: &[egui::epaint::ClippedShape]) -> Vec<Rect> {
+    let mut v: Vec<Rect> = texts(shapes)
+        .iter()
+        .map(|t| t.galley.rect.translate(t.pos.to_vec2()))
+        .collect();
+    fn walk(s: &egui::Shape, v: &mut Vec<Rect>) {
+        match s {
+            egui::Shape::Vec(s) => s.iter().for_each(|s| walk(s, v)),
+            egui::Shape::Circle(c) => v.push(s.visual_bounding_rect().shrink(c.stroke.width)),
+            egui::Shape::Rect(r) if r.fill == back_sticker() => v.push(r.rect),
+            _ => {}
+        }
+    }
+    shapes.iter().for_each(|c| walk(&c.shape, &mut v));
+    v
+}
+
+fn back_sticker() -> Color32 {
+    Color32::from_rgb(0xd8, 0xd2, 0xc0)
+}
+
+/// A rack with every kind of module, and two ORB-EQ1.
+fn every_kind_on_its_back(zoom: f32, texture: RackTexture) -> Win {
+    let mut w = back(zoom, texture);
+    for kind in [ModuleKind::Splitter, ModuleKind::Mixer, ModuleKind::Eq] {
+        assert!(w.rack.insert_module(kind, 3));
+    }
+    w.frames(3);
+    w
+}
+
+/// AC #1: every module's back has its two arrows, small and centered at the top edge, over no
+/// text, jack, screw, sticker or trim, at every skin and zoom; the fixed plates have none.
+#[test]
+fn every_module_has_its_arrows_clear_of_the_rest() {
+    let _look = art::LookGuard::take();
+    for texture in [RackTexture::Off, RackTexture::Grain, RackTexture::Desk] {
+        for zoom in [0.75, 1.0, 1.5] {
+            let w = every_kind_on_its_back(zoom, texture);
+            let furniture = furniture(&w.shapes);
+            assert!(furniture.len() > 200, "the back is drawn");
+            let mut kinds = vec![];
+            let mut arrows = 0;
+            for m in w.modules() {
+                kinds.push(m.kind);
+                let plate = w.plate(Plate::Module(m));
+                let up = w.arrow(m, true).expect("up");
+                let down = w.arrow(m, false).expect("down");
+                let both = up.union(down);
+                let run = format!("{texture:?} {zoom} {m:?} {both:?}");
+                assert!((both.center().x - plate.center().x).abs() < 1.0, "{run}");
+                assert!(up.right() < down.left(), "{run}");
+                assert!(plate.contains_rect(both), "{run}");
+                assert!(both.top() - plate.top() < 3.0 * zoom, "{run}");
+                assert!(
+                    both.height() < 12.0 * zoom && both.width() < 52.0 * zoom,
+                    "{run}"
+                );
+                for f in &furniture {
+                    // the arrows' own rectangles have another fill
+                    assert!(!f.intersects(both), "{run} covers {f:?}");
+                }
+                for &(p, r) in &w.rack.plates {
+                    // the CV strips, where the trims are
+                    let strip = w.rack.column.to_window * patch::strip_rect(p, r);
+                    assert!(!strip.intersects(both), "{run} {p:?}");
+                    for id in patch::plate_inputs(p) {
+                        let at = w.rack.cv.pos(patch::Jack::In(id)).expect("a jack");
+                        let at = w.rack.column.to_window * at;
+                        assert!(both.distance_to_pos(at) > 15.0 * zoom, "{run} {r:?}");
+                    }
+                }
+                arrows += 2;
+            }
+            for kind in ModuleKind::MOVABLE {
+                assert!(kinds.contains(&kind), "{kind:?}");
+            }
+            assert_eq!(arrows, 2 * w.rack.settings.patch.len());
+            for fixed in [ModuleRef::MASTER_IN, ModuleRef::MASTER_OUT] {
+                assert!(w.arrow(fixed, true).is_none() && w.arrow(fixed, false).is_none());
+            }
+        }
+    }
+}
+
+/// The front has no arrows.
+#[test]
+fn the_front_has_no_arrows() {
+    let w = Win::new(1.0, RackTexture::Off);
+    for m in w.modules() {
+        assert!(w.arrow(m, true).is_none() && w.arrow(m, false).is_none());
+    }
+}
+
+/// AC #2: a click moves the module exactly one place and touches no cable, setting or trim;
+/// the preset is Custom and the player gets it. The arrows are painted over the cables.
+#[test]
+fn an_arrow_moves_its_module_one_place() {
+    for zoom in [0.75, 1.0, 1.5] {
+        let mut w = back(zoom, RackTexture::Off);
+        let m = eq(0);
+        w.rack.settings.banks[0].eq.output_db = 3.0;
+        let cable = RackCvCable {
+            from: CvOutput::SUM.into(),
+            to: param("eq.band3.freq"),
+            trim: 0.9,
+        };
+        w.rack.settings.cv.plug(cable).unwrap();
+        // a cable patched by hand, too
+        let limiter = ModuleRef::new(ModuleKind::Limiter, 0);
+        let patch = &mut w.rack.settings.patch;
+        patch.disconnect(m.input(0)).unwrap();
+        patch.disconnect_output(ModuleRef::MASTER_IN.output(MASTER_IN_MIX));
+        patch.disconnect(limiter.input(0)).unwrap();
+        let mix = ModuleRef::MASTER_IN.output(MASTER_IN_MIX);
+        patch.connect(mix, limiter.input(0)).unwrap();
+        let cables: Vec<_> = patch.cables().collect();
+        w.rack.selected_preset = 0;
+        w.frames(2);
+        let last_cable = w
+            .shapes
+            .iter()
+            .rposition(|c| matches!(c.shape, egui::Shape::CubicBezier(_)))
+            .expect("cables");
+        let arrow = w.arrow(m, false).unwrap();
+        let first_arrow = w
+            .shapes
+            .iter()
+            .position(|c| {
+                matches!(c.shape, egui::Shape::Path(_))
+                    && arrow.contains_rect(c.shape.visual_bounding_rect())
+            })
+            .expect("the arrow's triangle");
+        assert!(first_arrow > last_cable, "over the cables");
+
+        let at = w.modules().iter().position(|&x| x == m).unwrap();
+        for (up, to) in [(false, at + 1), (true, at)] {
+            let mut modules = w.modules();
+            modules.retain(|&x| x != m);
+            modules.insert(to, m);
+            let before = w.rack.settings;
+            let point = w.arrow_at(m, up);
+            assert!(w.click(point, PointerButton::Primary), "zoom {zoom}");
+            assert_eq!(w.modules(), modules, "zoom {zoom} up {up}");
+            assert_eq!(w.rack.settings.patch.cables().collect::<Vec<_>>(), cables);
+            assert_eq!(w.rack.settings.cv, before.cv);
+            assert_eq!(w.rack.settings.banks, before.banks);
+            assert!(w.rack.notice.is_none());
+            // saved and loaded: the cables are written, not taken from the new order
+            let text = rack_file::to_text_rack(&w.rack.settings, w.rack.rack_trims());
+            let (read, _, report) = rack_file::from_text_rack(&text).unwrap();
+            assert_eq!(report, rack_file::CableReport::default());
+            assert_eq!(read.patch, w.rack.settings.patch, "zoom {zoom} up {up}");
+            assert_eq!(read.cv, w.rack.settings.cv);
+            assert_eq!(w.rack.settings.banks[0].eq.output_db, 3.0);
+            assert_eq!(w.rack.settings.cv.cables().count(), 1);
+            assert_eq!(w.rack.selected_preset, CUSTOM);
+            w.frames(2);
+        }
+    }
+}
+
+/// AC #3: the first up arrow and the last down arrow do nothing.
+#[test]
+fn the_end_arrows_do_nothing() {
+    let mut w = back(1.0, RackTexture::Off);
+    let m = w.modules();
+    let before = w.rack.settings;
+    for (m, up) in [(m[0], true), (m[m.len() - 1], false)] {
+        let at = w.arrow_at(m, up);
+        assert!(!w.click(at, PointerButton::Primary), "{m:?}");
+        assert_eq!(w.rack.settings, before);
+        assert_eq!(w.lit(w.arrow(m, up).unwrap()), 0, "it does not light");
+    }
+}
+
+/// AC #3: with a cable or a module in the hand the arrows neither light nor move anything.
+#[test]
+fn the_arrows_are_off_while_something_is_held() {
+    let mut w = back(1.0, RackTexture::Off);
+    let m = eq(0);
+    let arrow = w.arrow(m, false).unwrap();
+    let at = arrow.center();
+    w.frame(vec![egui::Event::PointerMoved(at)]);
+    w.frame(vec![]);
+    assert_eq!(
+        w.lit(arrow),
+        2,
+        "lit under the pointer: its edge and its triangle"
+    );
+
+    // a cable end dragged over the arrow and let go there
+    let jack = patch::Jack::Out(CvSource::from_index(0).unwrap());
+    let from = w.rack.column.to_window * w.rack.cv.pos(jack).unwrap();
+    let before = w.rack.settings;
+    assert!(!w.pick(from, at));
+    assert!(w.rack.cv.grab.is_some(), "in the hand");
+    assert_eq!(w.lit(arrow), 0);
+    assert!(!w.frame(vec![Win::button(at, PointerButton::Primary, false)]));
+    w.frames(2);
+    assert_eq!(w.rack.settings, before);
+
+    // a module in the hand
+    w.frame(vec![Win::button(at, PointerButton::Primary, true)]);
+    w.rack.take_in_hand(m);
+    w.rack.cv.grab = None;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert!(w.rack.column.holds());
+    assert_eq!(w.lit(arrow), 0);
+}
+
+/// AC #4: clicks without moving the pointer keep moving the same module, the view following it.
+#[test]
+fn repeated_clicks_keep_moving_the_same_module() {
+    for zoom in [1.0, 1.5] {
+        let mut w = back(zoom, RackTexture::Off);
+        // the window short, so the rack scrolls
+        let r = w.rect();
+        let edge = pos2(r.center().x, r.bottom());
+        w.drag(edge, pos2(edge.x, r.top() + 900.0));
+        w.frames(3);
+        let m = w.modules()[0];
+        let top = w.plate(Plate::Header).top();
+        for (up, places) in [(false, [1, 2, 3]), (true, [2, 1, 0])] {
+            let at = w.arrow_at(m, up);
+            assert!(w.rack.column.view.contains(at), "zoom {zoom}: {at:?}");
+            for to in places {
+                assert!(w.click(at, PointerButton::Primary), "zoom {zoom} {to}");
+                assert_eq!(w.modules()[to], m, "zoom {zoom}");
+                w.frames(2);
+                let now = w.arrow_at(m, up);
+                assert!((now - at).length() < 2.0, "zoom {zoom}: {now:?} was {at:?}");
+            }
+        }
+        assert!(
+            (w.plate(Plate::Header).top() - top).abs() < 3.0,
+            "back again"
+        );
+    }
+}
+
+/// Where the rack cannot scroll, another module's arrow ends up under the pointer: it does
+/// nothing until the pointer moves.
+#[test]
+fn a_click_at_the_same_spot_never_moves_another_module() {
+    let mut w = back(1.0, RackTexture::Off);
+    let (first, second) = (w.modules()[0], w.modules()[1]);
+    let at = w.arrow_at(first, false);
+    assert!(w.click(at, PointerButton::Primary));
+    w.frames(2);
+    assert_eq!(w.modules()[..2], [second, first]);
+    assert!(
+        w.arrow(second, false).unwrap().contains(at),
+        "the other's arrow is there"
+    );
+    let before = w.rack.settings;
+    assert!(!w.click(at, PointerButton::Primary));
+    assert_eq!(w.rack.settings, before);
+    // moved away and back
+    w.frame(vec![egui::Event::PointerMoved(at + vec2(40.0, 40.0))]);
+    assert!(w.click(at, PointerButton::Primary));
+    assert_eq!(w.modules()[..2], [first, second]);
 }
