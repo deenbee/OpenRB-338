@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-12-22T00:53:04Z'
-updated_date: '2026-12-22T01:25:30Z'
+updated_date: '2026-12-23T00:13:25Z'
 labels:
   - tools
   - docs
@@ -47,4 +47,11 @@ clears lazily because orb_reset has fuel for about 2 MB of clearing.
 - [ ] #4 orb_module.h compiles as C, and its sizes and offsets are checked against the Rust layout
 - [ ] #5 cargo test of a module runs natively with test::Host, and CI builds and checks the example
 - [ ] #6 The license decided in task-245 is in the three pieces and in the README
+- [ ] #7 A second, minimal example without panel.svg, parts or own knobs builds, and shows that a module needs no drawing
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The user, 2026-12-22: "si el modulo tiene skin propio se usa ese, en caso que el modulo no tenga skin se usan los predeterminados funcional con el boton de alternar skins" and "al igual que los knobs se usan knobs predeterminados en caso que el modulo no tenga knobs propietarios del mismo". docs/third_party_modules.md 7.1 has the rule: panel.svg and the knobs own art are optional and independent of each other.
+<!-- SECTION:NOTES:END -->

@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-12-22T00:52:52Z'
-updated_date: '2026-12-22T23:42:05Z'
+updated_date: '2026-12-23T00:13:24Z'
 labels:
   - ui
   - tests
@@ -49,4 +49,12 @@ a button on the plate of a module saved by another major version (5.3).
 - [ ] #5 docs/master_rack.md and the help of the keys describe it
 - [ ] #6 A missing module shows its plain plate and keeps its place
 - [ ] #7 Export follows the table of section 10: it asks for a missing module and for one stopped by its own fault, each with its reason, does not ask for a guard stop, and says at the end which modules were stopped live or faulted in the export
+- [ ] #8 A module without panel.svg is drawn on the rack's plate and follows the SKIN button, one with it looks the same at every position; own and rack knobs work on both kinds of panel (tests over the four combinations and the skins, screenshots looked at)
+- [ ] #9 Without parts in the manifest the controls are laid out by the rule of 7.1, with no overlap at 1 to 64 controls and 0 to 8 meters (test)
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The user, 2026-12-22: "si el modulo tiene skin propio se usa ese, en caso que el modulo no tenga skin se usan los predeterminados funcional con el boton de alternar skins" and "al igual que los knobs se usan knobs predeterminados en caso que el modulo no tenga knobs propietarios del mismo". docs/third_party_modules.md 7.1 has the rule: panel.svg and the knobs own art are optional and independent of each other.
+<!-- SECTION:NOTES:END -->

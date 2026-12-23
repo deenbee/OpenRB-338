@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@agent-worker'
 created_date: '2026-12-22T00:50:09Z'
-updated_date: '2026-12-22T01:25:23Z'
+updated_date: '2026-12-23T00:13:24Z'
 labels:
   - engine
   - tests
@@ -51,4 +51,11 @@ In the SVG checks, url(...) counts everywhere it can appear: in any attribute an
 - [ ] #5 Presets are read by the rules of section 4.5
 - [ ] #6 docs/building.md lists ORB_MODULES_DIR
 - [ ] #7 The example's panel.svg and its two parts pass the checks; url() to anything but #id is refused in attributes and inside style
+- [ ] #8 panel.svg is optional: a manifest without it, with or without its parts, is valid; leaving out only some parts, or leaving out the parts with a panel.svg, is refused; a drawing named and missing is refused
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The user, 2026-12-22: "si el modulo tiene skin propio se usa ese, en caso que el modulo no tenga skin se usan los predeterminados funcional con el boton de alternar skins" and "al igual que los knobs se usan knobs predeterminados en caso que el modulo no tenga knobs propietarios del mismo". docs/third_party_modules.md 7.1 has the rule: panel.svg and the knobs own art are optional and independent of each other.
+<!-- SECTION:NOTES:END -->

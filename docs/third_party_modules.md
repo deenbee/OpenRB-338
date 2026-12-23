@@ -764,7 +764,8 @@ Any LFO output can go to any control with a jack, and to `active`.
 **`[[meter]]`** (0 to 8): `key`, `label`, `min`, `max` (as a control's) and `hold`: `"max"` shows
 the largest value of a 1024-frame call, `"last"` the newest.
 
-**`[panel]`**: `height`, and the parts, `[[panel.part]]`, of section 7.
+**`[panel]`**: `height`, and the parts, `[[panel.part]]`, of section 7. The whole table may be left
+out when there is no `panel.svg` (7.1).
 
 ### 4.4 The example's manifest
 
@@ -1049,8 +1050,8 @@ modules/
   acme.tapedelay/
     module.toml        required
     dsp.wasm           required
-    panel.svg          required
     LICENSE            required
+    panel.svg          optional: the module's own panel (7.1)
     parts/*.svg        optional: the panel's own knobs (7.3)
     presets/*.toml     optional
 ```
@@ -1097,9 +1098,31 @@ name, the copy's number, PRESET, LOAD, and the ACTIVE switch (`unit_with`,
 Under the title row the module has a **panel** of 840 units by its own height. A unit is a point
 at a zoom of 1x. x goes right and y goes down from the panel's top left corner.
 
+**Whose skin** [U] (the user, 2026-12-22). A module may bring its own art, all or in part, and what
+it does not bring is the rack's:
+
+| The module has | Its panel | Its knobs |
+|---|---|---|
+| `panel.svg` | its own, the same with every position of the SKIN button | see the next rows |
+| no `panel.svg` | the rack's plate, as a built-in module's; the SKIN button changes it | see the next rows |
+| a knob with `body` and `pointer` | | its own, the same with every skin |
+| a knob without them | | the rack's own knob, which follows the skin and TEXTURE |
+
+The panel and each knob are independent: a module may have its own panel with the rack's knobs, or
+its own knobs on the rack's plate. A `panel.svg` that breaks the rules of 7.2, or a knob's drawing
+that is missing or breaks them, makes the module invalid: orb says which file, and does not fall
+back to the rack's art in silence.
+
+**Without a layout** [D]. `[[panel.part]]` may be left out altogether, and only altogether, when there
+is no `panel.svg`. orb then lays the controls out: a part per control in the manifest's order (a knob
+of 42, a switch if it is on or off), then a `meter` per meter, in rows from left to right, each row
+centered and wrapped at 840 units; `panel.height` is left out too and follows from the rows, also
+above the 480 of 7.2 (64 knobs take 6 rows, 528 units). So a module can be made without drawing or
+placing anything.
+
 ### 7.2 `panel.svg`
 
-The fixed art under the controls. Its root's `viewBox` **must** be `0 0 840 H`, where `H` is
+Optional (7.1). The fixed art under the controls. Its root's `viewBox` **must** be `0 0 840 H`, where `H` is
 `panel.height`, 40 to 480. What it leaves transparent shows the plate.
 
 orb draws it with resvg, as its own art, and accepts a static subset of SVG 1.1. It refuses:
@@ -1112,7 +1135,7 @@ are paths. The names of the controls need no art: orb prints them.
 ### 7.3 `[[panel.part]]`
 
 `x` and `y` are the part's **center**. A part must lie inside the panel, and every control must have
-exactly one part.
+exactly one part, unless the module leaves the layout to orb (7.1).
 
 | `kind` | Other keys | Draws |
 |---|---|---|
