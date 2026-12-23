@@ -852,7 +852,7 @@ impl App {
 
     /// The rack's default state, for File > New, a song without a saved rack and the app's
     /// start (task-215): bypass, the default patch without copies, every control at its
-    /// default, no CV cable, the trims of every instance at 50 %, both LFOs off
+    /// default (both LFOs on), no CV cable, the trims of every instance at 50 %
     /// ([`rack_file::default_rack`]); a module or a cable in the hand is let go
     /// ([`MasterRack::apply_rack`](crate::masterrack::MasterRack::apply_rack)). The window
     /// preferences (skin, zoom, cable animation, whether the module column is shown) and the
@@ -2072,11 +2072,11 @@ mod rack_tests {
         assert_eq!(r.settings, f.settings);
         assert_eq!(r.settings, rack_file::default_rack());
         // the expected values, not only "the same as a fresh app": the default patch without
-        // copies, no CV cable, bypass, both LFOs off, the controls at their defaults, the
+        // copies, no CV cable, bypass, the controls at their defaults (both LFOs on), the
         // trims of every instance at 50 %
         assert_eq!(r.settings.patch, RackPatch::default());
         assert!(r.settings.cv.is_empty() && !r.settings.active && r.bypass);
-        assert_eq!(r.settings.banks[0].lfo, rack_file::lfo_off());
+        assert_eq!(r.settings.banks[0].lfo, MasterRackSettings::default().lfo);
         assert_eq!(r.settings.banks[0].eq, MasterRackSettings::default().eq);
         assert_eq!(r.settings.banks[1], MasterRackSettings::default());
         assert_eq!(r.rack_trims().get(key("eq#2.output_db")), CV_DEFAULT_TRIM);

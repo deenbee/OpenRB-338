@@ -84,24 +84,28 @@ impl Plate {
         }
     }
 
-    /// Its height, with the gap under it, until its front has been drawn once.
+    /// Its height, with the gap under it, until its front has been drawn once: what the front
+    /// draws in the window at its normal width (a test keeps them equal).
     pub(super) fn default_height(self) -> f32 {
         match self {
-            Plate::Header => 120.0,
-            Plate::Meters => 130.0,
+            Plate::Header => 103.0,
+            Plate::Meters => 154.0,
             Plate::MasterIn => 84.0,
             Plate::MasterOut => 84.0,
             Plate::Module(m) => match m.kind {
                 ModuleKind::Lfo => 190.0,
                 ModuleKind::Stereo => 136.0,
-                ModuleKind::Eq => 260.0,
-                ModuleKind::Vinyl => 230.0,
-                ModuleKind::Bitcrush => 200.0,
-                ModuleKind::Rotary => 220.0,
+                ModuleKind::Eq => 388.0,
+                ModuleKind::Vinyl => 191.0,
+                ModuleKind::Bitcrush => 238.0,
+                ModuleKind::Rotary => 244.0,
+                ModuleKind::Saturation => 158.0,
+                ModuleKind::Compressor | ModuleKind::ClassComp => 162.0,
+                ModuleKind::Limiter => 178.0,
                 ModuleKind::Splitter => 84.0,
-                ModuleKind::Mixer => 150.0,
-                ModuleKind::Saturation | ModuleKind::Compressor => 160.0,
-                _ => 170.0,
+                ModuleKind::Mixer => 148.0,
+                // not movable, so never a module's plate
+                ModuleKind::MasterIn | ModuleKind::MasterOut => 84.0,
             },
         }
     }
@@ -119,14 +123,19 @@ impl Plate {
             ModuleKind::Vinyl => "VINYL SIMULATOR",
             ModuleKind::Bitcrush => "F38-BCSH BITCRUSH",
             ModuleKind::Rotary => "ORB-ROTARY SPEAKER",
-            ModuleKind::Saturation => "TAPE / TRANSFORMER SATURATION",
-            ModuleKind::Compressor => "VCA BUS COMPRESSOR",
+            ModuleKind::Saturation => SATURATION_TITLE,
+            ModuleKind::Compressor => COMPRESSOR_TITLE,
             ModuleKind::ClassComp => "ORB-CLASSCOMP",
             k => kind_name(k),
         };
         numbered(base, m.inst)
     }
 }
+
+/// The titles on the front and the print on the back: the module column's name, then what it is
+/// (task-266).
+pub(super) const SATURATION_TITLE: &str = "SATURATION  (TAPE / TRANSFORMER)";
+pub(super) const COMPRESSOR_TITLE: &str = "COMPRESSOR  (VCA BUS)";
 
 const MASTER_IN: &str = "MASTER IN";
 const MASTER_OUT: &str = "MASTER OUT";

@@ -42,10 +42,11 @@ Reglas:
   cambios sin guardar. El estado por defecto es uno solo (`rack_file::default_rack`,
   `App::reset_rack` en menu.rs, el mismo del arranque de la app) y vale para **todo el rack
   modular**: bypass, el *patch* por defecto sin copias, sin cables de CV, todos los controles de
-  los cuatro bancos en su valor por defecto, los trims de todas las instancias en 50 % y **los
-  dos LFO apagados** (el estado de una instalación nueva; el valor por defecto de
-  `MasterRackSettings` y el preset de fábrica "Default" los tienen encendidos, pero no son el
-  del arranque). Lo que estuviera en la mano (un módulo arrastrado, la punta de un cable) se
+  los cuatro bancos en su valor por defecto y los trims de todas las instancias en 50 % (el
+  estado de una instalación nueva). **Los dos LFO de ORB-LFO2000 están encendidos** (task-266,
+  como en los presets de fábrica y en uno recién añadido): sin cables de CV no mueven nada y el
+  audio es el mismo bit a bit. Un `.rbr` que los diga apagados, o sin tabla `lfo`, carga con
+  ellos apagados. Lo que estuviera en la mano (un módulo arrastrado, la punta de un cable) se
   suelta. Se conservan las preferencias de ventana (textura, zoom, animación de cables), los
   presets de la sesión ("Keep in list") y si la columna de módulos se ve. Después se manda al
   reproductor.
@@ -137,8 +138,8 @@ trim = 0.5               # -1 a 1
 - **Los ajustes de la app** (`ui.toml`, `settings.rs`) **no guardan nada del rack** salvo sus
   preferencias de ventana (`rack_texture`, `rack_zoom`, `rack_cable_anim`). Desde task-215
   (decisión del usuario) el rack arranca como el *patch* por defecto, sin cables de CV, con
-  los trims en 50 % y los dos LFO apagados; el cableado solo se conserva en el `.rbr` de una
-  canción guardada con el rack activo o en uno guardado a mano. Un `ui.toml` de antes con
+  los trims en 50 % y los dos LFO encendidos (task-266); el cableado solo se conserva en el
+  `.rbr` de una canción guardada con el rack activo o en uno guardado a mano. Un `ui.toml` de antes con
   `rack_lfo`, `rack_cv` o `rack_cv_trim` se lee sin error, esas claves se ignoran y
   desaparecen en la siguiente escritura.
 
@@ -296,7 +297,8 @@ trim = 0.5
      de COMPRESSOR y el de ORB-ClassComp usan el mismo fundido.
    - *Costo* por bloque de 32 muestras, medido (`master_rack/moving.rs`): quieto 1,6 µs (antes
      2,4), moviéndose 3,9 µs (antes 2,5; 0,5 % del tiempo real), apagado 0,2 µs (antes 1,0).
-8. **Compresor de bus tipo VCA**: detector en dB, rodilla blanda (0–12 dB), release automático
+8. **Compresor de bus tipo VCA** (`COMPRESSOR  (VCA BUS)` en la placa, task-266; la perilla de
+   la frecuencia del sidechain es `SC FREQ`): detector en dB, rodilla blanda (0–12 dB), release automático
    dependiente del programa (valor negativo = auto), sidechain pasa-altos con frecuencia
    ajustable (20–300 Hz), make-up y mezcla paralela.
 8b. **ORB-ClassComp, compresor estéreo con sidechain** (apagado por defecto;
@@ -584,7 +586,8 @@ de forma de onda (flechas arriba y abajo o la rueda sobre la pantalla) con su pa
 ciclos de la onda escalados por LEVEL y movidos por PHASE, y un punto con la salida de ahora),
 y RATE, LEVEL, PHASE, SHUFFLE y LAG. RATE muestra Hz (logarítmico) o, con SYNC, la división
 (la perilla da pasos). Cada perilla tiene un tooltip con su valor (`LFO2 to LFO1 Rate: 0%`).
-Los presets de fábrica dejan los dos LFO apagados y sin cables.
+Los presets de fábrica y el rack del arranque tienen los dos LFO encendidos y sin cables
+(task-266).
 
 **Anillos vivos.** Una perilla de cualquier unidad cuyo control lleva un cable muestra su valor
 efectivo (`meters.modules.lfo[n].cv`, normalizado en la curva del control): un arco fino turquesa
@@ -664,14 +667,15 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
 - **Ventiladores** (task-262). ORB-EQ1 y ORB-Vinyl tienen un ventilador cada uno a la
   izquierda (ORB-Vinyl lo tiene en lugar de las rejillas), del tamaño que da la altura de la
   placa (80 a 170 puntos, así que el de ORB-Vinyl sale más chico que el del EQ). Gira mientras
-  la unidad está encendida y sus tornillos se giran con el mouse, cada uno por separado.
+  la unidad está encendida (ORB-EQ1: su ACTIVE y el POWER del rack, aunque SUB CLEAN siga
+  filtrando, task-266) y sus tornillos se giran con el mouse, cada uno por separado.
 - **Alturas.** Una placa crece donde su franja lo pide: `patch::needed_height(placa, ancho)` =
   el mínimo de arriba + la franja. `rack_ui` se lo pasa a cada placa del frente (dato temporal
   de egui) y `unit_with` le pone esa altura mínima, así **el frente y la parte de atrás tienen
   siempre las mismas alturas** (`back::plate_height`), para cualquier *patch*. En la ventana
   normal (1x, 880 puntos de placa), con el hueco de 6 debajo: STEREO 136,
-  MASTER IN y MASTER OUT 84, la saturación y el compresor 158 y ORB-LFO2000 190; el resto es más
-  alto que su franja.
+  MASTER IN y MASTER OUT 84, la saturación 158 y ORB-LFO2000 190; el resto es más
+  alto que su franja (el compresor 162 desde task-266, por el hueco sobre sus interruptores).
 - **Salidas de ORB-LFO2000.** Su placa no tiene jacks de audio: en su lugar, `CV OUTPUT` con
   cinco grupos rotulados, `LFO 1 OUT` 1–4, `LFO 1 INV` 1–4, `LFO 2 OUT`, `LFO 2 INV` y `SUM`
   (1+2), las 17 salidas de 3c. Los jacks de salida tienen la tuerca color crema; los de entrada,
@@ -753,8 +757,8 @@ placas que dice el *patch* (`masterrack/plate.rs`, `plates`), delante y detrás:
 La placa de entrada de antes (entrada / sub clean / estéreo) se partió en tres (task-212), y
 SUB CLEAN pasó después a la placa de ORB-EQ1 (task-235, decisión task-234 del 2026-12-18:
 el LED SUB CLEAN y la perilla CUTOFF al principio de la fila de abajo del EQ; la columna de
-módulos ya no lo lista; un EQ con SUB CLEAN encendido no muestra BYPASS atrás aunque el EQ
-esté apagado). Cada
+módulos ya no lo lista; la luz BYPASS y el ventilador de atrás siguen solo a ACTIVE y POWER,
+aunque SUB CLEAN siga filtrando con el EQ apagado, task-266). Cada
 copia de un módulo tiene su placa, sus ajustes (su banco), sus medidores y su número en el título
 (`ORB-EQ1 #2`; la primera no lleva número). Lo que es de la salida del rack sigue siendo de la
 salida: COMP y LIMIT de los medidores muestran la copia de número más bajo, y el medidor de salida
@@ -880,7 +884,8 @@ placa, con la marca de 0 dB, y el valor a su lado; con un cable de CV, una marca
 ranura; task-265),
 STEREO (WIDTH, BASS MONO y su FREQ), ORB-EQ1 (SUB CLEAN con su LED y CUTOFF; gráfico de respuesta con un punto arrastrable por banda: horizontal =
 frecuencia, vertical = ganancia, doble clic = ganancia 0; panel de la banda elegida con GAIN /
-FREQ / Q y Estéreo-Mid-Side; cortes y salida), ORB-Vinyl (un disco que gira mientras
+FREQ / Q (doble clic en FREQ o Q: el valor por defecto de esa banda, task-266) y
+Estéreo-Mid-Side; cortes y salida), ORB-Vinyl (un disco que gira mientras
 la canción toca, con la etiqueta del color de la cápsula; selector de cápsula MM / MC / CERAMIC /
 SHELLAC 78, RPM 33/45 y las perillas CRACKLE, DENSITY, HISS, RUMBLE, WOW, FLUTTER, WEAR y MIX),
 F38-BCSH (display de LEDs rojos y amarillos que se encienden desde el centro con el nivel de la

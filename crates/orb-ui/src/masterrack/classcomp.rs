@@ -11,8 +11,9 @@ use eframe::egui::{
 use orb_engine::master_rack::{CLASSCOMP_KEY_HZ, CLASSCOMP_RATIO_INF, KeySource};
 
 use super::{
-    AMBER, CELL, CREAM, GREEN, KNOB_SIZE, LABEL, MasterRack, PLATE_EDGE, PLATE_LIGHT, Spec, WELL,
-    choice, fmt_db, fmt_ms, knob, led_switch, led_switch_tip, numbered, unit,
+    AMBER, CELL, CREAM, GREEN, KNOB_SIZE, LABEL, MasterRack, PLATE_EDGE, PLATE_LIGHT, Spec,
+    UNDER_KNOBS_GAP, WELL, choice, fmt_db, fmt_ms, knob, led_switch, led_switch_tip, numbered,
+    unit,
 };
 
 /// The unit's title (the front's and the screws').
@@ -228,6 +229,7 @@ pub(super) fn classcomp_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) ->
             ui.vertical(|ui| {
                 let spec = Spec::lin("THRESHOLD", -36.0, 0.0, -12.0, |v| format!("{v:.1} dB"));
                 changed |= knob(ui, &spec, &mut c.threshold_db, None, false);
+                ui.add_space(UNDER_KNOBS_GAP);
                 changed |= led_switch(ui, "SOFT KNEE", &mut c.soft_knee);
             });
             divider(ui, CELL.y + 26.0);
@@ -269,6 +271,7 @@ pub(super) fn classcomp_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) ->
             ui.vertical(|ui| {
                 let spec = Spec::log("RELEASE", 10.0, 1000.0, 200.0, fmt_ms);
                 changed |= knob(ui, &spec, &mut c.release_ms, None, false);
+                ui.add_space(UNDER_KNOBS_GAP);
                 changed |= led_switch_tip(
                     ui,
                     "ADAPT",

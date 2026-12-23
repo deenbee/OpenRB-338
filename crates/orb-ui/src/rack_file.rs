@@ -296,14 +296,12 @@ pub(crate) fn from_text(text: &str) -> Result<MasterRackSettings, String> {
 }
 
 /// The rack when it is new (File > New, a song without a rack preset, the app's start): the
-/// default patch, no copies, every control at its default, no CV cable, both LFOs off and the
-/// rack in bypass, as a fresh install's rack. The one meaning of "default" for the app
-/// (task-215). Its CV inputs' trims are [`RackCvTrims::default`].
+/// default patch, no copies, every control at its default (both LFOs on: no cable is plugged, so
+/// they modulate nothing, task-266), no CV cable and the rack in bypass, as a fresh install's
+/// rack. The one meaning of "default" for the app (task-215). Its CV inputs' trims are
+/// [`RackCvTrims::default`].
 pub fn default_rack() -> RackSettings {
-    RackSettings::from_panel(&MasterRackSettings {
-        lfo: lfo_off(),
-        ..Default::default()
-    })
+    RackSettings::from_panel(&MasterRackSettings::default())
 }
 
 /// The whole rack of a preset file (versions 1 to 3), with the rack on, the CV inputs' trims
@@ -1923,7 +1921,7 @@ mod tests {
         assert_eq!(*rack.rack_trims(), RackCvTrims::default());
         assert_eq!(rack.bypass, fresh.bypass);
         assert!(rack.bypass && !rack.settings.active);
-        assert!(rack.settings.banks[0].lfo.lfo.iter().all(|l| !l.on));
+        assert!(rack.settings.banks[0].lfo.lfo.iter().all(|l| l.on));
         assert_eq!(rack.settings.banks[0].eq.output_db, 0.0);
         assert_eq!(rack.user_presets, fresh.user_presets);
         // the window preferences are restored

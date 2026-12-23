@@ -280,7 +280,7 @@ fn every_kind_has_its_name_and_its_front_in_the_skin() {
             // the front's own title, at about a quarter of its size
             let title = all.iter().find(|t| {
                 let small = t.galley.rect.height() < 6.0;
-                small && inside(t.pos) && t.galley.text().starts_with(front_title(kind))
+                small && inside(t.pos) && t.galley.text().starts_with(name)
             });
             assert!(title.is_some(), "{texture:?}: the front of {name}");
             assert!(w.rack.column.heights[&kind] > 40.0, "{name}");
@@ -293,15 +293,6 @@ fn every_kind_has_its_name_and_its_front_in_the_skin() {
             .count();
         let want = if texture == RackTexture::Grain { 12 } else { 0 };
         assert_eq!(plates, want, "{texture:?}");
-    }
-}
-
-/// How the title of `kind`'s front begins.
-fn front_title(kind: ModuleKind) -> &'static str {
-    match kind {
-        ModuleKind::Saturation => "TAPE / TRANSFORMER",
-        ModuleKind::Compressor => "VCA BUS",
-        k => kind_name(k),
     }
 }
 
@@ -1600,6 +1591,254 @@ fn every_jack_of_the_back_is_clear_of_the_rest() {
                 }
             }
             assert!(windows >= 5, "{texture:?} {zoom}: {windows} windows");
+        }
+    }
+}
+
+/// task-266 #1: ORB-LFO2000 is on in the new rack, the factory presets and an added one, and
+/// with no CV cable that changes nothing, bit for bit.
+#[test]
+fn the_lfos_are_on_from_the_start_and_change_nothing_without_a_cable() {
+    use orb_engine::master_rack::process_interleaved_f32;
+    let on = |b: &MasterRackSettings| b.lfo.lfo.iter().all(|l| l.on);
+    let new = rack_file::default_rack();
+    assert!(new.banks.iter().all(on) && new.cv.is_empty());
+    let mut rack = MasterRack::default();
+    assert!(rack.insert_module(ModuleKind::Lfo, 3));
+    assert_eq!(rack.settings.patch.count(ModuleKind::Lfo), 2);
+    assert!(rack.settings.banks[..2].iter().all(on));
+
+    let mut x = 12_345u32;
+    let signal: Vec<i16> = (0..2 * 44_100)
+        .map(|i| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (x >> 17) as i16 as f64 / 32_768.0;
+            ((0.5 * (i as f64 * 0.05).sin() + 0.3 * noise) * 24_000.0) as i16
+        })
+        .collect();
+    let dry = process_interleaved_f32(&RackSettings::default(), &signal);
+    for preset in crate::masterrack::factory_presets() {
+        assert!(on(&preset.settings), "{}", preset.name);
+        let mut with = RackSettings::from_panel(&preset.settings);
+        assert!(with.cv.is_empty(), "{}", preset.name);
+        with.active = true;
+        let mut without = with;
+        without.banks[0].lfo = rack_file::lfo_off();
+        let a = process_interleaved_f32(&with, &signal);
+        let b = process_interleaved_f32(&without, &signal);
+        assert_eq!(a.len(), b.len());
+        let same = a.iter().zip(&b).all(|(p, q)| p.to_bits() == q.to_bits());
+        assert!(same, "{}", preset.name);
+        // the rack is doing something
+        assert!(a.iter().zip(&dry).any(|(p, q)| p.to_bits() != q.to_bits()));
+    }
+
+    // a file keeps what it says, and one without an `lfo` table loads with both off
+    let text = rack_file::to_text_rack(&new, &Default::default());
+    let (back, _, _) = rack_file::from_text_rack(&text).unwrap();
+    assert!(on(&back.banks[0]));
+    let mut off = new;
+    off.banks[0].lfo = rack_file::lfo_off();
+    let text = rack_file::to_text_rack(&off, &Default::default());
+    let (back, _, _) = rack_file::from_text_rack(&text).unwrap();
+    assert_eq!(back.banks[0].lfo, rack_file::lfo_off());
+    let none = "format = \"openrb-f38-master-rack\"\nversion = 3\nrack = [\"lfo\"]\n";
+    let none = match text.lines().find(|l| l.starts_with("format")) {
+        Some(format) => none.replacen(none.lines().next().unwrap(), format, 1),
+        None => none.to_string(),
+    };
+    let (back, _, _) = rack_file::from_text_rack(&none).unwrap();
+    assert_eq!(back.banks[0].lfo, rack_file::lfo_off());
+}
+
+/// task-266 #2: a double click on a band's FREQ or Q knob sets that band's own default.
+#[test]
+fn a_double_click_sets_the_bands_own_frequency_and_q() {
+    let default = MasterRackSettings::default().eq;
+    let mut w = Win::new(1.0, RackTexture::Off);
+    let plate = Plate::Module(eq(0));
+    for (i, want) in default.bands.iter().enumerate() {
+        w.rack.eq_band[0] = i;
+        w.rack.settings.banks[0].eq.bands[i].freq = 1500.0;
+        w.rack.settings.banks[0].eq.bands[i].q = 3.0;
+        w.frames(2);
+        // the knobs are 70 points apart, their names under them
+        let gain = w.text_in(plate, "GAIN").expect("GAIN");
+        for k in [1.0, 2.0] {
+            assert!(w.double_click(gain + vec2(70.0 * k, -30.0)), "band {i}");
+        }
+        let got = w.rack.settings.banks[0].eq.bands[i];
+        assert_eq!((got.freq, got.q), (want.freq, want.q), "band {i}");
+    }
+}
+
+/// task-266 #4: the WORKS ON row clears the values of the knobs above it.
+#[test]
+fn the_works_on_row_is_clear_of_the_values_above_it() {
+    for zoom in [0.75, 1.0, 1.5] {
+        let mut w = Win::new(zoom, RackTexture::Off);
+        // band 1, a shelf: its values are the ones looked for
+        w.rack.eq_band[0] = 0;
+        w.frames(2);
+        let plate = w.plate(Plate::Module(eq(0)));
+        let all: Vec<(String, Rect)> = texts(&w.shapes)
+            .iter()
+            .map(|t| {
+                let r = t.galley.rect.translate(t.pos.to_vec2());
+                (t.galley.text().to_string(), r)
+            })
+            .filter(|(_, r)| plate.contains(r.center()))
+            .collect();
+        let find = |s: &str| all.iter().find(|(t, _)| t == s).expect("the text").1;
+        // the lowest of the values under GAIN, FREQ and Q
+        let value_bottom = ["+0.0 dB", "80 Hz", "0.71"]
+            .iter()
+            .zip(0..)
+            .map(|(value, k)| {
+                let x = find("GAIN").center().x + 70.0 * zoom * k as f32;
+                all.iter()
+                    .filter(|(t, r)| t == value && (r.center().x - x).abs() < 2.0 * zoom)
+                    .map(|(_, r)| r.bottom())
+                    .min_by(f32::total_cmp)
+                    .expect("the value")
+            })
+            .fold(0.0, f32::max);
+        // the top of the choice buttons, whose frames hold their names
+        let mid = find("MID").center();
+        let button_top = w
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.rect.contains(mid) => Some(r.rect),
+                _ => None,
+            })
+            .filter(|r| (r.height() - 20.0 * zoom).abs() < 1.0)
+            .map(|r| r.top())
+            .next()
+            .expect("the MID button");
+        let gap = (button_top - value_bottom) / zoom;
+        eprintln!("zoom {zoom}: WORKS ON is {gap} points under the values");
+        assert!(gap > 3.0, "zoom {zoom}: {gap}");
+        assert!(find("WORKS ON").top() > value_bottom, "zoom {zoom}");
+    }
+}
+
+/// task-266 #6: ORB-EQ1's fan and BYPASS light follow ACTIVE and the rack's POWER alone; SUB
+/// CLEAN keeps its switch and still filters with ACTIVE off.
+#[test]
+fn the_eqs_fan_and_light_follow_active_and_power_alone() {
+    use orb_engine::master_rack::process_interleaved_f32;
+    let mut w = back(1.0, RackTexture::Off);
+    let plate = Plate::Module(eq(0));
+    for power in [true, false] {
+        for active in [true, false] {
+            for sub in [true, false] {
+                w.rack.settings.active = power;
+                w.rack.settings.banks[0].eq.enabled = active;
+                w.rack.settings.banks[0].sub_clean.enabled = sub;
+                let before = w.rack.settings;
+                w.frames(2);
+                let fan = w.fans(eq(0))[0];
+                let blades = w.blades(fan);
+                w.frames(5);
+                let run = format!("power {power}, active {active}, sub {sub}");
+                let still = blades == w.blades(fan);
+                assert_eq!(still, !(power && active), "fan: {run}");
+                let r = w.plate(plate);
+                let lit = w.shapes.iter().any(|c| match &c.shape {
+                    egui::Shape::Circle(c) => {
+                        c.radius == 4.0 && c.fill == super::super::AMBER && r.contains(c.center)
+                    }
+                    _ => false,
+                });
+                assert_eq!(lit, !(power && active), "BYPASS: {run}");
+                assert_eq!(w.rack.settings, before, "only the drawing: {run}");
+            }
+        }
+    }
+    let signal: Vec<i16> = (0..2 * 4_410)
+        .map(|i| ((i as f64 * 0.001).sin() * 20_000.0) as i16)
+        .collect();
+    let mut with = w.rack.settings;
+    with.active = true;
+    with.banks[0].eq.enabled = false;
+    with.banks[0].sub_clean.enabled = true;
+    let mut without = with;
+    without.banks[0].sub_clean.enabled = false;
+    assert!(
+        process_interleaved_f32(&with, &signal) != process_interleaved_f32(&without, &signal),
+        "SUB CLEAN filters with ACTIVE off"
+    );
+}
+
+/// task-266 #7: each plate's height before its front is drawn is the drawn front's.
+#[test]
+fn every_default_height_is_the_drawn_fronts() {
+    for zoom in [0.75, 1.0, 1.5] {
+        let mut w = Win::new(zoom, RackTexture::Off);
+        for kind in [ModuleKind::Splitter, ModuleKind::Mixer] {
+            assert!(w.rack.insert_module(kind, 3));
+        }
+        w.frames(3);
+        let drawn = &w.rack.unit_heights;
+        let kinds = plates(&w.rack.settings.patch);
+        assert_eq!(kinds.len(), 16);
+        let wrong: Vec<String> = kinds
+            .iter()
+            .filter(|p| drawn[p] != p.default_height())
+            .map(|p| format!("{p:?}: drawn {}, default {}", drawn[p], p.default_height()))
+            .collect();
+        assert!(wrong.is_empty(), "zoom {zoom}:\n{}", wrong.join("\n"));
+    }
+}
+
+/// task-266: a row of switches under knobs clears their values as the EQ's WORKS ON does, on
+/// the compressor and ORB-ClassComp.
+#[test]
+fn the_switches_under_knobs_are_clear_of_their_values() {
+    let under: [(ModuleKind, &[(&str, &str)]); 2] = [
+        (
+            ModuleKind::Compressor,
+            &[
+                ("-12.0 dB", "AUTO RELEASE"),
+                ("2.0:1", "AUTO RELEASE"),
+                ("2.0:1", "SIDECHAIN HPF"),
+                ("10.0 ms", "SIDECHAIN HPF"),
+            ],
+        ),
+        (
+            ModuleKind::ClassComp,
+            &[("-12.0 dB", "SOFT KNEE"), ("200 ms", "ADAPT")],
+        ),
+    ];
+    for zoom in [0.75, 1.0, 1.5] {
+        let w = Win::new(zoom, RackTexture::Off);
+        for (kind, pairs) in under {
+            let plate = w.plate(Plate::Module(ModuleRef::new(kind, 0)));
+            let find = |s: &str| {
+                texts(&w.shapes)
+                    .iter()
+                    .filter(|t| t.galley.text() == s)
+                    .map(|t| t.galley.rect.translate(t.pos.to_vec2()))
+                    .find(|r| plate.contains(r.center()))
+                    .expect("the text")
+            };
+            for &(value, switch) in pairs {
+                // the switch's frame, which holds its name
+                let name = find(switch).center();
+                let top = w
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::Shape::Rect(r) if r.rect.contains(name) => Some(r.rect),
+                        _ => None,
+                    })
+                    .find(|r| (r.height() - 20.0 * zoom).abs() < 1.0)
+                    .expect("the switch")
+                    .top();
+                let gap = (top - find(value).bottom()) / zoom;
+                assert!(gap > 5.5, "zoom {zoom}: {switch} {gap} under {value}");
+            }
         }
     }
 }

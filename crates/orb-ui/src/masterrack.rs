@@ -86,6 +86,9 @@ const WOOD_W: f32 = 22.0;
 const KNOB_SIZE: f32 = 42.0;
 /// A knob's cell: the knob, its name and its value.
 const CELL: Vec2 = vec2(70.0, 88.0);
+/// The room between a row of knobs and a row of switches under it: the knobs' values hang a
+/// little below their cells, and this leaves them 6 points clear (task-266).
+const UNDER_KNOBS_GAP: f32 = 8.0;
 
 // ---- state --------------------------------------------------------------------------------
 
@@ -564,16 +567,10 @@ pub fn vinyl_presets() -> Vec<VinylPreset> {
     ]
 }
 
-/// Switches ORB-LFO2000's two LFOs off (task-195: the factory presets keep the LFO off; they
-/// have no cables either, so no control is modulated).
-fn lfo_off(s: &mut MasterRackSettings) {
-    for l in &mut s.lfo.lfo {
-        l.on = false;
-    }
-}
-
+/// The factory racks. ORB-LFO2000 is on in all of them (task-266): they have no cables, so no
+/// control is modulated.
 pub fn factory_presets() -> Vec<Preset> {
-    let mut presets = vec![
+    vec![
         Preset {
             name: "Default (Bypass: classic ReBirth)",
             description: "No processing: the 1998 ReBirth sound, bit for bit.",
@@ -677,11 +674,7 @@ pub fn factory_presets() -> Vec<Preset> {
                 s.limiter.ceiling_db = -0.2;
             }),
         },
-    ];
-    for p in &mut presets {
-        lfo_off(&mut p.settings);
-    }
-    presets
+    ]
 }
 
 // ---- small widgets ------------------------------------------------------------------------
@@ -808,11 +801,15 @@ fn knob_with(
             let wheel = ui.input(|i| i.smooth_scroll_delta.y);
             t += wheel * if fine { 0.0004 } else { 0.0016 };
         }
-        if resp.double_clicked() {
+        let reset = resp.double_clicked();
+        if reset {
             t = spec.to_t(spec.default);
         }
         t = t.clamp(0.0, 1.0);
-        if t != spec.to_t(before) {
+        if reset {
+            // the default itself, not its way there and back through a log scale
+            *value = spec.default;
+        } else if t != spec.to_t(before) {
             *value = spec.value_at(t);
         }
     }
@@ -983,7 +980,13 @@ enum ScrewHead {
 }
 
 /// The units whose plates are held by Phillips screws; the others have slotted ones.
-const PHILLIPS_UNITS: [&str; 5] = ["METERS", "ORB-EQ1", "ORB-Vinyl", "VCA BUS", "ORB-ClassComp"];
+const PHILLIPS_UNITS: [&str; 5] = [
+    "METERS",
+    "ORB-EQ1",
+    "ORB-Vinyl",
+    "COMPRESSOR",
+    "ORB-ClassComp",
+];
 
 /// The head of the screws of the unit titled `title`.
 fn screw_head(title: &str) -> ScrewHead {
@@ -1598,6 +1601,8 @@ fn eq_graph(ui: &mut Ui, rack: &mut MasterRack, inst: usize, width: f32) -> bool
 fn band_panel(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
     let i = rack.eq_band[inst].min(EQ_BANDS - 1);
+    // the band's own frequency and Q as the engine has them, for a double click
+    let default = MasterRackSettings::default().eq.bands[i];
     let b = &mut rack.settings.banks[inst].eq.bands[i];
     ui.horizontal(|ui| {
         ui.label(
@@ -1620,14 +1625,14 @@ fn band_panel(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
         );
         changed |= knob(
             ui,
-            &Spec::log("FREQ", F_MIN, F_MAX, 1000.0, fmt_hz),
+            &Spec::log("FREQ", F_MIN, F_MAX, default.freq, fmt_hz),
             &mut b.freq,
             None,
             false,
         );
         changed |= knob(
             ui,
-            &Spec::log("Q", 0.3, 10.0, 1.0, |v| format!("{v:.2}")),
+            &Spec::log("Q", 0.3, 10.0, default.q, |v| format!("{v:.2}")),
             &mut b.q,
             None,
             false,
@@ -1638,6 +1643,7 @@ fn band_panel(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
         EqTarget::Mid => 1,
         EqTarget::Side => 2,
     };
+    ui.add_space(UNDER_KNOBS_GAP);
     ui.horizontal(|ui| {
         ui.label(RichText::new("WORKS ON").size(10.0).color(LABEL));
         if let Some(k) = choice(ui, &["STEREO", "MID", "SIDE"], cur) {
@@ -2279,7 +2285,7 @@ fn saturation_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut enabled = sat.enabled;
     changed |= unit(
         ui,
-        &numbered("TAPE / TRANSFORMER SATURATION", inst as u8),
+        &numbered(plate::SATURATION_TITLE, inst as u8),
         Some(&mut enabled),
         |ui| {
             let mut changed = false;
@@ -2801,7 +2807,7 @@ fn compressor_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
     let c = &mut rack.settings.banks[inst].compressor;
     let mut enabled = c.enabled;
-    let title = numbered("VCA BUS COMPRESSOR", inst as u8);
+    let title = numbered(plate::COMPRESSOR_TITLE, inst as u8);
     changed |= unit(ui, &title, Some(&mut enabled), |ui| {
         let mut changed = false;
         ui.horizontal(|ui| {
@@ -2825,9 +2831,10 @@ fn compressor_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
             changed |= knob(ui, &spec, &mut c.makeup_db, None, false);
             let spec = Spec::lin("MIX", 0.0, 1.0, 1.0, |v| format!("{:.0} %", v * 100.0));
             changed |= knob(ui, &spec, &mut c.mix, None, false);
-            let spec = Spec::log("SC HPF", 20.0, 300.0, 90.0, fmt_hz);
+            let spec = Spec::log("SC FREQ", 20.0, 300.0, 90.0, fmt_hz);
             changed |= knob(ui, &spec, &mut c.sidechain_hz, None, !c.sidechain_hpf);
         });
+        ui.add_space(UNDER_KNOBS_GAP);
         ui.horizontal(|ui| {
             let mut auto = c.release_ms < 0.0;
             if led_switch(ui, "AUTO RELEASE", &mut auto) {
@@ -3069,13 +3076,11 @@ mod tests {
             assert!((0.0..=15.0).contains(&s.compressor.makeup_db), "{}", p.name);
             // none is near TRIM's top of +3 dB (task-265): all leave it at 0
             assert_eq!(s.input_trim_db, 0.0, "{}", p.name);
-            // the factory presets keep ORB-LFO2000 off, without cables
-            assert!(s.lfo.lfo.iter().all(|l| !l.on), "{}", p.name);
+            // the factory presets have ORB-LFO2000 on, without cables (task-266)
+            assert!(s.lfo.lfo.iter().all(|l| l.on), "{}", p.name);
             assert_eq!(s.cables, Default::default(), "{}", p.name);
-            // every factory preset survives the .rbr round trip (the LFO unit's settings
-            // are the .rbr's business from task-197 on: compared without them)
+            // every factory preset survives the .rbr round trip
             let mut back = crate::rack_file::from_text(&crate::rack_file::to_text(&s)).unwrap();
-            back.lfo = s.lfo;
             back.cables = s.cables;
             assert_eq!(back, s);
         }
@@ -3326,10 +3331,8 @@ mod tests {
             ScrewHead::Slotted
         );
         assert_eq!(screw_head("MASTERING RACK"), ScrewHead::Slotted);
-        assert_eq!(
-            screw_head("TAPE / TRANSFORMER SATURATION"),
-            ScrewHead::Slotted
-        );
+        assert_eq!(screw_head(plate::SATURATION_TITLE), ScrewHead::Slotted);
+        assert_eq!(screw_head(plate::COMPRESSOR_TITLE), ScrewHead::Phillips);
     }
 
     #[test]
@@ -3905,7 +3908,7 @@ mod tests {
             Some(e2.output(0))
         );
         // the copies' own params, and the rack in bypass
-        // (the LFOs off as in a new rack: the file keeps an LFO on only with a CV cable)
+        // (a bank without an ORB-LFO2000 in the rack has no `lfo` table: it reads back off)
         for bank in &mut rack.settings.banks {
             bank.lfo = crate::rack_file::lfo_off();
         }

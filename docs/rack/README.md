@@ -123,7 +123,7 @@ HIGH SHELF.
 | WORKS ON | B1–B6 M/S | STEREO, MID, SIDE | STEREO | The whole signal, the center or the sides. |
 | OUTPUT | OUTPUT | -12 dB to +12 dB | 0 dB | Level after the equalizer. |
 
-- **Note:** double-clicking a band's FREQ or Q knob sets 1 kHz or 1, not the values above.
+- **Reset:** double-clicking a band's FREQ or Q knob sets that band's default, above.
 - **Audio:** AUDIO IN, AUDIO OUT.
 - **CV:** every control in the table.
 - **Presets** (EQ PRESET, the equalizer only): Flat, Smile (Loudness), Warm Low End, Air &
@@ -229,7 +229,7 @@ microphones, after a tube preamp. The rotors take a while to change speed.
 
 ### SATURATION
 
-The plate reads TAPE / TRANSFORMER SATURATION. It adds the harmonics of tape and transformers,
+The plate reads SATURATION (TAPE / TRANSFORMER). It adds the harmonics of tape and transformers,
 without making the song louder.
 
 | Control | Jack on the back | Range | Default | What it does |
@@ -246,11 +246,11 @@ without making the song louder.
 
 ### COMPRESSOR
 
-The plate reads VCA BUS COMPRESSOR. It evens out the level and glues the mix together.
+The plate reads COMPRESSOR (VCA BUS). It evens out the level and glues the mix together.
 
 <p align="center">
   <img src="compressors.webp" width="720"
-    alt="The VCA BUS COMPRESSOR and, under it, ORB-ClassComp with its sidechain buttons">
+    alt="The COMPRESSOR (VCA BUS) and, under it, ORB-ClassComp with its sidechain buttons">
 </p>
 
 | Control | Jack on the back | Range | Default | What it does |
@@ -265,7 +265,7 @@ The plate reads VCA BUS COMPRESSOR. It evens out the level and glues the mix tog
 | MAKE-UP | MAKE-UP | 0 dB to 15 dB | 2 dB | Gives back the lost level. |
 | MIX | MIX | 0 % to 100 % | 100 % | Below 100 %, parallel compression. |
 | SIDECHAIN HPF | SC HPF | off, on | on | Keeps the bass from making the mix pump. |
-| SC HPF | SC FREQ | 20 Hz to 300 Hz | 90 Hz | Below this the compressor is deaf, with SIDECHAIN HPF on. |
+| SC FREQ | SC FREQ | 20 Hz to 300 Hz | 90 Hz | Below this the compressor is deaf, with SIDECHAIN HPF on. |
 
 - **Audio:** AUDIO IN, AUDIO OUT.
 - **CV:** every control in the table.
@@ -324,8 +324,9 @@ The meter has a PEAK and a VU mode; they change only what you see.
 ### ORB-LFO2000
 
 Two slow oscillators that turn other controls for you, through CV cables. It makes no sound, so
-where it sits in the rack does not matter. The one already in the rack when you start has both
-LFOs switched off; one you add yourself has them on.
+where it sits in the rack does not matter. Both LFOs are on, in the one you start with and in
+one you add, but they change nothing until you plug a cable from one of their outputs. A rack
+file saved with an LFO off keeps it off.
 
 <p align="center">
   <img src="lfo.webp" width="720"

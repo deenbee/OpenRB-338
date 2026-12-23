@@ -978,7 +978,8 @@ ni del LFO. Solo quedan las preferencias de ventana: `rack_texture`, `rack_zoom`
 `rack_cable_anim`. El rack arranca (y vuelve, con File > New o una canción sin `.rbr`,
 task-215) al estado por defecto de una instalación nueva, `rack_file::default_rack` (por
 `App::reset_rack`, menu.rs): el *patch* por defecto sin copias, sin CV, los trims de todas las
-instancias en 50 %, todo en bypass y con los dos LFO apagados; el cableado se conserva solo
+instancias en 50 %, todo en bypass y con los dos LFO encendidos (task-266: sin cables de CV no
+mueven nada); el cableado se conserva solo
 en el `NOMBRE.rbr` que se escribe junto a una canción guardada (con el rack activo o en bypass, 8.1) o en un `.rbr` guardado a mano. Las claves `rack_lfo`,
 `rack_cv` y `rack_cv_trim` de un `ui.toml` de antes se ignoran al leer y desaparecen en la
 siguiente escritura de los ajustes.
