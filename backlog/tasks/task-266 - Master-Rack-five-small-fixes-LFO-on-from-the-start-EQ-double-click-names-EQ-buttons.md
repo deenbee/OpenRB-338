@@ -7,6 +7,7 @@ status: To Do
 assignee:
   - '@agent-worker'
 created_date: '2026-12-23T01:11:54Z'
+updated_date: '2026-12-23T01:28:37Z'
 labels:
   - ui
 milestone: m-9
@@ -44,3 +45,9 @@ The user approved these five on 2026-12-22 ("Sí, anotala"). They were found whi
 - [ ] #4 The WORKS ON row clears the values above it at 0.75x, 1x and 1.5x (test); a screenshot at 0.75x is given for the user
 - [ ] #5 docs/rack/README.md, its test and docs/master_rack.md follow the changes
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Also in this task (supervisor, 2026-12-22): Plate::default_height (plate.rs) is wrong for some plates, so a rack that starts on its back (--rack-back) draws ORB-EQ1 about 260 pt high instead of the 382 pt of its front, until the front is drawn once. Correct the estimates to the real heights, with a test that compares each kind's default_height with its drawn front.
+<!-- SECTION:NOTES:END -->
