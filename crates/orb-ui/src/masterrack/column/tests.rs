@@ -10,7 +10,7 @@ use orb_engine::master_rack::{
 use super::super::arrows::arrow_id;
 use super::super::plate::plates;
 use super::super::tests::{texts, textured};
-use super::super::{RackTrims, fmt_db, patch, show};
+use super::super::{RackTrims, ScrewTurn, fmt_db, patch, show};
 use super::*;
 use crate::art;
 use crate::rack_file;
@@ -1256,4 +1256,188 @@ fn a_click_at_the_same_spot_never_moves_another_module() {
     w.frame(vec![egui::Event::PointerMoved(at + vec2(40.0, 40.0))]);
     assert!(w.click(at, PointerButton::Primary));
     assert_eq!(w.modules()[..2], [first, second]);
+}
+
+// ---- the fans on the back (task-262) --------------------------------------------------------
+
+/// The fill of a fan's housing and of its blades.
+const FAN_HOUSING: Color32 = Color32::from_rgb(0x15, 0x16, 0x18);
+const FAN_BLADE: Color32 = Color32::from_rgb(0x24, 0x25, 0x28);
+
+impl Win {
+    /// The fans' housings drawn on the plate of `m` (screen).
+    fn fans(&self, m: ModuleRef) -> Vec<Rect> {
+        let plate = self.plate(Plate::Module(m));
+        self.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == FAN_HOUSING => Some(r.rect),
+                _ => None,
+            })
+            .filter(|r| plate.contains(r.center()))
+            .collect()
+    }
+
+    /// The corners of the blades of the fan in `r`, from its middle.
+    fn blades(&self, r: Rect) -> Vec<egui::Vec2> {
+        self.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Path(p) if p.fill == FAN_BLADE => Some(&p.points),
+                _ => None,
+            })
+            .flatten()
+            .filter(|p| r.contains(**p))
+            .map(|p| *p - r.center())
+            .collect()
+    }
+}
+
+/// A rack on its back with every kind of module, two ORB-EQ1 and two ORB-Vinyl, all on.
+fn with_fans(zoom: f32, texture: RackTexture) -> Win {
+    let mut w = every_kind_on_its_back(zoom, texture);
+    assert!(w.rack.insert_module(ModuleKind::Vinyl, 5));
+    for bank in &mut w.rack.settings.banks {
+        bank.eq.enabled = true;
+        bank.vinyl.enabled = true;
+    }
+    w.frames(3);
+    w
+}
+
+/// AC #1 of task-262: ORB-EQ1 and ORB-Vinyl have one fan each, on every copy, skin and zoom,
+/// at the left and sized by the plate's height, clear of the texts, jacks, serial plates,
+/// arrows and CV strips; no other back has one.
+#[test]
+fn the_fans_are_clear_of_the_rest() {
+    let _look = art::LookGuard::take();
+    for texture in [RackTexture::Off, RackTexture::Grain, RackTexture::Desk] {
+        for zoom in [0.75, 1.0, 1.5] {
+            let w = with_fans(zoom, texture);
+            let mut taken: Vec<Rect> = texts(&w.shapes)
+                .iter()
+                .map(|t| t.galley.rect.translate(t.pos.to_vec2()))
+                .collect();
+            let (mut wells, mut serials) = (0, 0);
+            for c in &w.shapes {
+                if let egui::Shape::Rect(r) = &c.shape {
+                    let size = r.rect.size() / zoom;
+                    if (size - vec2(64.0, 40.0)).length() < 0.5 {
+                        wells += 1;
+                        taken.push(r.rect);
+                    } else if r.fill == back_sticker() || (size - vec2(360.0, 66.0)).length() < 0.5
+                    {
+                        serials += 1;
+                        taken.push(r.rect);
+                    }
+                }
+            }
+            assert!(wells > 20 && serials > 10, "{wells} {serials}");
+            let (mut eqs, mut vinyls) = (0, 0);
+            for m in w.modules() {
+                let fans = w.fans(m);
+                let run = format!("{texture:?} {zoom} {m:?} {fans:?}");
+                let want = usize::from(matches!(m.kind, ModuleKind::Eq | ModuleKind::Vinyl));
+                assert_eq!(fans.len(), want, "{run}");
+                match m.kind {
+                    ModuleKind::Eq => eqs += 1,
+                    ModuleKind::Vinyl => vinyls += 1,
+                    _ => continue,
+                }
+                let plate = w.plate(Plate::Module(m));
+                // the plate's part above its CV strip, in the rack's coordinates
+                let &(p, r) = w
+                    .rack
+                    .plates
+                    .iter()
+                    .find(|(p, _)| *p == Plate::Module(m))
+                    .unwrap();
+                let size = (patch::upper_rect(p, r).height() - 36.0).clamp(80.0, 170.0) * zoom;
+                for f in &fans {
+                    assert!((f.width() - size).abs() < 0.5, "{run} {size}");
+                    assert!((f.height() - size).abs() < 0.5, "{run} {size}");
+                    assert!((f.left() - plate.left() - 30.0 * zoom).abs() < 0.5, "{run}");
+                    assert!(plate.contains_rect(*f), "{run}");
+                    for t in &taken {
+                        assert!(!f.intersects(*t), "{run} covers {t:?}");
+                    }
+                    for up in [true, false] {
+                        assert!(!f.intersects(w.arrow(m, up).unwrap()), "{run}");
+                    }
+                    for &(p, r) in &w.rack.plates {
+                        let strip = w.rack.column.to_window * patch::strip_rect(p, r);
+                        assert!(!strip.intersects(*f), "{run} {p:?}");
+                    }
+                }
+            }
+            assert_eq!((eqs, vinyls), (2, 2));
+        }
+    }
+}
+
+/// AC #2 of task-262: every fan turns while its unit runs and rests when it is bypassed.
+#[test]
+fn the_fans_turn_until_bypassed() {
+    let mut w = with_fans(1.0, RackTexture::Off);
+    let fans: Vec<(ModuleRef, Rect)> = w
+        .modules()
+        .into_iter()
+        .flat_map(|m| w.fans(m).into_iter().map(move |f| (m, f)))
+        .collect();
+    assert_eq!(fans.len(), 4);
+    let looks = |w: &Win| fans.iter().map(|&(_, f)| w.blades(f)).collect::<Vec<_>>();
+    let before = looks(&w);
+    w.frames(5);
+    for (a, b) in before.iter().zip(looks(&w)) {
+        assert!(a.len() == 28 && *a != b, "turning");
+    }
+    for bank in &mut w.rack.settings.banks {
+        bank.eq.enabled = false;
+        bank.sub_clean.enabled = false;
+        bank.vinyl.enabled = false;
+    }
+    w.frames(2);
+    let resting = looks(&w);
+    w.frames(5);
+    assert_eq!(resting, looks(&w));
+}
+
+/// AC #2 of task-262: each fan's four screws have ids of their own, also between copies, and
+/// one turns without the others.
+#[test]
+fn each_fan_screw_turns_by_itself() {
+    let mut w = with_fans(1.0, RackTexture::Off);
+    let mut screws = vec![];
+    for m in w.modules() {
+        let number = Plate::Module(m).number();
+        for f in w.fans(m) {
+            for k in 0..4 {
+                let id = Id::unique(("master_rack_fan_screw", number, k));
+                let at = w.ctx.read_response(id).expect("the screw").rect.center();
+                let at = w.rack.column.to_window * at;
+                assert!(f.contains(at), "{m:?} {k}");
+                screws.push((id, at));
+            }
+        }
+    }
+    assert_eq!(screws.len(), 16);
+    for (i, a) in screws.iter().enumerate() {
+        assert!(screws[i + 1..].iter().all(|b| a.0 != b.0 && a.1 != b.1));
+    }
+    let angles = |w: &Win| {
+        let angle = |id| w.ctx.data(|d| d.get_temp::<ScrewTurn>(id)).unwrap().angle();
+        screws.iter().map(|&(id, _)| angle(id)).collect::<Vec<_>>()
+    };
+    // one screw of each of two fans; a screw let go still spins, so it is not
+    // compared afterwards
+    for k in [1, 5] {
+        let before = angles(&w);
+        w.drag(screws[k].1, screws[k].1 + vec2(0.0, 40.0));
+        let after = angles(&w);
+        for (i, (a, b)) in before.iter().zip(&after).enumerate() {
+            if k == 1 || i != 1 {
+                assert_eq!(a != b, i == k, "screw {i} after dragging {k}");
+            }
+        }
+    }
 }

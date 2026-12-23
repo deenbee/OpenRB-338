@@ -1,7 +1,7 @@
 //! The back of the Master Rack (Tab, or the FLIP RACK button), after the back of a hardware
-//! rack: each unit's rear plate at the height of its front, with vents (the EQ a fan, the
-//! bitcrusher a grille over its F38-BCSH chip, ORB-Rotary its two glowing preamp tubes beside a
-//! perforated grille), a serial sticker, a BYPASS light and its audio
+//! rack: each unit's rear plate at the height of its front, with vents (the EQ and ORB-Vinyl a
+//! fan each, the bitcrusher a grille over its F38-BCSH chip, ORB-Rotary its two glowing preamp
+//! tubes beside a perforated grille), a serial sticker, a BYPASS light and its audio
 //! jacks, and the patch cables that carry the signal from unit to unit. The plates and the
 //! cables are the patch's (`plate.rs`, `RackPatch::cables`): ReBirth's mix into MASTER IN, the
 //! modules as they are cabled, and MASTER OUT back to the audio output and to the meters. The
@@ -440,8 +440,9 @@ fn rear_plate(ui: &mut Ui, plate: Plate, full: Rect, bypass: bool, texture: Rack
         Stroke::new(1.0, PLATE_LIGHT),
     );
     let r = patch::upper_rect(plate, full);
-    // the vents, at the left (the back of the front's right end); the EQ has a fan there
-    if kind == Some(ModuleKind::Eq) {
+    // the vents, at the left (the back of the front's right end); the EQ and ORB-Vinyl have a
+    // fan there
+    if matches!(kind, Some(ModuleKind::Eq | ModuleKind::Vinyl)) {
         let s = (r.height() - 36.0).clamp(80.0, 170.0);
         let fan_rect = Rect::from_min_size(
             egui::pos2(r.left() + 30.0, r.center().y - s / 2.0),
@@ -749,8 +750,8 @@ fn sticker(p: &egui::Painter, r: Rect, serial: usize) {
     );
 }
 
-/// The EQ's cooling fan in `r` (a square): a dark housing with a screw in each corner, the
-/// blades at `angle` (radians; they turn while the EQ runs), and over them a wire guard of
+/// A cooling fan in `r` (a square): a dark housing with a screw in each corner, the
+/// blades at `angle` (radians; they turn while the unit runs), and over them a wire guard of
 /// rings crossed by an X. `number` is the plate's, for the screws' ids.
 fn fan(ui: &mut Ui, r: Rect, angle: f32, number: usize) {
     use std::f32::consts::TAU;

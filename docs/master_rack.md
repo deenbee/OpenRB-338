@@ -624,6 +624,10 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   jacks de audio) queda en la parte de arriba, de al menos 100 puntos (78 en las placas chicas:
   MASTER IN, STEREO, Splitter y MASTER OUT; el Mixer, con sus ocho controles, tiene 150,
   `plate.rs`).
+- **Ventiladores** (task-262). ORB-EQ1 y ORB-Vinyl tienen un ventilador cada uno a la
+  izquierda (ORB-Vinyl lo tiene en lugar de las rejillas), del tamaño que da la altura de la
+  placa (80 a 170 puntos, así que el de ORB-Vinyl sale más chico que el del EQ). Gira mientras
+  la unidad está encendida y sus tornillos se giran con el mouse, cada uno por separado.
 - **Alturas.** Una placa crece donde su franja lo pide: `patch::needed_height(placa, ancho)` =
   el mínimo de arriba + la franja. `rack_ui` se lo pasa a cada placa del frente (dato temporal
   de egui) y `unit_with` le pone esa altura mínima, así **el frente y la parte de atrás tienen
