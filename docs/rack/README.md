@@ -37,6 +37,7 @@ free ports.
 - **DOCUMENTATION**, on the top plate, opens this page in your browser.
 - **Arrows:** the two small arrows at the top of each module move it one place up or down. They
   leave every cable where it is, so the sound does not change.
+- **Sides:** on every module the audio inputs are at the left and the outputs at the right.
 - **Audio cables:** drag from jack to jack. One cable per port; a cable that would make a loop is
   refused (the jack shows a red ring). Right-click a jack > Disconnect.
 - **CV cables** (thinner) let ORB-LFO2000 turn other controls. Drag from one of its outputs to a

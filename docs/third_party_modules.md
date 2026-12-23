@@ -1187,8 +1187,9 @@ them yet.
 
 The back is all orb's, from the manifest: vents, the name and the author, the BYPASS light, a stereo
 pair of jacks per port with its label, and the CV strip with a jack and a trim knob per control
-and one for `active` (`masterrack/back.rs`, `masterrack/patch.rs`). Outputs are at the left and
-inputs at the right, spaced evenly. The front grows to the height the back needs, as today.
+and one for `active` (`masterrack/back.rs`, `masterrack/patch.rs`). Inputs start at the
+left column of the built-in plates and outputs end at the right one (30 % and 68 % of the width).
+The front grows to the height the back needs, as today.
 
 ### 7.5 Sharpness
 

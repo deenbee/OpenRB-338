@@ -1441,3 +1441,157 @@ fn each_fan_screw_turns_by_itself() {
         }
     }
 }
+
+// ---- the sides of the back's jacks (task-267) -----------------------------------------------
+
+/// The labels of the audio jacks, and of ORB-LFO2000's groups of outputs.
+const JACK_LABELS: [&str; 18] = [
+    "AUDIO IN",
+    "AUDIO OUT",
+    "METER INPUT",
+    "METER OUT",
+    "MIX OUT",
+    "808 KEY OUT",
+    "909 KEY OUT",
+    "OUT A",
+    "OUT B",
+    "IN 1",
+    "IN 2",
+    "IN 3",
+    "IN 4",
+    "LFO 1 OUT",
+    "LFO 1 INV",
+    "LFO 2 OUT",
+    "LFO 2 INV",
+    "SUM",
+];
+
+/// The pairs of jacks on the back of `plate`; ORB-LFO2000's groups of outputs.
+fn jack_wells(plate: Plate) -> usize {
+    match plate {
+        Plate::Header => 0,
+        Plate::Meters => 1,
+        Plate::MasterIn => 4,
+        Plate::MasterOut => 3,
+        Plate::Module(m) => match m.kind {
+            ModuleKind::Lfo => 5,
+            ModuleKind::Splitter => 3,
+            ModuleKind::Mixer => 5,
+            _ => 2,
+        },
+    }
+}
+
+/// AC #2 of task-267: every jack's well and label, on every kind and on the copies with the
+/// longest names, at every skin and zoom, are in their plate and over no name, light, serial
+/// plate, fan, window, vent, arrow, CV strip or other jack. The windows keep their size.
+#[test]
+fn every_jack_of_the_back_is_clear_of_the_rest() {
+    let _look = art::LookGuard::take();
+    let edge = Color32::from_rgb(0x4a, 0x4c, 0x50);
+    for texture in [RackTexture::Off, RackTexture::Grain, RackTexture::Desk] {
+        for zoom in [0.75, 1.0, 1.5] {
+            let mut w = with_fans(zoom, texture);
+            for kind in [
+                ModuleKind::Saturation,
+                ModuleKind::Compressor,
+                ModuleKind::Rotary,
+            ] {
+                while w.rack.insert_module(kind, 4) {}
+            }
+            w.frames(3);
+            let all = texts(&w.shapes);
+            let ink = |t: &egui::epaint::TextShape| t.galley.mesh_bounds.translate(t.pos.to_vec2());
+            let listed = plates(&w.rack.settings.patch);
+            let mut windows = 0;
+            for &p in &listed[1..] {
+                let plate = w.plate(p);
+                let run = format!("{texture:?} {zoom} {p:?}");
+                let lfo = p.module().is_some_and(|m| m.kind == ModuleKind::Lfo);
+                let mut jacks = vec![];
+                let mut others = vec![];
+                for t in &all {
+                    let r = ink(t);
+                    if !plate.contains(r.center()) {
+                        continue;
+                    }
+                    match t.galley.text() {
+                        // the L and R under a pair are inside its well, as ORB-LFO2000's
+                        // numbers are inside its groups
+                        "L" | "R" => {}
+                        "1" | "2" | "3" | "4" | "1+2" if lfo => {}
+                        s if JACK_LABELS.contains(&s) || s == "CV OUTPUT" => {}
+                        _ => others.push(r),
+                    }
+                }
+                let mut wells = vec![];
+                for c in &w.shapes {
+                    let r = match &c.shape {
+                        egui::Shape::Rect(r) if plate.contains(r.rect.center()) => r,
+                        egui::Shape::Circle(c) if plate.contains(c.center) => {
+                            if c.fill == AMBER || c.fill == super::super::OFF_LED {
+                                others.push(Rect::from_center_size(
+                                    c.center,
+                                    egui::Vec2::splat(2.0 * c.radius),
+                                ));
+                            }
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    let size = r.rect.size() / zoom;
+                    let is = |w: f32, h: f32| (size - vec2(w, h)).length() < 0.5;
+                    let stroked = r.stroke.color == super::super::PLATE_EDGE;
+                    let pair = !lfo && stroked && is(64.0, 40.0);
+                    let group = lfo && stroked && (is(102.0, 32.0) || is(24.0, 32.0));
+                    if pair || group {
+                        wells.push(r.rect);
+                    } else if r.stroke.color == edge && r.stroke.width > 2.0 * zoom {
+                        windows += 1;
+                        let width = plate.width() / zoom;
+                        let right = (width * 0.30 - 59.0).max(180.0);
+                        let got = (r.rect.right() - plate.left()) / zoom;
+                        assert!((got - right).abs() < 0.5, "{run} {got} {right}");
+                        others.push(r.rect);
+                    } else if r.fill == back_sticker()
+                        || r.fill == FAN_HOUSING
+                        || r.fill == super::super::WELL && is(70.0, 4.0)
+                        || is(360.0, 66.0)
+                    {
+                        others.push(r.rect);
+                    }
+                }
+                assert_eq!(wells.len(), jack_wells(p), "{run}");
+                jacks.extend(wells.iter().copied());
+                for t in &all {
+                    let r = ink(t);
+                    let s = t.galley.text();
+                    if plate.contains(r.center()) && (JACK_LABELS.contains(&s) || s == "CV OUTPUT")
+                    {
+                        jacks.push(r);
+                    }
+                }
+                if let Some(m) = p.module() {
+                    others.extend([true, false].map(|up| w.arrow(m, up).expect("an arrow")));
+                }
+                let &(_, r) = w.rack.plates.iter().find(|(q, _)| *q == p).unwrap();
+                let strip = w.rack.column.to_window * patch::strip_rect(p, r);
+                if !patch::plate_inputs(p).is_empty() {
+                    others.push(strip);
+                }
+                // the name, and the serial sticker or plate, at least
+                assert!(others.len() >= 3, "{run}: {others:?}");
+                for j in &jacks {
+                    assert!(plate.contains_rect(*j), "{run} {j:?}");
+                    for o in &others {
+                        assert!(!j.intersects(*o), "{run} {j:?} over {o:?}");
+                    }
+                }
+                for (i, a) in wells.iter().enumerate() {
+                    assert!(wells[i + 1..].iter().all(|b| !a.intersects(*b)), "{run}");
+                }
+            }
+            assert!(windows >= 5, "{texture:?} {zoom}: {windows} windows");
+        }
+    }
+}

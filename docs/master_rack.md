@@ -585,6 +585,14 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   `RackPatch::cables` más los fijos (la cabecera a MASTER IN; MASTER OUT a la cabecera y a los
   medidores). Los cables de audio del *patch* se conectan a mano (task-208, abajo); los fijos
   no.
+- **Lados de los jacks** (task-267). En todas las placas las entradas de audio están a la
+  izquierda y las salidas a la derecha, en dos columnas comunes (al 30 % y al 68 % del ancho de
+  la placa; `back::IN_X` y `OUT_X`). Las placas con varias salidas (Splitter, MASTER IN, MASTER
+  OUT) las terminan en la columna de salida; las cuatro entradas del Mixer empiezan en la de
+  entrada; `METER INPUT` está en la de entrada. Las salidas de CV de ORB-LFO2000 van hacia la
+  derecha, hasta antes de la etiqueta de serie. La placa de arriba no sigue la regla: es el
+  extremo del rack (lo que entra desde ReBirth a la izquierda, lo que sale a la salida de audio a
+  la derecha).
 - **Cables de audio a mano (task-208).** Con la misma mano que los de CV (`patch::Jack::AudioOut`
   y `AudioIn`, un `PortRef` del *patch*): apretar un jack libre y arrastrar saca un cable
   estéreo (dos puntas, una de cada jack del par, que siguen al puntero); soltarlo sobre

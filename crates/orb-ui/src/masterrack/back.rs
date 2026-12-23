@@ -63,43 +63,51 @@ const fn inp(port: u8, label: &'static str, x: f32) -> Group {
     Group { port, label, x }
 }
 
-/// Where the AUDIO OUT pair of a plain module is: the windows at the left end short of it.
-const OUT_X: f32 = 0.30;
+/// The column of the audio inputs, at the left: the fans and windows end short of it.
+const IN_X: f32 = 0.30;
+/// The column of the audio outputs, at the right: short of the longest names.
+const OUT_X: f32 = 0.68;
+/// Between the outputs of a plate that has several (the last is on [`OUT_X`]), and between the
+/// mixer's inputs (the first is on [`IN_X`]).
+const OUT_STEP: f32 = 0.12;
+const IN_STEP: f32 = 0.09;
 
 /// MASTER OUT's fixed outputs: the audio output and the meters.
 const TO_OUTPUT: u8 = 0;
 const TO_METERS: u8 = 1;
 
-/// The jack groups of a plate.
+/// The jack groups of a plate: on every unit the inputs at the left and the outputs at the
+/// right. The top plate is the rack's own end: what comes in at the left, what leaves at the
+/// right.
 fn groups(plate: Plate) -> &'static [Group] {
     const HEADER: [Group; 2] = [
         out(0, "FROM REBIRTH MIXER", 0.24),
         inp(0, "TO AUDIO OUTPUT", 0.76),
     ];
-    const METERS: [Group; 1] = [inp(0, "METER INPUT", 0.62)];
+    const METERS: [Group; 1] = [inp(0, "METER INPUT", IN_X)];
     const MASTER_IN: [Group; 4] = [
-        out(MASTER_IN_MIX, "MIX OUT", 0.24),
-        out(MASTER_IN_KEY808, "808 KEY OUT", 0.36),
-        out(MASTER_IN_KEY909, "909 KEY OUT", 0.48),
-        inp(0, "AUDIO IN", 0.62),
+        inp(0, "AUDIO IN", IN_X),
+        out(MASTER_IN_MIX, "MIX OUT", OUT_X - 2.0 * OUT_STEP),
+        out(MASTER_IN_KEY808, "808 KEY OUT", OUT_X - OUT_STEP),
+        out(MASTER_IN_KEY909, "909 KEY OUT", OUT_X),
     ];
     const MASTER_OUT: [Group; 3] = [
-        out(TO_OUTPUT, "AUDIO OUT", OUT_X),
-        out(TO_METERS, "METER OUT", 0.46),
-        inp(0, "AUDIO IN", 0.62),
+        inp(0, "AUDIO IN", IN_X),
+        out(TO_OUTPUT, "AUDIO OUT", OUT_X - OUT_STEP),
+        out(TO_METERS, "METER OUT", OUT_X),
     ];
-    const PROCESSOR: [Group; 2] = [out(0, "AUDIO OUT", OUT_X), inp(0, "AUDIO IN", 0.62)];
+    const PROCESSOR: [Group; 2] = [inp(0, "AUDIO IN", IN_X), out(0, "AUDIO OUT", OUT_X)];
     const SPLITTER: [Group; 3] = [
-        out(SPLITTER_OUT_A, "OUT A", 0.24),
-        out(SPLITTER_OUT_B, "OUT B", 0.36),
-        inp(0, "AUDIO IN", 0.62),
+        inp(0, "AUDIO IN", IN_X),
+        out(SPLITTER_OUT_A, "OUT A", OUT_X - OUT_STEP),
+        out(SPLITTER_OUT_B, "OUT B", OUT_X),
     ];
     const MIXER: [Group; 5] = [
-        out(0, "AUDIO OUT", 0.24),
-        inp(0, "IN 1", 0.38),
-        inp(1, "IN 2", 0.47),
-        inp(2, "IN 3", 0.56),
-        inp(3, "IN 4", 0.65),
+        inp(0, "IN 1", IN_X),
+        inp(1, "IN 2", IN_X + IN_STEP),
+        inp(2, "IN 3", IN_X + 2.0 * IN_STEP),
+        inp(3, "IN 4", IN_X + 3.0 * IN_STEP),
+        out(0, "AUDIO OUT", OUT_X),
     ];
     match plate {
         Plate::Header => &HEADER,
@@ -493,16 +501,16 @@ fn rear_plate(ui: &mut Ui, plate: Plate, full: Rect, bypass: bool, texture: Rack
         let angle = if bypass { 0.0 } else { t * 9.0 };
         fan(ui, fan_rect, angle, plate.number());
     } else if kind == Some(ModuleKind::Bitcrush) {
-        // the window ends short of the AUDIO OUT jacks
-        let right = r.left() + r.width() * OUT_X - PAIR / 2.0 - 44.0;
+        // the window ends short of the AUDIO IN jacks
+        let right = r.left() + r.width() * IN_X - PAIR / 2.0 - 44.0;
         let window = Rect::from_min_max(
             egui::pos2(r.left() + 26.0, r.top() + 16.0),
             egui::pos2(right.max(r.left() + 180.0), r.bottom() - 16.0),
         );
         crush_window(ui, window, !bypass);
     } else if kind == Some(ModuleKind::Rotary) {
-        // the same room as the bitcrusher's window, short of the AUDIO OUT jacks
-        let right = r.left() + r.width() * OUT_X - PAIR / 2.0 - 44.0;
+        // the same room as the bitcrusher's window, short of the AUDIO IN jacks
+        let right = r.left() + r.width() * IN_X - PAIR / 2.0 - 44.0;
         let window = Rect::from_min_max(
             egui::pos2(r.left() + 26.0, r.top() + 16.0),
             egui::pos2(right.max(r.left() + 180.0), r.bottom() - 16.0),
@@ -1427,6 +1435,43 @@ mod tests {
         assert_eq!(plate_height(eq_plate, 60.0, w), eq);
         assert_eq!(plate_height(eq_plate, eq + 106.0, w), eq + 100.0);
         assert_eq!(plate_height(Plate::Header, 120.0, w), 114.0);
+    }
+
+    /// AC #1 of task-267: on every rear plate but the top one the audio inputs are left of the
+    /// outputs, in two columns shared by all the plates, with each pair's L left of its R.
+    #[test]
+    fn inputs_are_at_the_left_and_outputs_at_the_right() {
+        let mut all = vec![Plate::Meters, Plate::MasterIn, Plate::MasterOut];
+        all.extend(ModuleKind::MOVABLE.map(|k| Plate::Module(ModuleRef::new(k, 0))));
+        for plate in all {
+            let xs = |input: bool| -> Vec<f32> {
+                groups(plate)
+                    .iter()
+                    .filter(|g| matches!(g.port, Port::In(_)) == input)
+                    .map(|g| g.x)
+                    .collect()
+            };
+            let (inputs, outputs) = (xs(true), xs(false));
+            // in their ports' order, left to right
+            for v in [&inputs, &outputs] {
+                assert!(v.is_sorted_by(|a, b| a < b), "{plate:?} {v:?}");
+            }
+            if let Some(&first) = inputs.first() {
+                assert_eq!(first, IN_X, "{plate:?}");
+            }
+            if let Some(&last) = outputs.last() {
+                assert_eq!(last, OUT_X, "{plate:?}");
+                assert!(inputs.iter().all(|&x| x < outputs[0]), "{plate:?}");
+            }
+            let r = Rect::from_min_size(Pos2::ZERO, vec2(882.0, 190.0));
+            for g in groups(plate) {
+                let at = |side| jack_pos(&[(plate, r)], (plate, g.port), side).unwrap();
+                assert!(at(0).x < at(1).x && at(0).y == at(1).y, "{plate:?}");
+            }
+        }
+        // the top plate is as it was: from ReBirth at the left, to the audio output right
+        assert!(matches!(groups(Plate::Header)[0].port, Port::Out(_)));
+        assert!(groups(Plate::Header)[0].x < groups(Plate::Header)[1].x);
     }
 
     /// The screen of the headless tests: tall enough for the whole back at 1.5x.

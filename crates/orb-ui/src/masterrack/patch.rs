@@ -710,10 +710,11 @@ const OUT_GROUPS: [(&str, usize); 5] = [
     ("LFO 2 INV", 12),
     ("SUM", 16),
 ];
-/// The outputs' spacing, the gap between their groups, and where the first is.
+/// The outputs' spacing, the gap between their groups, and where the first is: as far right as
+/// the serial sticker allows (outputs are at the right of a plate).
 const OUT_DX: f32 = 26.0;
 const OUT_GAP: f32 = 20.0;
-const OUT_LEFT: f32 = 130.0;
+const OUT_LEFT: f32 = 210.0;
 
 /// Where output `out` is on ORB-LFO2000's plate, whose upper part is `upper`.
 fn output_pos(upper: Rect, out: CvOutput) -> Pos2 {
