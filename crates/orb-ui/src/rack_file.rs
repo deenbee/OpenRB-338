@@ -42,9 +42,10 @@ use std::path::{Path, PathBuf};
 
 use orb_engine::master_rack::{
     CLASSCOMP_RATIO_INF, CV_DEFAULT_TRIM, Cartridge, CrushMode, CvSource, EQ_BANDS, EqTarget,
-    KeySource, LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ, LFO_SHUFFLE_MAX, LfoUnitSettings, MAX_COPIES,
-    MIXER_MAX_DB, MIXER_OFF_DB, MasterRackSettings, ModuleKind, ModuleRef, PortRef, RackCvCable,
-    RackCvPatch, RackPatch, RackSettings, RotorSpeed, SYNC_DIVISIONS, Waveform,
+    INPUT_TRIM_MAX_DB, INPUT_TRIM_MIN_DB, KeySource, LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ,
+    LFO_SHUFFLE_MAX, LfoUnitSettings, MAX_COPIES, MIXER_MAX_DB, MIXER_OFF_DB, MasterRackSettings,
+    ModuleKind, ModuleRef, PortRef, RackCvCable, RackCvPatch, RackPatch, RackSettings, RotorSpeed,
+    SYNC_DIVISIONS, Waveform,
     params::{self, ParamRef, Unit},
 };
 use toml::{Table, Value};
@@ -396,7 +397,8 @@ fn read_bank(root: &Table, version: i64) -> Result<MasterRackSettings, String> {
         ..Default::default()
     };
     let r = Reader(Some(root));
-    r.num("input_trim_db", &mut s.input_trim_db, -12.0, 12.0);
+    let (lo, hi) = (INPUT_TRIM_MIN_DB, INPUT_TRIM_MAX_DB);
+    r.num("input_trim_db", &mut s.input_trim_db, lo, hi);
 
     let eq = r.sub("eq");
     // SUB CLEAN, the EQ's input stage (version 4; older files are migrated to it)
@@ -1439,7 +1441,7 @@ mod tests {
                     [limiter]\nceiling_db = 5\nboost_db = nan\n[compressor]\nratio = -3\n\
                     release_ms = 2\n";
         let s = from_text(text).unwrap();
-        assert_eq!(s.input_trim_db, 12.0);
+        assert_eq!(s.input_trim_db, INPUT_TRIM_MAX_DB);
         assert_eq!(s.limiter.ceiling_db, 0.0);
         assert_eq!(
             s.limiter.boost_db,
@@ -1447,6 +1449,26 @@ mod tests {
         );
         assert_eq!(s.compressor.ratio, 1.0);
         assert_eq!(s.compressor.release_ms, 10.0);
+    }
+
+    /// task-265: TRIM is -24 to +3 dB. An older file's value above +3 (it went to +12) loads
+    /// as +3; every other value loads with the same bits.
+    #[test]
+    fn an_old_files_trim_above_3_db_loads_as_3_and_the_rest_as_it_is() {
+        let load = |db: f32| {
+            let text = format!(
+                "format = \"OpenRB-F38 Master Rack\"\nversion = 1\ninput_trim_db = {db:?}\n"
+            );
+            from_text(&text).unwrap().input_trim_db
+        };
+        assert_eq!((INPUT_TRIM_MIN_DB, INPUT_TRIM_MAX_DB), (-24.0, 3.0));
+        for db in [12.0, 3.5, 3.001] {
+            assert_eq!(load(db), 3.0, "{db}");
+        }
+        for db in [3.0, 2.9, 0.0, -0.3, -12.0, -23.999, -24.0] {
+            assert_eq!(load(db).to_bits(), db.to_bits(), "{db}");
+        }
+        assert_eq!(load(-99.0), -24.0);
     }
 
     #[test]

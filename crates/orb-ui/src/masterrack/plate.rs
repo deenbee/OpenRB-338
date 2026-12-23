@@ -6,12 +6,15 @@
 
 use eframe::egui::{Align2, FontId, RichText, Sense, Stroke, Ui, pos2, vec2};
 use orb_engine::master_rack::params::Unit;
-use orb_engine::master_rack::{MIXER_MAX_DB, MIXER_OFF_DB, ModuleKind, ModuleRef, RackPatch};
+use orb_engine::master_rack::{
+    INPUT_TRIM_MAX_DB, INPUT_TRIM_MIN_DB, MIXER_MAX_DB, MIXER_OFF_DB, ModuleKind, ModuleRef,
+    RackPatch,
+};
 
 use super::{
-    CELL, CREAM, LABEL, MasterRack, PLATE_EDGE, Spec, bitcrush_unit, classcomp, compressor_unit,
-    eq_unit, fmt_db, fmt_hz, header_unit, knob, led_switch, lfo, limiter_unit, meters_unit, rotary,
-    saturation_unit, unit, vinyl_unit,
+    AMBER, CELL, CREAM, LABEL, MasterRack, PLATE_EDGE, Spec, bitcrush_unit, classcomp,
+    compressor_unit, eq_unit, fmt_db, fmt_hz, header_unit, knob, led_switch, lfo, limiter_unit,
+    meters_unit, rotary, saturation_unit, slider, trim_slider_id, unit, unit_row, vinyl_unit,
 };
 
 /// One plate of the rack. `Module` is a movable module of the patch; the others are fixed.
@@ -86,7 +89,7 @@ impl Plate {
         match self {
             Plate::Header => 120.0,
             Plate::Meters => 130.0,
-            Plate::MasterIn => 136.0,
+            Plate::MasterIn => 84.0,
             Plate::MasterOut => 84.0,
             Plate::Module(m) => match m.kind {
                 ModuleKind::Lfo => 190.0,
@@ -198,16 +201,31 @@ pub(super) fn module_front(ui: &mut Ui, rack: &mut MasterRack, m: ModuleRef) -> 
 /// MASTER IN: what comes out of ReBirth, through the input trim (task-212).
 fn master_in_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     let s = &mut rack.settings.banks[0];
-    unit(ui, MASTER_IN, None, |ui| {
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let spec = Spec::lin("TRIM", -12.0, 12.0, 0.0, fmt_db);
-            changed |= knob(ui, &spec, &mut s.input_trim_db, None, false);
-        });
+    unit_row(ui, MASTER_IN, |ui| {
+        // the plate's width: the row's, the frame's margins (16 + 16) and stroke (1 + 1)
+        // (never less than its cap needs, on a very narrow rack)
+        let width = (TRIM_SLIDER_W * (ui.max_rect().width() + 34.0)).max(32.0);
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let spec = Spec::lin("TRIM", INPUT_TRIM_MIN_DB, INPUT_TRIM_MAX_DB, 0.0, fmt_db);
+        ui.add_space(24.0);
+        ui.label(RichText::new(spec.label).size(10.0).color(LABEL));
+        ui.add_space(10.0);
+        let changed = slider(ui, trim_slider_id(), width, &mut s.input_trim_db, &spec);
+        // the value next to the slider's right end; the rest of the plate stays plain
+        let (r, _) = ui.allocate_exact_size(vec2(64.0, 20.0), Sense::hover());
+        ui.painter().text(
+            r.left_center() + vec2(8.0, 0.0),
+            Align2::LEFT_CENTER,
+            (spec.fmt)(s.input_trim_db),
+            FontId::monospace(10.5),
+            AMBER,
+        );
         changed
     })
 }
+
+/// The width of MASTER IN's slider, as a part of the plate's.
+const TRIM_SLIDER_W: f32 = 0.3;
 
 fn stereo_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let s = &mut rack.settings.banks[inst].stereo;

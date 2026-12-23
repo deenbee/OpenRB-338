@@ -5,6 +5,10 @@
 //! renders the modular rack's default patch against it bit for bit. Do not edit: a change here
 //! is a change of the reference.
 //!
+//! One exception (task-265): the range of `input.trim_db` in `params.rs` is the live registry's
+//! (-24 to +3 dB, it was -12 to +12), so that a scenario sets the same trim on both sides. The
+//! processing is untouched.
+//!
 //! The original module comment follows.
 //!
 //! The Master Rack DSP processor for OpenRB-F38.

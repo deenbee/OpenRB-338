@@ -1,5 +1,6 @@
 //! The CV patching on the back of the Master Rack (task-196). Each unit's rear plate has a CV
-//! INPUT strip at its bottom: one small jack per control of the parameter registry (in the
+//! INPUT strip at its bottom (MASTER IN's one input is in its audio jacks' row instead,
+//! task-265): one small jack per control of the parameter registry (in the
 //! registry's order, `params::ids_of`), its label, and a small trim knob (-100 to +100 %) beside
 //! it. ORB-LFO2000's plate has its 17 CV outputs instead of audio jacks: per LFO four normal and
 //! four inverted, and the 1+2 sum.
@@ -675,15 +676,24 @@ pub(super) fn strip_height(n: usize, width: f32) -> f32 {
     STRIP_HEAD + rows as f32 * ROW_H + STRIP_FOOT
 }
 
+/// The CV inputs in the strip of `plate`: all of them, but none on MASTER IN, whose one is in
+/// the audio jacks' row ([`row_input_pos`]).
+fn strip_count(plate: Plate) -> usize {
+    match plate {
+        Plate::MasterIn => 0,
+        _ => plate_inputs(plate).len(),
+    }
+}
+
 /// The least height of rear plate `plate` when it is `width` wide: its upper part and its CV
 /// strip (0 for the header and the meters). The front's unit grows to it too.
 pub(super) fn needed_height(plate: Plate, width: f32) -> f32 {
-    plate.upper_min() + strip_height(plate_inputs(plate).len(), width)
+    plate.upper_min() + strip_height(strip_count(plate), width)
 }
 
 /// The CV strip of plate `plate` drawn in `r`: its bottom.
 pub(super) fn strip_rect(plate: Plate, r: Rect) -> Rect {
-    let h = strip_height(plate_inputs(plate).len(), r.width());
+    let h = strip_height(strip_count(plate), r.width());
     Rect::from_min_max(pos2(r.left(), r.bottom() - h), r.max)
 }
 
@@ -700,6 +710,33 @@ fn input_pos(strip: Rect, k: usize) -> Pos2 {
         strip.left() + STRIP_SIDE + col as f32 * CELL_W + JACK_DX,
         strip.top() + STRIP_HEAD + row as f32 * ROW_H + 10.0,
     )
+}
+
+/// How far left of the middle of the AUDIO IN jacks the middle of MASTER IN's CV input is, the
+/// jack and its trim pot [`TRIM_DX`] apart around it.
+const ROW_CELL_DX: f32 = 62.0;
+
+/// Where MASTER IN's CV input jack is on its plate's upper part `upper`: in the audio jacks'
+/// row, at the left of AUDIO IN.
+fn row_input_pos(upper: Rect) -> Pos2 {
+    pos2(
+        upper.left() + upper.width() * back::IN_X - ROW_CELL_DX - TRIM_DX / 2.0,
+        upper.center().y + 6.0,
+    )
+}
+
+/// The heading and the recess of MASTER IN's CV input, its jack at `c`.
+fn row_input_art(p: &Painter, c: Pos2) {
+    let mid = c + vec2(TRIM_DX / 2.0, 0.0);
+    p.text(
+        mid - vec2(0.0, 22.0),
+        Align2::CENTER_BOTTOM,
+        "CV INPUT",
+        FontId::proportional(8.0),
+        CREAM,
+    );
+    let well = Rect::from_center_size(mid + vec2(0.0, 2.0), vec2(48.0, 40.0));
+    p.rect_stroke(well, 3.0, Stroke::new(1.0, PLATE_EDGE), StrokeKind::Inside);
 }
 
 /// The output groups on ORB-LFO2000's plate: their labels and their first jacks.
@@ -855,9 +892,18 @@ pub(super) fn jacks_ui(
             }
         }
         let strip = strip_rect(plate, r);
-        strip_art(&p, strip, "CV INPUT");
+        let in_row = plate == Plate::MasterIn;
+        if in_row {
+            row_input_art(&p, row_input_pos(upper_rect(plate, r)));
+        } else {
+            strip_art(&p, strip, "CV INPUT");
+        }
         for (k, &id) in inputs.iter().enumerate() {
-            let c = input_pos(strip, k);
+            let c = if in_row {
+                row_input_pos(upper_rect(plate, r))
+            } else {
+                input_pos(strip, k)
+            };
             p.text(
                 c + vec2(TRIM_DX / 2.0, JACK_R + 2.0),
                 Align2::CENTER_TOP,

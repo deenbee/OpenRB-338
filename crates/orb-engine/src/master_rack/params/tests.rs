@@ -560,21 +560,21 @@ fn flatten_reads_nested_structs_and_arrays() {
 fn cv_moves_a_continuous_control_by_trim_times_its_range() {
     let s = MasterRackSettings::default();
     let mut h = CvHold::default();
-    // linear: the input trim at 0 dB over -12..+12
+    // linear: the input trim at 0 dB over -24..+3
     let trim = id("input.trim_db");
     let cases = [
-        (-1.0, -1.0, 12.0),
+        (-1.0, -1.0, 3.0),
         (-1.0, 0.0, 0.0),
-        (-1.0, 1.0, -12.0),
+        (-1.0, 1.0, -24.0),
         (0.0, -1.0, 0.0),
         (0.0, 0.0, 0.0),
         (0.0, 1.0, 0.0),
-        (1.0, -1.0, -12.0),
+        (1.0, -1.0, -24.0),
         (1.0, 0.0, 0.0),
-        (1.0, 1.0, 12.0),
-        (1.0, 0.5, 12.0),
-        (0.25, 0.5, 3.0),
-        (-0.5, 0.5, -6.0),
+        (1.0, 1.0, 3.0),
+        (1.0, 0.5, 3.0),
+        (0.25, -0.5, -3.375),
+        (-0.5, 0.5, -6.75),
     ];
     for (cv, tr, want) in cases {
         assert_eq!(
@@ -590,7 +590,7 @@ fn cv_moves_a_continuous_control_by_trim_times_its_range() {
     assert!((apply_cv(&s, ceil, -1.0, 1.0, &mut h) - -3.0).abs() < 1e-6);
     assert!((apply_cv(&s, ceil, -1.0, 0.5, &mut h) - (-0.1 - 1.45)).abs() < 1e-6);
     // out of range inputs are clamped, NaN reads 0
-    assert_eq!(apply_cv(&s, trim, 7.0, 3.0, &mut h), 12.0);
+    assert_eq!(apply_cv(&s, trim, 7.0, 3.0, &mut h), 3.0);
     assert_eq!(apply_cv(&s, trim, f64::NAN, 1.0, &mut h), 0.0);
     assert_eq!(apply_cv(&s, trim, 1.0, f64::NAN, &mut h), 0.0);
 

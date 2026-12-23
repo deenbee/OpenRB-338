@@ -118,7 +118,7 @@ debe seguir estrictamente los principios aquí definidos.
 
 ### Módulo 0: Master Power & Input Gain
 - **Power Switch:** `Bypass` (Off) / `Active` (On).
-- **Input Trim:** -12 dB a +12 dB (default: 0 dB).
+- **Input Trim:** -24 dB a +3 dB (default: 0 dB; task-265).
 - **LED Indicator:** Verde cuando está activo y procesando, apagado en Bypass.
 
 ### Módulo 1: Sub-Clean (Infrasonic High-Pass Filter)

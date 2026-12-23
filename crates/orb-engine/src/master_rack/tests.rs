@@ -2042,9 +2042,10 @@ fn the_meters_carry_the_lfos_and_the_modulated_controls() {
     for (i, slot) in m.cv.iter().enumerate() {
         match i {
             14 => {
-                // -1 * 50 % of 24 dB from 0 dB: -12 dB, the bottom
+                // -1 * 50 % of 27 dB from 0 dB: -13.5 dB, 10.5 dB above the bottom
                 let c = slot.unwrap();
-                assert_eq!((c.to.id(), c.norm), (pid("input.trim_db"), 0.0));
+                assert_eq!(c.to.id(), pid("input.trim_db"));
+                assert!((c.norm - 10.5 / 27.0).abs() < 1e-6, "{}", c.norm);
             }
             16 => {
                 // the sum toggles AUTO release on (the knob then reads 200 ms)

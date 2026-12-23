@@ -28,8 +28,9 @@
 
 use super::lfo::{LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ, LFO_SHUFFLE_MAX, SYNC_DIVISIONS, Waveform};
 use super::{
-    AUTO_MAX_S, AUTO_MIN_S, CLASSCOMP_RATIO_INF, Cartridge, CrushMode, EqTarget, KeySource,
-    MAX_COPIES, MIXER_MAX_DB, MIXER_OFF_DB, MasterRackSettings, RotorSpeed,
+    AUTO_MAX_S, AUTO_MIN_S, CLASSCOMP_RATIO_INF, Cartridge, CrushMode, EqTarget, INPUT_TRIM_MAX_DB,
+    INPUT_TRIM_MIN_DB, KeySource, MAX_COPIES, MIXER_MAX_DB, MIXER_OFF_DB, MasterRackSettings,
+    RotorSpeed,
 };
 
 /// The Master Rack's units, top to bottom.
@@ -822,8 +823,8 @@ static PARAMS: &[Param] = &[
         "input.trim_db",
         Input,
         "TRIM",
-        -12.0,
-        12.0,
+        INPUT_TRIM_MIN_DB as f64,
+        INPUT_TRIM_MAX_DB as f64,
         Linear,
         input_trim_db
     ),

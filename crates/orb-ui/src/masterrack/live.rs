@@ -99,7 +99,17 @@ pub(super) fn ring(p: &Painter, center: Pos2, radius: f32, t: f32, norm: f32) {
         points,
         Stroke::new(1.5, RING.gamma_multiply(0.55)),
     ));
-    let tip = at(center, radius, a1);
-    p.circle_filled(tip, 2.4, Color32::from_black_alpha(160));
-    p.circle_filled(tip, DOT_RADIUS, RING);
+    dot(p, at(center, radius, a1));
+}
+
+/// The [`ring`] of a horizontal slider: a line from where the set value is (`from`) to where
+/// the effective one is (`to`), with the same dot at the effective one.
+pub(super) fn bar(p: &Painter, from: Pos2, to: Pos2) {
+    p.line_segment([from, to], Stroke::new(1.5, RING.gamma_multiply(0.55)));
+    dot(p, to);
+}
+
+fn dot(p: &Painter, at: Pos2) {
+    p.circle_filled(at, 2.4, Color32::from_black_alpha(160));
+    p.circle_filled(at, DOT_RADIUS, RING);
 }

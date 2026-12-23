@@ -693,8 +693,9 @@ static PARAMS: &[Param] = &[
         "input.trim_db",
         Input,
         "TRIM",
-        -12.0,
-        12.0,
+        // task-265: the live range, so the equivalence scenarios set what both take
+        crate::master_rack::INPUT_TRIM_MIN_DB as f64,
+        crate::master_rack::INPUT_TRIM_MAX_DB as f64,
         Linear,
         input_trim_db
     ),

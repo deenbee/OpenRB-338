@@ -33,6 +33,8 @@ mod column;
 mod docs_page_test;
 mod lfo;
 mod live;
+#[cfg(test)]
+mod master_in_test;
 mod patch;
 mod plate;
 mod rotary;
@@ -1203,7 +1205,49 @@ fn unit_with(
     header: impl FnOnce(&mut Ui) -> bool,
     add: impl FnOnce(&mut Ui) -> bool,
 ) -> bool {
-    let mut changed = false;
+    unit_frame(ui, title, |ui| {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            unit_title(ui, title);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(on) = on
+                    && led_switch(ui, "ACTIVE", on)
+                {
+                    changed = true;
+                }
+                changed |= header(ui);
+            });
+        });
+        ui.add_space(2.0);
+        add(ui) | changed
+    })
+}
+
+/// The height of a [`unit_row`]'s row: with the frame's margins the plate is 78 points high,
+/// as the small rear plates are.
+const UNIT_ROW_H: f32 = 60.0;
+
+/// A plate that is one row, its title and then what `add` draws, all centered in it.
+fn unit_row(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> bool) -> bool {
+    unit_frame(ui, title, |ui| {
+        let size = vec2(ui.available_width(), UNIT_ROW_H);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            ui.set_min_size(size);
+            unit_title(ui, title);
+            add(ui)
+        })
+        .inner
+    })
+}
+
+fn unit_title(ui: &mut Ui, title: &str) {
+    ui.label(RichText::new(title).size(12.0).strong().color(AMBER));
+}
+
+/// The plate of [`unit_with`] and [`unit_row`]: the frame, its surface, the screws of `title`
+/// and the gap under it; `content` draws inside it and says whether something changed.
+fn unit_frame(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui) -> bool) -> bool {
     let texture = ui
         .data(|d| d.get_temp::<RackTexture>(texture_id()))
         .unwrap_or(RackTexture::Off);
@@ -1228,21 +1272,9 @@ fn unit_with(
             ui.set_width(ui.available_width());
             // the plate's outer height: the content, the margins (8 + 8) and the stroke (1 + 1)
             ui.set_min_height((min_h - 18.0).max(0.0));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).size(12.0).strong().color(AMBER));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(on) = on
-                        && led_switch(ui, "ACTIVE", on)
-                    {
-                        changed = true;
-                    }
-                    changed |= header(ui);
-                });
-            });
-            ui.add_space(2.0);
-            add(ui)
+            content(ui)
         });
-    changed |= out.inner;
+    let changed = out.inner;
     let r = out.response.rect;
     match texture {
         RackTexture::Off => {}
@@ -2374,52 +2406,11 @@ fn fader(ui: &mut Ui, label: &str, value: &mut f32, min: f32, max: f32, default:
     let (cell, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let before = *value;
     let track = Rect::from_center_size(pos2(cell.center().x, cell.top() + 42.0), vec2(30.0, 80.0));
-    let travel = track.height() - 16.0;
-    let mut t = ((*value - min) / (max - min)).clamp(0.0, 1.0);
-    let fine = ui.input(|i| i.modifiers.shift);
-    if resp.dragged() {
-        t -= resp.drag_delta().y / travel * if fine { 0.2 } else { 1.0 };
-    }
-    if resp.hovered() {
-        t += ui.input(|i| i.smooth_scroll_delta.y) * if fine { 0.0004 } else { 0.0016 };
-    }
-    t = t.clamp(0.0, 1.0);
-    if resp.double_clicked() {
-        *value = default;
-    } else if t != ((before - min) / (max - min)).clamp(0.0, 1.0) {
-        *value = min + t * (max - min);
-    }
+    let lay = FaderLay::new(track, false);
+    fader_input(ui, &resp, &lay, value, min, max, default);
     let t = ((*value - min) / (max - min)).clamp(0.0, 1.0);
     let painter = ui.painter();
-    painter.rect_filled(track, 14.0, Color32::from_black_alpha(50));
-    let slot = Rect::from_center_size(track.center(), vec2(4.0, travel + 6.0));
-    painter.rect_filled(slot, 2.0, Color32::from_rgb(0x0c, 0x0c, 0x0d));
-    // the 0 dB mark
-    let y_of = |t: f32| track.bottom() - 8.0 - t * travel;
-    let zero = y_of((0.0 - min) / (max - min));
-    for dx in [-1.0f32, 1.0] {
-        painter.circle_filled(pos2(track.center().x + dx * 12.0, zero), 1.6, LABEL);
-    }
-    let cap = Rect::from_center_size(pos2(track.center().x, y_of(t)), vec2(26.0, 13.0));
-    painter.rect_filled(
-        cap.translate(vec2(0.5, 1.5)),
-        2.0,
-        Color32::from_black_alpha(110),
-    );
-    painter.rect_filled(cap, 2.0, Color32::from_gray(0xd8));
-    painter.rect_stroke(
-        cap,
-        2.0,
-        Stroke::new(1.0, Color32::from_gray(0x70)),
-        StrokeKind::Inside,
-    );
-    painter.line_segment(
-        [
-            cap.left_center() + vec2(3.0, 0.0),
-            cap.right_center() - vec2(3.0, 0.0),
-        ],
-        Stroke::new(1.5, Color32::from_gray(0x30)),
-    );
+    fader_art(painter, &lay, t, (0.0 - min) / (max - min));
     painter.text(
         pos2(cell.center().x, track.bottom() + 4.0),
         Align2::CENTER_TOP,
@@ -2434,7 +2425,140 @@ fn fader(ui: &mut Ui, label: &str, value: &mut f32, min: f32, max: f32, default:
         FontId::monospace(10.5),
         AMBER,
     );
-    resp.on_hover_text("Drag or wheel: move. Shift: fine. Double click: reset.");
+    resp.on_hover_text(FADER_TIP);
+    *value != before
+}
+
+const FADER_TIP: &str = "Drag or wheel: move. Shift: fine. Double click: reset.";
+
+/// A fader's track, upright or laid down (MASTER IN's [`slider`]). The cap's place along it is
+/// `t` from 0 (the bottom, or the left) to 1; `across` is off its middle line.
+struct FaderLay {
+    track: Rect,
+    horizontal: bool,
+    /// How far the cap's middle goes.
+    travel: f32,
+}
+
+impl FaderLay {
+    fn new(track: Rect, horizontal: bool) -> Self {
+        let long = if horizontal {
+            track.width()
+        } else {
+            track.height()
+        };
+        Self {
+            track,
+            horizontal,
+            travel: long - 16.0,
+        }
+    }
+
+    fn at(&self, t: f32, across: f32) -> Pos2 {
+        let c = self.track.center();
+        if self.horizontal {
+            pos2(self.track.left() + 8.0 + t * self.travel, c.y + across)
+        } else {
+            pos2(c.x + across, self.track.bottom() - 8.0 - t * self.travel)
+        }
+    }
+
+    /// A size `along` the track by `across` it.
+    fn size(&self, along: f32, across: f32) -> Vec2 {
+        if self.horizontal {
+            vec2(along, across)
+        } else {
+            vec2(across, along)
+        }
+    }
+}
+
+/// A fader's gestures: drag along the track (Shift: fine), the wheel, a double click for
+/// `default`.
+fn fader_input(
+    ui: &Ui,
+    resp: &egui::Response,
+    lay: &FaderLay,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    default: f32,
+) {
+    let before = ((*value - min) / (max - min)).clamp(0.0, 1.0);
+    let mut t = before;
+    let fine = ui.input(|i| i.modifiers.shift);
+    if resp.dragged() {
+        let d = resp.drag_delta();
+        let along = if lay.horizontal { d.x } else { -d.y };
+        t += along / lay.travel * if fine { 0.2 } else { 1.0 };
+    }
+    if resp.hovered() {
+        t += ui.input(|i| i.smooth_scroll_delta.y) * if fine { 0.0004 } else { 0.0016 };
+    }
+    t = t.clamp(0.0, 1.0);
+    if resp.double_clicked() {
+        *value = default;
+    } else if t != before {
+        *value = min + t * (max - min);
+    }
+}
+
+/// A fader's groove, the mark of zero (`zero`, along the track) and the cap at `t`.
+fn fader_art(painter: &egui::Painter, lay: &FaderLay, t: f32, zero: f32) {
+    let track = lay.track;
+    painter.rect_filled(track, 14.0, Color32::from_black_alpha(50));
+    let slot = Rect::from_center_size(track.center(), lay.size(lay.travel + 6.0, 4.0));
+    painter.rect_filled(slot, 2.0, Color32::from_rgb(0x0c, 0x0c, 0x0d));
+    for side in [-1.0f32, 1.0] {
+        painter.circle_filled(lay.at(zero, side * 12.0), 1.6, LABEL);
+    }
+    let cap = Rect::from_center_size(lay.at(t, 0.0), lay.size(13.0, 26.0));
+    painter.rect_filled(
+        cap.translate(vec2(0.5, 1.5)),
+        2.0,
+        Color32::from_black_alpha(110),
+    );
+    painter.rect_filled(cap, 2.0, Color32::from_gray(0xd8));
+    painter.rect_stroke(
+        cap,
+        2.0,
+        Stroke::new(1.0, Color32::from_gray(0x70)),
+        StrokeKind::Inside,
+    );
+    painter.line_segment(
+        [lay.at(t, -10.0), lay.at(t, 10.0)],
+        Stroke::new(1.5, Color32::from_gray(0x30)),
+    );
+}
+
+/// The id of MASTER IN's TRIM slider.
+fn trim_slider_id() -> egui::Id {
+    egui::Id::unique("master_rack_input_trim")
+}
+
+/// The [`fader`] laid down over `width`, its value not drawn: the same groove, cap and
+/// gestures. A CV cable that drives it shows a teal mark under the groove and says so in the
+/// tooltip, as on a knob (see [`live`]). Returns whether the value changed.
+fn slider(ui: &mut Ui, id: egui::Id, width: f32, value: &mut f32, spec: &Spec) -> bool {
+    let live = live::find(ui, std::ptr::from_ref(value) as usize, None);
+    let (row, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+    let track = Rect::from_center_size(row.center(), vec2(width, 30.0));
+    let resp = ui.interact(track, id, Sense::click_and_drag());
+    let lay = FaderLay::new(track, true);
+    let before = *value;
+    fader_input(ui, &resp, &lay, value, spec.min, spec.max, spec.default);
+    let t = spec.to_t(*value);
+    let painter = ui.painter();
+    fader_art(painter, &lay, t, spec.to_t(0.0));
+    let mut tip = String::new();
+    if let Some(l) = &live {
+        // under the groove, clear of the cap
+        live::bar(painter, lay.at(t, 16.5), lay.at(l.norm, 16.5));
+        let eff = (spec.fmt)(l.effective);
+        tip = format!("Driven by {}: now {eff} (mark)\n", l.driver);
+    }
+    tip += FADER_TIP;
+    resp.on_hover_text(tip);
     *value != before
 }
 
@@ -2943,6 +3067,8 @@ mod tests {
             );
             assert!((1.0..=10.0).contains(&s.compressor.ratio), "{}", p.name);
             assert!((0.0..=15.0).contains(&s.compressor.makeup_db), "{}", p.name);
+            // none is near TRIM's top of +3 dB (task-265): all leave it at 0
+            assert_eq!(s.input_trim_db, 0.0, "{}", p.name);
             // the factory presets keep ORB-LFO2000 off, without cables
             assert!(s.lfo.lfo.iter().all(|l| !l.on), "{}", p.name);
             assert_eq!(s.cables, Default::default(), "{}", p.name);
@@ -4105,7 +4231,8 @@ mod tests {
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].key, "input.trim_db");
         assert_eq!(l[0].driver, "LFO 2 INV 3");
-        assert!((l[0].effective - 6.0).abs() < 1e-3, "{}", l[0].effective);
+        // 0.75 of -24 to +3 dB
+        assert!((l[0].effective + 3.75).abs() < 1e-3, "{}", l[0].effective);
         assert_eq!(l[1].driver, "LFO 1+2 SUM");
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -4311,12 +4438,12 @@ mod tests {
                     }
                 }
                 eprintln!("{run}: {checked} sides checked, {skipped} skipped");
-                // every part is drawn and every side checked, none skipped: the front's 64
-                // knobs and the back's 130 (its trims), the 14 plates and the 2 wood sides,
-                // two sides each
+                // every part is drawn and every side checked, none skipped: the front's 63
+                // knobs (MASTER IN's trim is a slider) and the back's 130 (its trims), the 14
+                // plates and the 2 wood sides, two sides each
                 let want = match what {
                     "knob" if flipped => 260,
-                    "knob" => 128,
+                    "knob" => 126,
                     "wood" => 4,
                     _ => 28,
                 };

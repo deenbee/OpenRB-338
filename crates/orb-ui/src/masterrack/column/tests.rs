@@ -1525,6 +1525,7 @@ fn every_jack_of_the_back_is_clear_of_the_rest() {
                     }
                 }
                 let mut wells = vec![];
+                let mut cv_wells = 0;
                 for c in &w.shapes {
                     let r = match &c.shape {
                         egui::Shape::Rect(r) if plate.contains(r.rect.center()) => r,
@@ -1542,6 +1543,12 @@ fn every_jack_of_the_back_is_clear_of_the_rest() {
                     let size = r.rect.size() / zoom;
                     let is = |w: f32, h: f32| (size - vec2(w, h)).length() < 0.5;
                     let stroked = r.stroke.color == super::super::PLATE_EDGE;
+                    // MASTER IN's CV input is no strip but a recess in the audio jacks' row
+                    if p == Plate::MasterIn && stroked && is(48.0, 40.0) {
+                        others.push(r.rect);
+                        cv_wells += 1;
+                        continue;
+                    }
                     let pair = !lfo && stroked && is(64.0, 40.0);
                     let group = lfo && stroked && (is(102.0, 32.0) || is(24.0, 32.0));
                     if pair || group {
@@ -1576,7 +1583,8 @@ fn every_jack_of_the_back_is_clear_of_the_rest() {
                 }
                 let &(_, r) = w.rack.plates.iter().find(|(q, _)| *q == p).unwrap();
                 let strip = w.rack.column.to_window * patch::strip_rect(p, r);
-                if !patch::plate_inputs(p).is_empty() {
+                assert_eq!(cv_wells, usize::from(p == Plate::MasterIn), "{run}");
+                if !patch::plate_inputs(p).is_empty() && p != Plate::MasterIn {
                     others.push(strip);
                 }
                 // the name, and the serial sticker or plate, at least

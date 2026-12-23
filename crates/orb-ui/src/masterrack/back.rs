@@ -9,7 +9,8 @@
 //! fixed ones are not. The cables hang on a curve that sags with their length and sway a
 //! little. Every movable module has two small arrows to move it up or down (`arrows.rs`).
 //!
-//! Under the audio part each plate has its CV INPUT strip, and ORB-LFO2000's plate its CV
+//! Under the audio part each plate has its CV INPUT strip (MASTER IN has its one input in the
+//! audio part), and ORB-LFO2000's plate its CV
 //! outputs; the CV cables between them are patched by hand (`patch.rs`, task-196). The plates
 //! follow the TEXTURE switch (shaded darker than the front) and grow where the strip needs it,
 //! with the front's units growing to the same height.
@@ -64,7 +65,7 @@ const fn inp(port: u8, label: &'static str, x: f32) -> Group {
 }
 
 /// The column of the audio inputs, at the left: the fans and windows end short of it.
-const IN_X: f32 = 0.30;
+pub(super) const IN_X: f32 = 0.30;
 /// The column of the audio outputs, at the right: short of the longest names.
 const OUT_X: f32 = 0.68;
 /// Between the outputs of a plate that has several (the last is on [`OUT_X`]), and between the

@@ -537,3 +537,30 @@ fn the_modules_have_their_ports_and_latency() {
     );
     assert_eq!(SLICE, LFO_BLOCK);
 }
+
+/// task-265: TRIM's range went from -12..+12 to -24..+3 dB; at 0 and -12 dB the sound is the
+/// frozen chain's, sample for sample.
+#[test]
+fn the_trim_sounds_as_before_at_0_and_minus_12_db() {
+    for db in [0.0, -12.0] {
+        let s = MasterRackSettings {
+            active: true,
+            input_trim_db: db,
+            ..MasterRackSettings::default()
+        };
+        let mut live = MasterRack::new();
+        let mut frozen = old::MasterRack::new();
+        apply(&mut live, &mut frozen, &s);
+        assert_eq!(live.settings.banks[0].input_trim_db, db);
+        let mut rng = Rng::new(265);
+        let mut noise = Program::new(&mut rng);
+        for _ in 0..16 {
+            let (mut l, mut r) = noise.frames(1024);
+            let (mut fl, mut fr) = (l.clone(), r.clone());
+            live.process_stereo(&mut l, &mut r);
+            frozen.process_stereo(&mut fl, &mut fr);
+            same_bits("left", &l, &fl);
+            same_bits("right", &r, &fr);
+        }
+    }
+}

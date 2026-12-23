@@ -997,7 +997,10 @@ rack fijo de hoy**: el código de `master_rack.rs` y de `master_rack/{classcomp,
 de main `e4fcb4f` (con `Biquad`, `Vinyl`, `apply_cv` y lo demás que usa), en un módulo solo de
 test, `crates/orb-engine/src/master_rack/legacy/` (`#[cfg(test)]`), **sin dependencias del
 código vivo** (sus propias copias de los ayudantes y su propio tipo de ajustes), con una
-conversión de `RackSettings` (banco 1 y cables de la instancia 1) a sus ajustes.
+conversión de `RackSettings` (banco 1 y cables de la instancia 1) a sus ajustes. Única excepción
+(task-265): el rango de `input.trim_db` en el registro de la copia es el del código vivo (-24 a
++3 dB, antes ±12), para que un escenario ponga el mismo TRIM en los dos lados; el procesamiento de
+la copia no cambió.
 
 **Por qué una copia y no renders capturados antes.** Hashes capturados (como hace
 `the_rack_without_cables_sounds_as_before_cv`) cubren solo los casos elegidos ese día. Con el

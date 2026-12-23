@@ -559,6 +559,11 @@ pub fn crush_sample(x: f64, levels: f64, sine: bool) -> f64 {
     }
 }
 
+/// The range of MASTER IN's TRIM in dB (task-265); the rack itself does not clamp it.
+pub const INPUT_TRIM_MIN_DB: f32 = -24.0;
+/// The top of MASTER IN's TRIM.
+pub const INPUT_TRIM_MAX_DB: f32 = 3.0;
+
 /// The mixer's channels.
 pub const MIXER_CHANNELS: usize = 4;
 /// The bottom of a mixer channel's LEVEL: off, an exact zero gain (docs/modular_rack.md 1.5).
@@ -617,7 +622,7 @@ pub struct MixerSettings {
 pub struct MasterRackSettings {
     /// Global Master Power: false = Bypass (100% clean ReBirth original).
     pub active: bool,
-    /// Pre-gain / input trim in dB (-12.0 to +12.0).
+    /// Pre-gain / input trim in dB ([`INPUT_TRIM_MIN_DB`] to [`INPUT_TRIM_MAX_DB`]).
     pub input_trim_db: f32,
     pub sub_clean: SubCleanSettings,
     pub eq: MasterEqSettings,

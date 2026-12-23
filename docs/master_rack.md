@@ -215,7 +215,8 @@ trim = 0.5
 
 ## 3. Cadena de señal (`crates/orb-engine/src/master_rack.rs`)
 
-1. **Trim de entrada** ±12 dB.
+1. **Trim de entrada** −24 a +3 dB, 0 por defecto (task-265; antes ±12 dB; un `.rbr` con más de +3
+   se carga como +3, los demás valores igual).
 2. **Sub Clean**: pasa-altos de 24 dB/oct a 20–40 Hz.
 3. **ORB-EQ1, EQ paramétrico de 6 bandas**: pasa-altos y pasa-bajos opcionales (12 o 24 dB/oct) → banda 1
    shelf grave, bandas 2–5 campanas, banda 6 shelf agudo → ganancia de salida del EQ. Cada banda
@@ -647,9 +648,9 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   sección 2; test `a_splitter_feeds_two_modules_into_the_mixer_by_dragging`, que lo hace con el
   puntero y comprueba el plan, el sonido y el `.rbr`).
 - **CV INPUT.** Cada placa trasera con controles (MASTER IN y los módulos; la cabecera, los
-  medidores, MASTER OUT y el Splitter no tienen) lleva abajo una franja
-  `CV INPUT` con un jack chico por cada control del registro (3b) de su unidad e instancia, en el
-  orden de `params::refs_of` (MASTER IN 1 jack, STEREO 4, el Mixer 8, LEVEL y PAN de cada
+  medidores, MASTER OUT y el Splitter no tienen) tiene sus entradas; en los módulos, abajo, una
+  franja `CV INPUT` con un jack chico por cada control del registro (3b) de su unidad e
+  instancia, en el orden de `params::refs_of` (STEREO 4, el Mixer 8, LEVEL y PAN de cada
   canal, task-208; ORB-EQ1 tiene 40, los dos de SUB CLEAN primero, `SUB ON` y `SUB CUTOFF`,
   task-235: cuatro filas a 1x, la última con OUTPUT; ORB-LFO2000 sus 19 controles), con la
   etiqueta corta del registro debajo y al lado una **perilla de trim** chica (−100 a +100 %).
@@ -657,7 +658,9 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   a 1x en la ventana normal). Lo de antes (rejillas, ventanas, nombre, luz BYPASS, etiqueta y
   jacks de audio) queda en la parte de arriba, de al menos 100 puntos (78 en las placas chicas:
   MASTER IN, STEREO, Splitter y MASTER OUT; el Mixer, con sus ocho controles, tiene 150,
-  `plate.rs`).
+  `plate.rs`). **MASTER IN** (task-265) no tiene franja: su único jack (TRIM) y su perilla de
+  trim van en la fila de los jacks de audio, a la izquierda de `AUDIO IN`, bajo `CV INPUT`
+  (`patch::row_input_pos`), y la placa mide 78 puntos.
 - **Ventiladores** (task-262). ORB-EQ1 y ORB-Vinyl tienen un ventilador cada uno a la
   izquierda (ORB-Vinyl lo tiene en lugar de las rejillas), del tamaño que da la altura de la
   placa (80 a 170 puntos, así que el de ORB-Vinyl sale más chico que el del EQ). Gira mientras
@@ -666,8 +669,8 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   el mínimo de arriba + la franja. `rack_ui` se lo pasa a cada placa del frente (dato temporal
   de egui) y `unit_with` le pone esa altura mínima, así **el frente y la parte de atrás tienen
   siempre las mismas alturas** (`back::plate_height`), para cualquier *patch*. En la ventana
-  normal (1x, 880 puntos de placa), con el hueco de 6 debajo: MASTER IN y STEREO 136
-  cada una, MASTER OUT 84, la saturación y el compresor 158 y ORB-LFO2000 190; el resto es más
+  normal (1x, 880 puntos de placa), con el hueco de 6 debajo: STEREO 136,
+  MASTER IN y MASTER OUT 84, la saturación y el compresor 158 y ORB-LFO2000 190; el resto es más
   alto que su franja.
 - **Salidas de ORB-LFO2000.** Su placa no tiene jacks de audio: en su lugar, `CV OUTPUT` con
   cinco grupos rotulados, `LFO 1 OUT` 1–4, `LFO 1 INV` 1–4, `LFO 2 OUT`, `LFO 2 INV` y `SUM`
@@ -742,7 +745,7 @@ valor por defecto.
 `RackSettings` del motor (cuatro bancos, el *patch* y los cables de CV) y la ventana dibuja las
 placas que dice el *patch* (`masterrack/plate.rs`, `plates`), delante y detrás:
 
-1. cabecera, medidores y MASTER IN (la perilla TRIM), fijas, en ese orden (decisión task-216);
+1. cabecera, medidores y MASTER IN (el deslizante TRIM), fijas, en ese orden (decisión task-216);
 2. los módulos, en el orden del *patch*; por defecto ORB-LFO2000, ORB-EQ1 (con SUB CLEAN),
    STEREO, ORB-Vinyl, F38-BCSH, ORB-Rotary, saturación, compresor, ORB-ClassComp y ORB-LIMAX;
 3. MASTER OUT, fija: lo que se oye y se exporta.
@@ -871,7 +874,10 @@ de pantalla, no al de 1x estirado (task-209):
 - Las formas vectoriales (círculos, líneas, rectángulos) ya se teselaban después de la
   transformación, a tamaño de pantalla.
 
-Las placas por dentro: cabecera (POWER, presets, `Load/Save .rbr`), medidores, MASTER IN (TRIM),
+Las placas por dentro: cabecera (POWER, presets, `Load/Save .rbr`), medidores, MASTER IN (una
+fila: título, TRIM, un deslizante horizontal como el LEVEL de F38-BCSH, del 30 % del ancho de la
+placa, con la marca de 0 dB, y el valor a su lado; con un cable de CV, una marca turquesa bajo la
+ranura; task-265),
 STEREO (WIDTH, BASS MONO y su FREQ), ORB-EQ1 (SUB CLEAN con su LED y CUTOFF; gráfico de respuesta con un punto arrastrable por banda: horizontal =
 frecuencia, vertical = ganancia, doble clic = ganancia 0; panel de la banda elegida con GAIN /
 FREQ / Q y Estéreo-Mid-Side; cortes y salida), ORB-Vinyl (un disco que gira mientras
