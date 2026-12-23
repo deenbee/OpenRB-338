@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@agent-worker'
 created_date: '2026-12-22T00:53:10Z'
-updated_date: '2026-12-22T23:42:06Z'
+updated_date: '2026-12-23T00:51:23Z'
 labels:
   - cli
   - tools
@@ -39,6 +39,7 @@ signals and its limits.
 - [ ] #4 orb module pack gives the same bytes twice, and its zip unpacked in the modules folder loads
 - [ ] #5 The commands need no network once the crates are fetched, and say clearly when cargo or the wasm target is missing
 - [ ] #6 orb module --help and the README describe them
+- [ ] #7 The section Make your own module of docs/rack/README.md has the working commands (new, check, pack, where to install)
 <!-- AC:END -->
 
 ## Implementation Notes

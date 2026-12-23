@@ -49,7 +49,7 @@ pub(super) fn source_name(from: CvSource) -> String {
 }
 
 /// The name of a waveform on the display.
-fn wave_name(w: Waveform) -> &'static str {
+pub(super) fn wave_name(w: Waveform) -> &'static str {
     match w {
         Waveform::Sine => "SINE",
         Waveform::Triangle => "TRIANGLE",

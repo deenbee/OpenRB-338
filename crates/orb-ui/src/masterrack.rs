@@ -29,6 +29,8 @@ mod arrows;
 mod back;
 mod classcomp;
 mod column;
+#[cfg(test)]
+mod docs_page_test;
 mod lfo;
 mod live;
 mod patch;

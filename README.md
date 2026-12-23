@@ -182,7 +182,8 @@ the machines or their effects.
   be 24-bit at 44.1 or 48 kHz.
 - **Its own look:** SKIN changes the finish and ZOOM the size, from 0.75x to 1.5x.
 
-The details are in [docs/master_rack.md](docs/master_rack.md) (in Spanish).
+Every module and its controls are described in [The Master Rack](docs/rack/README.md). The design
+notes are in [docs/master_rack.md](docs/master_rack.md) (in Spanish).
 
 ## Songs written by an AI
 
