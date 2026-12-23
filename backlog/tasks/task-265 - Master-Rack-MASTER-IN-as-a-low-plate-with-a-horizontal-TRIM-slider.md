@@ -5,11 +5,13 @@ status: To Do
 assignee:
   - '@agent-worker'
 created_date: '2026-12-23T00:45:56Z'
+updated_date: '2026-12-23T01:30:35Z'
 labels:
   - ui
 milestone: m-9
 dependencies:
   - TASK-263
+  - TASK-267
 references:
   - crates/orb-ui/src/masterrack/plate.rs
   - crates/orb-ui/src/masterrack/patch.rs
@@ -41,3 +43,9 @@ Back: it decides the height today, since front and back keep the same height: 78
 - [ ] #3 On the back the TRIM CV input keeps working (cable, trim, context menu) in its new place, clear of the audio jacks and the serial plate; existing .rbr files load unchanged; the other plates keep their layout (tests)
 - [ ] #4 docs/master_rack.md and docs/rack/README.md describe it; 1x screenshots of front and back are given for the user
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-22: task-267 lands first (inputs left, outputs right); place the TRIM CV jack accordingly, on the left side with the inputs.
+<!-- SECTION:NOTES:END -->
