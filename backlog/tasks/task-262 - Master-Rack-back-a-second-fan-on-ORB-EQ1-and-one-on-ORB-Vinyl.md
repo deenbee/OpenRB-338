@@ -5,6 +5,7 @@ status: To Do
 assignee:
   - '@agent-worker'
 created_date: '2026-12-23T00:32:36Z'
+updated_date: '2026-12-23T00:34:10Z'
 labels:
   - ui
 milestone: m-9
@@ -32,3 +33,9 @@ On the back of the rack, ORB-EQ1 has one cooling fan at the left (back.rs, fan).
 - [ ] #2 Each fan turns and stops under the same conditions as today's, and its screws have their own ids and turn one by one (test)
 - [ ] #3 No other back changes; docs/master_rack.md names the fans; a 1x screenshot is given for the user
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The user, 2026-12-22, confirmed: "mejor dicho una turbina sola para el vinyl simulator" (one fan only for the vinyl simulator).
+<!-- SECTION:NOTES:END -->
