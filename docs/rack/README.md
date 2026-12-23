@@ -34,6 +34,7 @@ free ports.
 
 **The back.** Press Tab, or FLIP RACK, to turn the rack around.
 
+- **DOCUMENTATION**, on the top plate, opens this page in your browser.
 - **Arrows:** the two small arrows at the top of each module move it one place up or down. They
   leave every cable where it is, so the sound does not change.
 - **Audio cables:** drag from jack to jack. One cable per port; a cable that would make a loop is

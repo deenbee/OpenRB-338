@@ -37,6 +37,10 @@ pub const NAME: &str = "OpenRB-F38";
 pub const URL: &str = "https://github.com/pingw33n/OpenRB-338";
 /// The user's public fork of the project.
 pub const FORK_URL: &str = "https://github.com/deenbee/OpenRB-338";
+/// The Master Rack's documentation on the fork, `docs/rack/README.md`, opened by the
+/// DOCUMENTATION button on the rack's back.
+pub const RACK_DOCS_URL: &str =
+    "https://github.com/deenbee/OpenRB-338/blob/main/docs/rack/README.md";
 /// The user's public collections, shown under the project page as `label url` (task-138).
 /// The user's song collection.
 pub const SONGS_URL: &str = "https://github.com/pingw33n/rb-songs";

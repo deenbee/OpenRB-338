@@ -765,6 +765,10 @@ todos con el rack lleno, se ve oscurecido y no se puede arrastrar; el tooltip di
 - Si el auto-ruteo salta un cable porque cerraría un ciclo, o una operación no se puede hacer, lo
   dice la barra de estado de la app.
 
+**DOCUMENTATION** (task-263): atrás, en la placa fija MASTERING RACK y al lado de FLIP TO
+FRONT, un botón abre en el navegador la documentación del rack (`docs/rack/README.md` en
+GitHub, `about::RACK_DOCS_URL`); solo al hacer clic.
+
 **Mover con las flechas de atrás** (task-258, `masterrack/arrows.rs`): con el rack dado vuelta,
 cada módulo movible tiene dos flechas pequeñas, arriba y abajo, centradas en la franja del borde
 superior de su placa (la única libre de jacks, rótulos, trims y placas de serie en todos los

@@ -28,6 +28,7 @@ use super::{
     AMBER, BG, CREAM, LABEL, MasterRack, OFF_LED, PLATE_EDGE, PLATE_GAP, PLATE_LIGHT, WELL, patch,
     screw, screw_head,
 };
+use crate::about::RACK_DOCS_URL;
 use crate::settings::RackTexture;
 
 /// The rear plate's color: darker than the front's.
@@ -268,8 +269,11 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
         let h = plate_height(plate, rack.plate_height(plate), width);
         let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
         rear_plate(ui, plate, r, bypassed(rack, plate), rack.texture);
-        if plate == Plate::Header && flip_button(ui, r) {
-            rack.flip();
+        if plate == Plate::Header {
+            if flip_button(ui, r) {
+                rack.flip();
+            }
+            docs_button(ui, r);
         }
         drawn.push((plate, r));
         ui.add_space(PLATE_GAP);
@@ -355,20 +359,57 @@ fn cable_swing(age: f32, t: f32, phase: f32) -> Swing {
     }
 }
 
-/// The header plate's FLIP TO FRONT button, drawn by hand so it takes no room in the layout
-/// (the plates keep the heights of the front). True when clicked.
+/// The size of the header plate's FLIP TO FRONT button, in its middle.
+const FLIP_SIZE: egui::Vec2 = vec2(150.0, 22.0);
+/// The size of the DOCUMENTATION button, and its gap from FLIP TO FRONT: it must end short of
+/// the TO AUDIO OUTPUT label.
+const DOCS_SIZE: egui::Vec2 = vec2(100.0, 22.0);
+const DOCS_GAP: f32 = 6.0;
+/// How far under the header plate's top the middle of its buttons is.
+const BUTTON_Y: f32 = 22.0;
+
+/// Where FLIP TO FRONT is on the header plate drawn in `plate`.
+fn flip_rect(plate: Rect) -> Rect {
+    let at = egui::pos2(plate.center().x, plate.top() + BUTTON_Y);
+    Rect::from_center_size(at, FLIP_SIZE)
+}
+
+/// Where DOCUMENTATION is: at the right of FLIP TO FRONT.
+fn docs_rect(plate: Rect) -> Rect {
+    let at = flip_rect(plate).right_top() + vec2(DOCS_GAP, 0.0);
+    Rect::from_min_size(at, DOCS_SIZE)
+}
+
+/// The id of the DOCUMENTATION button.
+fn docs_id() -> egui::Id {
+    egui::Id::unique("master_rack_docs")
+}
+
+/// The header plate's FLIP TO FRONT button. True when clicked.
 fn flip_button(ui: &Ui, plate: Rect) -> bool {
-    let r = Rect::from_center_size(
-        egui::pos2(plate.center().x, plate.top() + 22.0),
-        vec2(150.0, 22.0),
-    );
-    let resp = ui
-        .interact(
-            r,
-            egui::Id::unique("master_rack_flip_front"),
-            Sense::click(),
-        )
-        .on_hover_text("Turn the rack back to its front (Tab)");
+    let id = egui::Id::unique("master_rack_flip_front");
+    plate_button(ui, flip_rect(plate), id, "FLIP TO FRONT")
+        .on_hover_text("Turn the rack back to its front (Tab)")
+        .clicked()
+}
+
+/// The header plate's DOCUMENTATION button: a click, and nothing else, opens the rack's page
+/// in a new tab of the browser.
+fn docs_button(ui: &Ui, plate: Rect) {
+    let resp = plate_button(ui, docs_rect(plate), docs_id(), "DOCUMENTATION")
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "Open the Master Rack's documentation in your browser:\n{RACK_DOCS_URL}"
+        ));
+    if resp.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(RACK_DOCS_URL));
+    }
+}
+
+/// A button on a rear plate in `r`, drawn by hand so it takes no room in the layout (the
+/// plates keep the heights of the front).
+fn plate_button(ui: &Ui, r: Rect, id: egui::Id, label: &str) -> egui::Response {
+    let resp = ui.interact(r, id, Sense::click());
     let fill = if resp.hovered() {
         PLATE_LIGHT
     } else {
@@ -385,11 +426,11 @@ fn flip_button(ui: &Ui, plate: Rect) -> bool {
     p.text(
         r.center(),
         Align2::CENTER_CENTER,
-        "FLIP TO FRONT",
+        label,
         FontId::proportional(11.0),
         CREAM,
     );
-    resp.clicked()
+    resp
 }
 
 /// Where an audio jack is: the port `at` of a drawn plate, L (`side` 0) or R (1), in the
@@ -1386,6 +1427,198 @@ mod tests {
         assert_eq!(plate_height(eq_plate, 60.0, w), eq);
         assert_eq!(plate_height(eq_plate, eq + 106.0, w), eq + 100.0);
         assert_eq!(plate_height(Plate::Header, 120.0, w), 114.0);
+    }
+
+    /// The screen of the headless tests: tall enough for the whole back at 1.5x.
+    const SCREEN: egui::Vec2 = vec2(1600.0, 5200.0);
+
+    /// One frame of `draw` with `events`: the addresses asked to be opened (and whether in a
+    /// new tab), the cursor and the shapes.
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        mut draw: impl FnMut(&mut Ui),
+    ) -> (
+        Vec<(String, bool)>,
+        egui::CursorIcon,
+        Vec<egui::epaint::ClippedShape>,
+    ) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+            max_texture_side: Some(1 << 14),
+            events,
+            ..Default::default()
+        };
+        crate::app::no_previews(ctx);
+        let mut out = ctx.run_ui(input, |ui| draw(ui));
+        out.textures_delta.clear();
+        crate::app::flush_part_textures(ctx);
+        let opened = out
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::OpenUrl(o) => Some((o.url.clone(), o.new_tab)),
+                _ => None,
+            })
+            .collect();
+        (opened, out.platform_output.cursor_icon, out.shapes)
+    }
+
+    /// The rack in the window's width at 1x, as the window holds it.
+    fn in_window(ui: &mut Ui, rack: &mut MasterRack) {
+        let width = (super::super::WINDOW_W - 16.0) * rack.zoom;
+        let r = Rect::from_min_size(ui.cursor().min, vec2(width, SCREEN.y));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+            super::super::zoomed_rack_ui(ui, rack)
+        });
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    /// Moves to `at`, rests, presses and lets go: what was asked to be opened by each frame
+    /// before the click and by the click's frames and the two after, and the hovered cursor.
+    fn hover_then_click(
+        ctx: &egui::Context,
+        at: Pos2,
+        mut draw: impl FnMut(&mut Ui),
+    ) -> (usize, Vec<(String, bool)>, egui::CursorIcon) {
+        let mut hovering = 0;
+        let mut cursor = egui::CursorIcon::Default;
+        for k in 0..40 {
+            let events = if k == 0 {
+                vec![egui::Event::PointerMoved(at)]
+            } else {
+                vec![]
+            };
+            let (opened, c, _) = frame(ctx, events, &mut draw);
+            hovering += opened.len();
+            cursor = c;
+        }
+        let mut clicked = Vec::new();
+        for events in [
+            vec![button(at, true)],
+            vec![button(at, false)],
+            vec![],
+            vec![],
+        ] {
+            clicked.extend(frame(ctx, events, &mut draw).0);
+        }
+        (hovering, clicked, cursor)
+    }
+
+    fn on_screen(ctx: &egui::Context, id: egui::Id) -> Rect {
+        let r = ctx.read_response(id).expect("the button is drawn");
+        let t = ctx.layer_transform_to_global(r.layer_id);
+        t.map_or(r.rect, |t| t * r.rect)
+    }
+
+    /// AC #1 of task-263: on the back of the fixed top plate, at every texture and zoom,
+    /// DOCUMENTATION is beside FLIP TO FRONT and over no jack, label, name, light, serial plate
+    /// or screw; hovering opens nothing and shows the hand; a click asks once for the page.
+    #[test]
+    fn the_documentation_button_is_clear_and_opens_its_page_once() {
+        let _look = crate::art::LookGuard::take();
+        for texture in [RackTexture::Off, RackTexture::Grain, RackTexture::Desk] {
+            for zoom in [0.75, 1.0, 1.5] {
+                let run = format!("{texture:?} {zoom}");
+                let mut rack = MasterRack {
+                    texture,
+                    zoom,
+                    ..Default::default()
+                };
+                let ctx = egui::Context::default();
+                for _ in 0..2 {
+                    frame(&ctx, vec![], |ui| in_window(ui, &mut rack));
+                }
+                rack.flip();
+                let mut shapes = vec![];
+                for _ in 0..3 {
+                    shapes = frame(&ctx, vec![], |ui| in_window(ui, &mut rack)).2;
+                }
+                let docs = on_screen(&ctx, docs_id());
+                let flip = on_screen(&ctx, egui::Id::unique("master_rack_flip_front"));
+                let layer = ctx.read_response(docs_id()).unwrap().layer_id;
+                let to_screen = ctx.layer_transform_to_global(layer).unwrap_or_default();
+                let (p, r) = rack.plates[0];
+                assert_eq!(p, Plate::Header, "{run}");
+                let plate = to_screen * r;
+                assert!(plate.contains_rect(docs), "{run} {docs:?} {plate:?}");
+                assert!(docs.left() > flip.right(), "{run}");
+                assert!((docs.center().y - flip.center().y).abs() < 0.1, "{run}");
+                // the jacks' wells, their labels included
+                for gr in groups(p) {
+                    let at = egui::pos2(r.left() + r.width() * gr.x, r.center().y + 8.0);
+                    let well = Rect::from_center_size(at, vec2(PAIR + 34.0, 40.0));
+                    assert!(!(to_screen * well).intersects(docs), "{run} {}", gr.label);
+                }
+                let mut seen = 0;
+                for c in &shapes {
+                    let egui::Shape::Text(t) = &c.shape else {
+                        continue;
+                    };
+                    let ink = t.galley.mesh_bounds.translate(t.pos.to_vec2());
+                    let text = t.galley.text();
+                    if text == "DOCUMENTATION" {
+                        assert!(docs.shrink(2.0 * zoom).contains_rect(ink), "{run} {ink:?}");
+                    } else if plate.intersects(ink) {
+                        assert!(!ink.intersects(docs), "{run} {text}");
+                        seen += 1;
+                    }
+                }
+                assert!(seen >= 7, "{run}: {seen} texts on the plate");
+                // the corners' screws
+                assert!(plate.shrink(14.0 * zoom).right() > docs.right(), "{run}");
+
+                let (hovering, opened, cursor) =
+                    hover_then_click(&ctx, docs.center(), |ui| in_window(ui, &mut rack));
+                assert_eq!(hovering, 0, "{run}");
+                assert_eq!(cursor, egui::CursorIcon::PointingHand, "{run}");
+                assert_eq!(opened, [(RACK_DOCS_URL.to_string(), true)], "{run}");
+                assert!(rack.flipped, "{run}");
+                // a click on FLIP TO FRONT opens nothing
+                let (_, opened, _) =
+                    hover_then_click(&ctx, flip.center(), |ui| in_window(ui, &mut rack));
+                assert!(opened.is_empty() && !rack.flipped, "{run}");
+            }
+        }
+    }
+
+    /// AC #1 of task-263: a cable is painted after the button, as the rack paints its cables,
+    /// and the click still reaches the button.
+    #[test]
+    fn a_cable_over_the_documentation_button_does_not_stop_the_click() {
+        let plate = Rect::from_min_size(Pos2::ZERO, vec2(880.0, 114.0));
+        let r = docs_rect(plate);
+        let draw = |ui: &mut Ui| {
+            docs_button(ui, plate);
+            let (a, b) = (r.left_center(), r.right_center());
+            let (a, b) = (a - vec2(40.0, 0.0), b + vec2(40.0, 0.0));
+            cable(ui, a, b, Color32::RED, Swing::default(), (1.0, 1.0));
+        };
+        let ctx = egui::Context::default();
+        let shapes = frame(&ctx, vec![], draw).2;
+        assert!(shapes.iter().any(|c| {
+            matches!(c.shape, Shape::CubicBezier(_)) && c.shape.visual_bounding_rect().intersects(r)
+        }));
+        let (_, opened, _) = hover_then_click(&ctx, r.center(), draw);
+        assert_eq!(opened, [(RACK_DOCS_URL.to_string(), true)]);
+    }
+
+    /// AC #3 of task-263: the page the button opens is in the repository.
+    #[test]
+    fn the_documentation_page_is_in_the_repository() {
+        const PAGE: &str = "docs/rack/README.md";
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(PAGE).is_file(), "{PAGE} is missing");
+        assert!(RACK_DOCS_URL.ends_with(&format!("/blob/main/{PAGE}")));
     }
 
     #[test]
