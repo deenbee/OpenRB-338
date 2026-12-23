@@ -7,7 +7,7 @@ status: To Do
 assignee:
   - '@agent-worker'
 created_date: '2026-12-23T01:11:54Z'
-updated_date: '2026-12-23T01:28:37Z'
+updated_date: '2026-12-23T02:18:31Z'
 labels:
   - ui
 milestone: m-9
@@ -44,10 +44,14 @@ The user approved these five on 2026-12-22 ("Sí, anotala"). They were found whi
 - [ ] #3 The knob and jack names of the compressor agree, and SATURATION and COMPRESSOR read the same in the column, on the front and on the back
 - [ ] #4 The WORKS ON row clears the values above it at 0.75x, 1x and 1.5x (test); a screenshot at 0.75x is given for the user
 - [ ] #5 docs/rack/README.md, its test and docs/master_rack.md follow the changes
+- [ ] #6 With ACTIVE off (SUB CLEAN on or off) or the rack in bypass, ORB-EQ1's fan is still and its BYPASS light is lit; the sound does not change (test)
+- [ ] #7 Each plate's default_height equals its drawn front's height (test)
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Also in this task (supervisor, 2026-12-22): Plate::default_height (plate.rs) is wrong for some plates, so a rack that starts on its back (--rack-back) draws ORB-EQ1 about 260 pt high instead of the 382 pt of its front, until the front is drawn once. Correct the estimates to the real heights, with a test that compares each kind's default_height with its drawn front.
+
+Also in this task. The user, 2026-12-22: "otro detalle, si el EQ esta en bypass inactive el ventilador no rota" (with the EQ in bypass / not ACTIVE, the fan does not turn). Today back.rs, bypassed(), counts ORB-EQ1 as on while SUB CLEAN is on, and SUB CLEAN is on by default, so the fan keeps turning with ACTIVE off. Make the fan and the BYPASS light of ORB-EQ1 follow ACTIVE (and the rack's POWER) alone. Only the drawing changes: SUB CLEAN keeps its own switch and still filters with ACTIVE off.
 <!-- SECTION:NOTES:END -->
