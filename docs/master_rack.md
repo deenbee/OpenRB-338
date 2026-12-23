@@ -695,8 +695,8 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
 Consola de mastering de 19" en tema oscuro: placas con tornillos y, a los costados, **los mismos
 SVG de madera del panel principal, en la madera que el usuario eligió en sus ajustes**
 (`art::wood_part_names()`: original, roble, nogal, cerezo o ébano). Los controles son las
-perillas redondas del panel, según `TEXTURE`: con OFF la **roja del TR-808** (`knob_808_red`), con
-1 la del **TR-909** (`knob_909`) y con 2 la del **TB-303** (`knob_303`), cada una con su puntero
+perillas redondas del panel, según `SKIN`: con SKIN 1 la **roja del TR-808** (`knob_808_red`), con
+2 la del **TR-909** (`knob_909`) y con 3 la del **TB-303** (`knob_303`), cada una con su puntero
 girado: arrastrar arriba/abajo, `Shift` para ajuste fino, rueda del ratón, doble clic para el
 valor por defecto.
 
@@ -728,13 +728,13 @@ PAN (balance, se lee `C`, `L 30`, `R 40`), separadas por una línea fina.
 a la **izquierda** del rack. Mientras se ve, la ventana es `COLUMN_W` (224 puntos) más ancha,
 hacia la izquierda: el rack no cambia de tamaño ni de lugar en la pantalla (si la pantalla no
 alcanza, egui la mantiene dentro y el rack se desplaza). Al abrir el programa está oculta y no se
-guarda. No sigue el ZOOM. Tiene una celda por tipo de módulo movible (13): el nombre, cuántas
+guarda. No sigue el ZOOM. Tiene una celda por tipo de módulo movible (12): el nombre, cuántas
 copias hay (`1 / 4`) y una **imagen chica de su frente**, que es el frente mismo dibujado
 deshabilitado con los ajustes por defecto, en una subcapa a escala (unas 0,23 veces), así que
 sigue la skin y la textura del rack; es nítida por el mismo camino del zoom (`zoom::sharp_text`,
 `layer_pixels_per_point`). Las formas de cada imagen se guardan y se vuelven a pintar; el frente
 se dibuja de nuevo solo si cambia la skin, la densidad o el atlas de letras, o cada 30 a 42
-cuadros (`Drawn`, `PICTURE_FRAMES`): dibujar los 13 en cada cuadro duplicaba el tiempo de dibujo de
+cuadros (`Drawn`, `PICTURE_FRAMES`): dibujar los 12 en cada cuadro duplicaba el tiempo de dibujo de
 la ventana, unos 0,8 ms más; así son 0,3 (`column_cost`, en `column/tests.rs`). Arriba dice cuántos módulos hay de 24. Un tipo con sus 4 copias, o
 todos con el rack lleno, se ve oscurecido y no se puede arrastrar; el tooltip dice por qué.
 
@@ -787,7 +787,7 @@ de pantalla, no al de 1x estirado (task-209):
   la ventana por la escala de la capa), y se pintan en su rectángulo redondeado a esos mismos
   píxeles (`egui::paint_texture_at`): `Image::paint_at` de egui lo redondearía a los píxeles de
   la ventana, que en la capa con zoom no son los de la pantalla, y estiraría la textura hasta un
-  píxel. Así cada pieza queda exactamente a un texel por píxel físico. El mosaico del escritorio (TEXTURE 2,
+  píxel. Así cada pieza queda exactamente a un texel por píxel físico. El mosaico del escritorio (SKIN 3,
   `backdrop::tile_shape`) es de un texel por punto a cualquier densidad, como en el panel
   principal, por el zoom (`app::layer_scale`): sigue midiendo 256 puntos en pantalla y a cada
   zoom tiene la nitidez de 1x. La caché de texturas es la de siempre (por URI y tamaño): al
@@ -833,10 +833,10 @@ Si una perilla no está en el arte de la skin se usa la del 303, y si tampoco, `
 desplazamiento vertical de la ventana no se mueve (la entrada de scroll se consume en la perilla,
 también si está bloqueada). Fuera de las perillas la rueda desplaza la ventana como siempre.
 
-**Textura (`TEXTURE`, en la cabecera):** encendida, el fondo del rack usa la misma textura de
+**Textura (`SKIN`, en la barra superior):** en SKIN 3 el fondo del rack usa la misma textura de
 escritorio del panel principal, con el patrón y el tono que el usuario eligió en sus ajustes
-(`backdrop::paint_surface`), y las placas son algo translúcidas. Apagada, fondo y placas lisos. Se
-guarda en los ajustes (`rack_texture`, por defecto activada).
+(`backdrop::paint_surface`), y las placas son algo translúcidas; SKIN 2 es la veta del panel y en
+SKIN 1 fondo y placas son lisos. Se guarda en los ajustes (`rack_texture`).
 
 **Tornillos:** cada placa tiene cuatro. Los de METERS, ORB-EQ1, ORB-Vinyl y el compresor son
 Phillips (cruz) y el resto de ranura plana (`screw_head`). Se giran con el ratón: clic y arrastrar

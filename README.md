@@ -29,6 +29,11 @@ and Windows.
   <sub>▶ Watch the video on YouTube</sub>
 </p>
 
+<p align="center">
+  <img src="assets/readme/panel.webp" width="720"
+    alt="The OpenRB-F38 panel: two TB-303s, the TR-808, the TR-909, the mixer and the effects">
+</p>
+
 ## Features
 
 - **Sounds exactly like the original.** The audio engine was rebuilt from ReBirth 2.01 to the
@@ -48,10 +53,12 @@ and Windows.
   a piano roll for the 303s, step grids for the 808 and 909, a pattern arrangement timeline, an
   automation curve editor and ORB-TKR, a tracker-style view of the whole song. Whatever they
   edit is saved as a plain RBS 4.2 song.
-- **The Master Rack**, an optional mastering chain on the stereo output: EQ, stereo width, vinyl
-  simulator, bitcrusher, saturation, compressor, limiter and meters (see
+- **The Master Rack**, an optional modular mastering rack on the stereo output: add, move, copy
+  and remove modules, and patch audio and CV cables by hand on its back (see
   [The Master Rack](#the-master-rack)). In bypass, the default, the sound stays the original's to
   the bit.
+- **Songs written by an AI:** give your idea to any AI and open its answer as a song (see
+  [Songs written by an AI](#songs-written-by-an-ai)).
 - **Copy and paste** in the Edit menu: a machine's pattern, its knobs or both, the mixer and
   effects, or all four machines' patterns, as they are now or over the whole loop.
 - **Audio export** of the loop to WAV, FLAC or Ogg Vorbis: the original's 16-bit render, or
@@ -65,6 +72,8 @@ and Windows.
     five-minute song takes about a second and a half);
   - `orb play`: play a song without the UI;
   - `orb info`: print a song's facts (format, title, mod, tempo, loop), also as JSON;
+  - `orb song`: turn a song written in JSON into an `.rbs` and back, check it, and print the
+    prompt for an AI;
   - `orb mod`: recrypt mods, and unpack a mod to a folder or pack one from it.
 - **Packages** for macOS (Apple silicon and Intel), Windows (x64 and ARM64) and Linux (x86_64 and
   ARM64).
@@ -83,6 +92,11 @@ and Windows.
 Songs open as in the original, and these windows edit them in more detail. They show what plays
 as the song plays, and none of them changes the file format: a song edited here is still a
 ReBirth song.
+
+<p align="center">
+  <img src="assets/readme/tracker.webp" width="720"
+    alt="ORB-TKR, the tracker view: a row per sixteenth with notes and drum hits">
+</p>
 
 - **Piano roll (TB-303 I and II):** Edit > Edit Notes, or right-click a 303's keys or step
   buttons. The 16 steps of a pattern across the 37 notes from C1 to C4, with slide, accent and
@@ -128,24 +142,67 @@ ReBirth song.
 ## The Master Rack
 
 The Master Rack (the Master Rack button in the menu bar, or right-click the master fader) is a
-19" mastering console after ReBirth's output. It is off (bypass) for every song until you turn it
-on, and then the original engine's sound is untouched: the rack only processes the finished
-stereo mix, never the machines or their effects.
+19" modular mastering rack after ReBirth's output. It is in bypass until you turn it on, and then
+the original engine's sound is untouched: the rack only processes the finished stereo mix, never
+the machines or their effects.
 
-- **The chain:** input trim, Sub Clean (a 20–40 Hz high-pass), ORB-EQ1 (a 6-band parametric EQ
-  whose bands act on stereo, mid or side, with a live curve and draggable band handles, plus
-  high- and low-pass filters), stereo width with bass mono, ORB-Vinyl (wow, flutter, crackle,
-  hiss, rumble and four cartridges), the F38-BCSH bitcrusher (Bitcrush, High Crush and Sine
-  Crush), tape-style saturation, a VCA bus compressor, and the ORB-LIMAX lookahead limiter with
-  true-peak ceiling and soft clip.
+<p align="center">
+  <img src="assets/readme/rack.webp" width="640"
+    alt="The Master Rack: MASTER IN, ORB-EQ1 with its curve and six bands, the top of ORB-Vinyl">
+  <br>
+  <img src="assets/readme/rack-back.webp" width="480"
+    alt="Back of the Master Rack: audio cables, and thinner CV cables from the LFO">
+</p>
+
+- **The modules:**
+  - ORB-EQ1: a 6-band parametric EQ whose bands act on stereo, mid or side, with a draggable
+    curve, high- and low-pass filters and Sub Clean (a 20–40 Hz high-pass);
+  - stereo width with bass mono, ORB-Vinyl (wow, flutter, crackle, hiss, rumble and four
+    cartridges), the F38-BCSH bitcrusher, the ORB-Rotary rotary speaker and tape saturation;
+  - a VCA bus compressor, the ORB-ClassComp compressor (its sidechain can listen to the mix, the
+    808 or the 909) and the ORB-LIMAX true-peak limiter;
+  - ORB-LFO2000, two LFOs that move other controls through CV cables;
+  - a splitter and a 4-channel mixer, for parallel paths.
+- **Build your own chain:** MODULES opens a column to drag modules from into the rack, with up to
+  4 copies of each and 24 in all. Drag a module by its title to move it; drag it back to the
+  column, or right-click its title > Remove, to take it out. A new or moved module cables
+  itself: when the modules above and below are cabled to each other it goes into that cable,
+  otherwise it takes the free ports.
+- **The back of the rack** (Tab, or FLIP RACK): drag from jack to jack to patch audio and CV
+  cables. Right-click a jack to disconnect it. Every CV input has a trim knob, and MASTER IN also
+  has the 808 and 909 buses as audio outputs.
 - **ORB-METER 9700:** input and output peaks, gain reduction, short-term and momentary loudness
   (LUFS) and phase correlation.
-- **Presets:** factory presets, and `.rbr` files. Saving a song with the rack on writes
-  `SONG.rbr` beside `SONG.rbs`, which itself never changes; opening the song loads it again.
-  Load .rbr... and Save .rbr... in the rack keep presets anywhere.
-- **The back of the rack** (Tab, or FLIP RACK): the patch cables in the order of the signal.
+- **Presets:** factory presets, and `.rbr` files with the whole rack. Saving a song also writes
+  `SONG.rbr` beside `SONG.rbs`, which itself never changes, with the rack on or in bypass (a song
+  that never used the rack gets none); opening the song loads it again. Load .rbr... and
+  Save .rbr... keep presets anywhere.
 - **Export:** with the rack on, File > Export Loop as Audio File renders through it, and a WAV can
   be 24-bit at 44.1 or 48 kHz.
+- **Its own look:** SKIN changes the finish and ZOOM the size, from 0.75x to 1.5x.
+
+The details are in [docs/master_rack.md](docs/master_rack.md) (in Spanish).
+
+## Songs written by an AI
+
+A song can be written as JSON, in the `.orb.json` format: the two 303s, the drums, the mixer and
+effects, the arrangement and the automation (not the Master Rack). OpenRB-F38 talks to no AI
+itself; you carry the text to the one you like.
+
+<p align="center">
+  <img src="assets/readme/ai-song.webp" width="420"
+    alt="The AI Song window: your idea, Generate and Copy, the AI's answer and Import">
+</p>
+
+1. File > AI Song..., write your idea and press Generate, then Copy.
+2. Paste the prompt into the AI, and its answer into the window. Press Import: a valid answer
+   opens as a new song.
+3. If there are errors, Copy correction for the AI gives the text that asks it to fix them.
+
+File > Open also takes a `NAME.orb.json`. In the terminal, `orb song prompt`, `check`, `import`
+and `export` do the same. An unedited export of a ReBirth 2.x `.rbs` imports back byte for
+byte when the file is canonical, as every shipped and corpus song is. See
+[docs/ai_song_format.md](docs/ai_song_format.md) and the [examples](tests/ai_song/).
 
 ## Quick start
 
