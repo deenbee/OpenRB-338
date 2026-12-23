@@ -1,18 +1,18 @@
 ---
 id: TASK-263
-title: >-
-  Master Rack back: a button that opens the README's instructions for making
-  modules
+title: 'Master Rack back: a button that opens the rack''s official documentation'
 status: To Do
 assignee:
   - '@agent-worker'
 created_date: '2026-12-23T00:34:10Z'
+updated_date: '2026-12-23T00:35:09Z'
 labels:
   - ui
   - docs
 milestone: m-9
 dependencies:
   - TASK-262
+  - TASK-264
 references:
   - crates/orb-ui/src/masterrack/back.rs
   - README.md
@@ -36,7 +36,12 @@ README.md gets the section "Make your own rack module" after The Master Rack. It
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 The button is on the back of the fixed top plate at every skin and zoom, clear of jacks and FLIP TO FRONT, and a click asks for that one address, once (test); a cable over it does not stop the click
-- [ ] #2 README.md has the section with that anchor; every statement is true of main, and it says plainly that modules cannot be loaded yet
-- [ ] #3 task-256 has a criterion to complete the section with the working commands
-- [ ] #4 docs/master_rack.md describes the button; a 1x screenshot is given for the user
+- [ ] #2 docs/master_rack.md describes the button; a 1x screenshot is given for the user
+- [ ] #3 The address is that of docs/rack/README.md, and a test fails if the file is not in the repository
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-22, the user added: "o tener un enlace fijo en github con la documentacion oficial de nuestros racks actuales". This replaces the README section of the description and AC #2 and #3: the button's text is DOCUMENTATION and it opens the fixed page of task-264, https://github.com/deenbee/OpenRB-338/blob/main/docs/rack/README.md, which has the present modules and the section for developers. README.md needs no new section here.
+<!-- SECTION:NOTES:END -->
