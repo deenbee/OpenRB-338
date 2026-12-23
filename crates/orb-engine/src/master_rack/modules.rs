@@ -848,14 +848,14 @@ impl RackModule for RotaryModule {
     }
 }
 
-/// SATURATION: tape / transformer saturation (anti-aliased, level compensated).
+/// SATURATION: tape / transformer saturation (anti-aliased, level compensated). Its knobs glide
+/// and its switch fades ([`Saturator`], [`OnFade`]); DRIVE at 0 is off too.
 #[derive(Debug, Clone, Default)]
 pub struct SaturationModule {
-    sat_l: Adaa,
-    sat_r: Adaa,
-    dc_l: DcBlock,
-    dc_r: DcBlock,
+    sat: Saturator,
+    dc: [DcBlock; 2],
     sm_mix: Smooth,
+    on: OnFade,
     primed: bool,
 }
 
@@ -879,26 +879,28 @@ impl RackModule for SaturationModule {
         let (inp, out) = (ins[0], &mut outs[0]);
         let s = &bank.saturation;
         let enabled = s.enabled && s.drive > 0.01;
-        let shaper = Shaper::new(
+        let knobs = [
             (s.drive as f64).clamp(0.0, 20.0),
             (s.warmth as f64).clamp(0.0, 1.0),
-        );
+        ];
         let mix_t = (s.mix as f64).clamp(0.0, 1.0);
         if !self.primed {
             self.sm_mix.cur = mix_t;
             self.primed = true;
         }
-        if !enabled {
-            self.sat_l.primed = false;
-            self.sat_r.primed = false;
+        if self.on.begin(enabled) {
+            self.sat.start(knobs);
+            self.dc = [DcBlock::default(); 2];
         }
         for i in 0..ctx.n {
-            let mix = self.sm_mix.step(mix_t, ctx.smooth_k);
+            let on = self.on.step(enabled);
+            let mix = self.sm_mix.step(mix_t, ctx.smooth_k) * on;
             let mut l = inp[0][i];
             let mut r = inp[1][i];
-            if enabled {
-                let wet_l = self.dc_l.process(self.sat_l.process(l, &shaper));
-                let wet_r = self.dc_r.process(self.sat_r.process(r, &shaper));
+            if on > 0.0 {
+                let [wet_l, wet_r] = self.sat.process([l, r], knobs);
+                let wet_l = self.dc[0].process(wet_l);
+                let wet_r = self.dc[1].process(wet_r);
                 l = (1.0 - mix) * l + mix * wet_l;
                 r = (1.0 - mix) * r + mix * wet_r;
             }
@@ -919,6 +921,7 @@ pub struct CompressorModule {
     slow: f64,
     sm_makeup: Smooth,
     sm_mix: Smooth,
+    on: OnFade,
     primed: bool,
     /// The sidechain frequency the filters were computed for.
     filters_for: f32,
@@ -933,6 +936,7 @@ impl Default for CompressorModule {
             slow: 0.0,
             sm_makeup: Smooth::default(),
             sm_mix: Smooth::default(),
+            on: OnFade::default(),
             primed: false,
             filters_for: BusCompressorSettings::default().sidechain_hz,
         }
@@ -953,6 +957,7 @@ impl RackModule for CompressorModule {
         self.sidechain_r.reset();
         self.gr = 0.0;
         self.slow = 0.0;
+        self.on = OnFade::default();
         self.primed = false;
     }
 
@@ -996,12 +1001,14 @@ impl RackModule for CompressorModule {
             self.sm_mix.cur = mix_t;
             self.primed = true;
         }
+        self.on.begin(enabled);
         for i in 0..ctx.n {
+            let on = self.on.step(enabled);
             let makeup = self.sm_makeup.step(makeup_t, ctx.smooth_k);
             let mix = self.sm_mix.step(mix_t, ctx.smooth_k);
             let mut l = inp[0][i];
             let mut r = inp[1][i];
-            if enabled {
+            if on > 0.0 {
                 let (sc_l, sc_r) = if sc_hpf {
                     (self.sidechain_l.process(l), self.sidechain_r.process(r))
                 } else {
@@ -1026,8 +1033,8 @@ impl RackModule for CompressorModule {
                 acc.max = acc.max.max(self.gr as f32);
 
                 let gain = 10.0f64.powf(-self.gr / 20.0) * makeup;
-                l = (1.0 - mix) * l + mix * (l * gain);
-                r = (1.0 - mix) * r + mix * (r * gain);
+                l = fade_to(l, (1.0 - mix) * l + mix * (l * gain), on);
+                r = fade_to(r, (1.0 - mix) * r + mix * (r * gain), on);
             }
             out[0][i] = l;
             out[1][i] = r;
@@ -1043,6 +1050,7 @@ pub struct ClassCompModule {
     classcomp: ClassComp,
     sm_in: Smooth,
     sm_out: Smooth,
+    on: OnFade,
     primed: bool,
     key_line: [[f64; 2]; COMP_LINE],
     key_pos: usize,
@@ -1054,6 +1062,7 @@ impl Default for ClassCompModule {
             classcomp: ClassComp::default(),
             sm_in: Smooth::default(),
             sm_out: Smooth::default(),
+            on: OnFade::default(),
             primed: false,
             key_line: [[0.0; 2]; COMP_LINE],
             key_pos: 0,
@@ -1076,6 +1085,7 @@ impl RackModule for ClassCompModule {
         self.classcomp = ClassComp::default();
         self.sm_in = Smooth::default();
         self.sm_out = Smooth::default();
+        self.on = OnFade::default();
         self.primed = false;
         self.key_line.fill([0.0; 2]);
         self.key_pos = 0;
@@ -1103,7 +1113,9 @@ impl RackModule for ClassCompModule {
             self.sm_out.cur = cc.output_target();
             self.primed = true;
         }
+        self.on.begin(enabled);
         for i in 0..ctx.n {
+            let on = self.on.step(enabled);
             // the sidechain key: in, and out delayed
             self.key_line[self.key_pos] = [ctx.key[0][i], ctx.key[1][i]];
             let kout = self.key_line[(self.key_pos + COMP_LINE - ctx.key_delay) % COMP_LINE];
@@ -1114,9 +1126,10 @@ impl RackModule for ClassCompModule {
             let cc_out = self.sm_out.step(cc.output_target(), ctx.smooth_k);
             let mut l = inp[0][i];
             let mut r = inp[1][i];
-            if enabled {
-                let gr;
-                (l, r, gr) = self.classcomp.process(l, r, ext_key, &cc, cc_in, cc_out);
+            if on > 0.0 {
+                let (wl, wr, gr) = self.classcomp.process(l, r, ext_key, &cc, cc_in, cc_out);
+                l = fade_to(l, wl, on);
+                r = fade_to(r, wr, on);
                 acc.max = acc.max.max(gr as f32);
             }
             out[0][i] = l;

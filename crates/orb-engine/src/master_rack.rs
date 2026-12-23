@@ -78,6 +78,8 @@ mod equivalence;
 mod legacy;
 mod lfo;
 mod modules;
+#[cfg(test)]
+mod moving;
 pub mod params;
 mod patch;
 mod rotary;
@@ -1087,7 +1089,7 @@ fn ln_cosh(u: f64) -> f64 {
 /// The saturator's transfer curve, `k * (tanh(d x + c) - tanh(c))`: a tanh whose bias `c` makes
 /// the curve asymmetric (even harmonics, the "warmth") and whose gain `k` makes the AC RMS of a
 /// sine at [`SAT_REFERENCE`] come out unchanged.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct Shaper {
     d: f64,
     c: f64,
@@ -1160,6 +1162,126 @@ impl Adaa {
         self.f1 = f;
         y
     }
+}
+
+/// The samples a saturator's curve takes to cross to the next one while a knob glides.
+const CURVE_BLOCK: usize = 32;
+
+/// The saturator of both channels: its curve, and the glide of DRIVE and WARMTH (task-269).
+///
+/// The two knobs glide like the rack's gains (one-pole, [`SMOOTH_SECONDS`]), a step every
+/// [`CURVE_BLOCK`] samples, because a [`Shaper`] is dear; within a step the output crosses
+/// linearly from the curve in use to the next. Each curve has its own [`Adaa`] history: the
+/// antiderivative kept from one curve and differenced against another's gives a spike
+/// (`(F2(x) - F1(x1)) / (x - x1)`). At rest there is one curve, computed once.
+#[derive(Debug, Clone, Copy, Default)]
+struct Saturator {
+    /// DRIVE and WARMTH of the curve in use or, during a step, of the next one.
+    knobs: [f64; 2],
+    curve: Shaper,
+    hist: [Adaa; 2],
+    next: Shaper,
+    next_hist: [Adaa; 2],
+    /// The samples left of the step to `next`; 0 at rest.
+    left: usize,
+}
+
+impl Saturator {
+    /// Starts anew on the curve of `knobs` (DRIVE and WARMTH), without a history.
+    fn start(&mut self, knobs: [f64; 2]) {
+        *self = Self {
+            knobs,
+            curve: Shaper::new(knobs[0], knobs[1]),
+            ..Self::default()
+        };
+    }
+
+    /// The next step of the glide toward `target`: a curve, with the history it would have.
+    fn glide(&mut self, target: [f64; 2]) {
+        let k = 1.0 - (-(CURVE_BLOCK as f64) / (SMOOTH_SECONDS * SAMPLE_RATE)).exp();
+        for (cur, t) in self.knobs.iter_mut().zip(target) {
+            *cur += (t - *cur) * k;
+            if (t - *cur).abs() < 1e-4 {
+                *cur = t;
+            }
+        }
+        self.next = Shaper::new(self.knobs[0], self.knobs[1]);
+        self.next_hist = self.hist.map(|h| Adaa {
+            f1: self.next.antiderivative(h.x1),
+            ..h
+        });
+        self.left = CURVE_BLOCK;
+    }
+
+    /// One stereo sample, the knobs at `target`.
+    #[inline]
+    fn process(&mut self, x: [f64; 2], target: [f64; 2]) -> [f64; 2] {
+        if self.left == 0 && self.knobs != target {
+            self.glide(target);
+        }
+        let mut y = [0.0; 2];
+        for ((y, h), x) in y.iter_mut().zip(&mut self.hist).zip(x) {
+            *y = h.process(x, &self.curve);
+        }
+        if self.left > 0 {
+            self.left -= 1;
+            let g = (CURVE_BLOCK - self.left) as f64 / CURVE_BLOCK as f64;
+            for ((y, h), x) in y.iter_mut().zip(&mut self.next_hist).zip(x) {
+                *y += (h.process(x, &self.next) - *y) * g;
+            }
+            if self.left == 0 {
+                self.curve = self.next;
+                self.hist = self.next_hist;
+            }
+        }
+        y
+    }
+}
+
+/// The samples of an [`OnFade`]: [`SMOOTH_SECONDS`].
+const ON_FADE: usize = 441;
+
+/// The fade of a unit's effect when it switches on or off (task-269), so the switch does not
+/// jump between the dry and the wet signal.
+#[derive(Debug, Clone, Copy, Default)]
+struct OnFade {
+    /// 0 off, to [`ON_FADE`] on.
+    pos: usize,
+    primed: bool,
+}
+
+impl OnFade {
+    /// Starts a slice with the switch at `on` (the first slice of a render does not fade).
+    /// Whether the unit comes on after being out of the signal: its state is stale.
+    fn begin(&mut self, on: bool) -> bool {
+        let fresh = on && self.pos == 0;
+        if !self.primed {
+            self.primed = true;
+            self.pos = if on { ON_FADE } else { 0 };
+        }
+        fresh
+    }
+
+    /// The effect's share in the next sample: exactly 1.0 on and 0.0 off, else a smooth step.
+    #[inline]
+    fn step(&mut self, on: bool) -> f64 {
+        if on {
+            self.pos = (self.pos + 1).min(ON_FADE);
+        } else {
+            self.pos = self.pos.saturating_sub(1);
+        }
+        if self.pos == ON_FADE {
+            return 1.0;
+        }
+        let t = self.pos as f64 / ON_FADE as f64;
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// `dry` to `wet` by the share `w` ([`OnFade::step`]): exactly `wet` at 1.0.
+#[inline]
+fn fade_to(dry: f64, wet: f64, w: f64) -> f64 {
+    if w >= 1.0 { wet } else { dry + (wet - dry) * w }
 }
 
 /// A DC blocker (one-pole high-pass at about 5 Hz): the saturator's asymmetry makes a DC offset.

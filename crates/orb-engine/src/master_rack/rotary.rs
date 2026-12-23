@@ -205,6 +205,8 @@ pub(super) struct Rotary {
     sm_mix: Smooth,
     sm_vol: Smooth,
     sm_doppler: Smooth,
+    /// The microphones and the balance ([`RotaryParams::mics`]).
+    sm_mics: [Smooth; 6],
     primed: bool,
     /// The automatic switch: whether it runs, the speed it has picked, the samples left to
     /// its next move, the lever's position it last saw (moving the lever restarts it from
@@ -237,6 +239,7 @@ impl Default for Rotary {
             sm_mix: Smooth::default(),
             sm_vol: Smooth::default(),
             sm_doppler: Smooth::default(),
+            sm_mics: [Smooth::default(); 6],
             primed: false,
             auto_on: false,
             auto_fast: false,
@@ -266,11 +269,9 @@ pub(super) struct RotaryParams {
     auto_period: f64,
     horn_k: f64,
     drum_k: f64,
-    mics: [f64; 2],
-    horn_am: f64,
-    drum_am: f64,
-    horn_g: f64,
-    drum_g: f64,
+    /// What MIC DISTANCE and BLEND set, smoothed per sample: the left and the right mic's
+    /// angle, the swing of the horn's and of the drum's level, the horn's and the drum's gain.
+    mics: [f64; 6],
     mix_t: f64,
     vol_t: f64,
     doppler_t: f64,
@@ -297,11 +298,14 @@ impl RotaryParams {
             auto_period: s.auto_time().map_or(0.0, |t| t * SAMPLE_RATE),
             horn_k: 1.0 - (-1.0 / (HORN_TAU * accel * SAMPLE_RATE)).exp(),
             drum_k: 1.0 - (-1.0 / (DRUM_TAU * accel * SAMPLE_RATE)).exp(),
-            mics: [-spread / 2.0, spread / 2.0],
-            horn_am: 0.75 - 0.45 * dist,
-            drum_am: 0.35 - 0.2 * dist,
-            horn_g: (2.0 * blend).min(1.0),
-            drum_g: (2.0 * (1.0 - blend)).min(1.0),
+            mics: [
+                -spread / 2.0,
+                spread / 2.0,
+                0.75 - 0.45 * dist,
+                0.35 - 0.2 * dist,
+                (2.0 * blend).min(1.0),
+                (2.0 * (1.0 - blend)).min(1.0),
+            ],
             mix_t: (s.mix as f64).clamp(0.0, 1.0),
             vol_t: 10.0f64.powf((s.volume_db as f64).clamp(-24.0, 12.0) / 20.0),
             doppler_t: (s.doppler as f64).clamp(0.0, 1.0),
@@ -329,6 +333,7 @@ impl Rotary {
             self.sm_mix.cur = p.mix_t;
             self.sm_vol.cur = p.vol_t;
             self.sm_doppler.cur = p.doppler_t;
+            self.sm_mics = p.mics.map(|cur| Smooth { cur });
             self.primed = true;
         }
     }
@@ -413,14 +418,19 @@ impl Rotary {
 
         let base = ROTARY_DELAY as f64;
         let mut wet = [0.0; 2];
-        for (w, mic) in wet.iter_mut().zip(p.mics) {
+        let mut m = p.mics;
+        for (sm, m) in self.sm_mics.iter_mut().zip(&mut m) {
+            *m = sm.step(*m, smooth_k);
+        }
+        let [mic_l, mic_r, horn_am, drum_am, horn_g, drum_g] = m;
+        for (w, mic) in wet.iter_mut().zip([mic_l, mic_r]) {
             // facing the mic (angle 0): nearest, loudest, the delay shortest
             let (hc, dc) = ((self.horn_phase - mic).cos(), (self.drum_phase - mic).cos());
             let hd = base - HORN_SWING * doppler * hc;
             let dd = base - DRUM_SWING * doppler * dc;
-            let h = read(&self.horn_buf, pos, hd) * (1.0 - p.horn_am * 0.5 * (1.0 - hc));
-            let d = read(&self.drum_buf, pos, dd) * (1.0 - p.drum_am * 0.5 * (1.0 - dc));
-            *w = p.horn_g * h + p.drum_g * d;
+            let h = read(&self.horn_buf, pos, hd) * (1.0 - horn_am * 0.5 * (1.0 - hc));
+            let d = read(&self.drum_buf, pos, dd) * (1.0 - drum_am * 0.5 * (1.0 - dc));
+            *w = horn_g * h + drum_g * d;
         }
         let back = (pos + BUF - ROTARY_DELAY) & MASK;
         let dry = [self.dry_buf[0][back], self.dry_buf[1][back]];

@@ -279,6 +279,22 @@ trim = 0.5
 7. **Saturación** cinta/transformador: tanh con antiderivada (ADAA, sin aliasing), asimetría
    para armónicos pares ("warmth"), compensación de nivel (subir el drive agrega armónicos pero
    no volumen), bloqueo de DC, mezcla seco/húmedo.
+   - *Suavizado de DRIVE y WARMTH* (task-269, `Saturator`): las dos perillas se deslizan con un
+     polo de 10 ms, como las ganancias del rack, pero a un paso cada 32 muestras
+     (`CURVE_BLOCK`), porque calcular una curva cuesta 64 `tanh`; dentro del paso la salida
+     cruza en línea recta de la curva en uso a la siguiente. Cada curva lleva **su propia
+     historia ADAA**: la antiderivada de la muestra anterior se recalcula con la curva nueva.
+     Antes se restaban antiderivadas de dos curvas distintas, `(F2(x) − F1(x1)) / (x − x1)`,
+     y como `x − x1` es chico salía un pico de una muestra en cada movimiento (los
+     "chasquiditos"). Al llegar al valor de la perilla (a menos de 0,0001) queda una sola curva
+     ya calculada, y la salida es bit a bit la de siempre. La rejilla de 32 muestras es del
+     módulo: con cables el resultado no depende del tamaño de las llamadas.
+   - *Encendido*: ACTIVE, y DRIVE al pasar por 0 (hasta 0,01 el efecto está apagado), hacen un
+     fundido de 10 ms (`OnFade`, 441 muestras, curva `t²(3 − 2t)`) entre seco y húmedo; al
+     encender desde apagado del todo la historia y el bloqueo de DC arrancan limpios. El ACTIVE
+     de COMPRESSOR y el de ORB-ClassComp usan el mismo fundido.
+   - *Costo* por bloque de 32 muestras, medido (`master_rack/moving.rs`): quieto 1,6 µs (antes
+     2,4), moviéndose 3,9 µs (antes 2,5; 0,5 % del tiempo real), apagado 0,2 µs (antes 1,0).
 8. **Compresor de bus tipo VCA**: detector en dB, rodilla blanda (0–12 dB), release automático
    dependiente del programa (valor negativo = auto), sidechain pasa-altos con frecuencia
    ajustable (20–300 Hz), make-up y mezcla paralela.
@@ -322,9 +338,19 @@ de esta lista) en trozos de hasta `SLICE` = 32 muestras: MASTER IN, los diez mó
 despachados con un `match` sobre `ModuleKind` (dos búferes f64 que se alternan), METERS y
 MASTER OUT, que guarda los `f32`. Da las mismas muestras y medidores, bit a bit, que la cadena
 fija de main `e4fcb4f`: lo prueba `master_rack/equivalence.rs` contra la copia congelada
-`master_rack/legacy/` (200 escenarios de 3 s y 40 exportaciones).
+`master_rack/legacy/` (200 escenarios de 3 s y 40 exportaciones). Desde task-269 los
+controles que en la copia congelada chasquean y en el rack ya no (`HELD`: ACTIVE, DRIVE y WARMTH
+de SATURATION, ACTIVE de COMPRESSOR y de ORB-ClassComp, BLEND y MIC DISTANCE de ORB-Rotary)
+toman una posición al azar por escenario y se quedan quietos; los demás se siguen moviendo.
 
-Todos los controles de ganancia se suavizan por muestra (sin clics). `process_stereo` no reserva
+Los niveles y mezclas del rack (TRIM, MIX, MAKE-UP y similares) se suavizan por muestra, sin
+clics; también BLEND y MIC DISTANCE de ORB-Rotary desde task-269. **No todos los controles están
+suavizados**: las bandas de ORB-EQ1 (GAIN, FREQ y Q), sus cortes e interruptores, los
+interruptores de STEREO, los ACTIVE con latencia, el SOLO de
+ORB-ClassComp y algunas perillas de ORB-Vinyl, ORB-Rotary y ORB-LIMAX saltan al moverse. Se mide
+con `cargo test --release -p orb-engine --lib -- --ignored --nocapture survey`, que mueve cada
+control a mano, de un salto y con un cable, e imprime la mayor segunda diferencia de la salida
+contra la del control quieto. `process_stereo` no reserva
 memoria (todo son arreglos de tamaño fijo): el test `no_alloc` del reproductor lo comprueba con
 el rack activo desde task-203 (cada unidad encendida, cables de CV, ajustes nuevos mientras
 toca).

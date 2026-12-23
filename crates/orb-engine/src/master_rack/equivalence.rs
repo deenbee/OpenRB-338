@@ -99,15 +99,28 @@ fn frozen_params() -> Vec<&'static params::Param> {
         .collect()
 }
 
-/// A random cable: a random jack into a random control, a delaying unit's ON a quarter of
-/// the time; a taken jack or input plugs nothing.
+/// The controls whose moves click in the frozen copy and glide or fade in the live rack since
+/// task-269 (`master_rack/moving.rs` tests their moves). They have a random position in every
+/// scenario, and hold it: with them still, every sample is still the fixed chain's.
+const HELD: [&str; 7] = [
+    "saturation.enabled",
+    "saturation.drive",
+    "saturation.warmth",
+    "compressor.enabled",
+    "classcomp.enabled",
+    "rotary.blend",
+    "rotary.mic_distance",
+];
+
+/// A random cable: a random jack into a random control but for [`HELD`]'s, a delaying unit's
+/// ON a quarter of the time; a taken jack or input plugs nothing.
 fn plug_random(s: &mut MasterRackSettings, rng: &mut Rng) {
     let from = CvOutput::from_index(rng.below(CvOutput::COUNT)).unwrap();
     let to = if rng.chance(0.25) {
         id(DELAY_SWITCH_KEYS[rng.below(3)])
     } else {
         let all: Vec<ParamId> = params::ids()
-            .filter(|id| id.param().unit != params::Unit::Mixer)
+            .filter(|id| id.param().unit != params::Unit::Mixer && !HELD.contains(&id.key()))
             .collect();
         all[rng.below(all.len())]
     };
@@ -135,10 +148,11 @@ fn random_settings(rng: &mut Rng, all_on: bool) -> MasterRackSettings {
     s
 }
 
-/// A change between calls: a few controls moved, and sometimes the cables changed or all
-/// pulled out.
+/// A change between calls: a few controls moved (none of [`HELD`]), and sometimes the cables
+/// changed or all pulled out.
 fn mutate(s: &mut MasterRackSettings, rng: &mut Rng) {
-    let all = frozen_params();
+    let mut all = frozen_params();
+    all.retain(|p| !HELD.contains(&p.key));
     for _ in 0..1 + rng.below(4) {
         all[rng.below(all.len())].set_norm(s, rng.uniform());
     }

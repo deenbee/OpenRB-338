@@ -1008,7 +1008,8 @@ guarda.
 **Casos.** Un generador xorshift con semilla fija arma 200 escenarios de 3 s:
 
 - cada control del registro en una posición al azar (`Param::set_norm`), con todas las unidades
-  encendidas en la mitad de los escenarios y al azar en la otra;
+  encendidas en la mitad de los escenarios y al azar en la otra (los de `HELD`, que desde
+  task-269 se deslizan en el rack y saltan en la copia, no se mueven dentro de un escenario);
 - de 0 a 17 cables de CV al azar con trims al azar (incluido el ON del vinilo, del rotativo y del
   limitador, para `delay_paths`);
 - KEY en MIX, 808 y 909 con buses de llave sintéticos distintos de la mezcla;
