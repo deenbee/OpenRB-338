@@ -335,6 +335,8 @@ pub struct Link {
     backlog: VecDeque<Command>,
     /// The engine's frame count when the last commands were queued.
     mark: u64,
+    /// How many times commands were queued with a new mark ([`Link::sends`]).
+    sends: u64,
     /// The messages sent so far, when turned on (`Some`).
     pub log: Option<Vec<Msg>>,
     /// The drum samples of the newest song (its mod's), whose startup sound
@@ -405,6 +407,7 @@ impl Link {
             shown: [None; 4],
             backlog: VecDeque::new(),
             mark: 0,
+            sends: 0,
             log: None,
             kit,
             recorded_at: None,
@@ -464,12 +467,14 @@ impl Link {
         self.saved.as_ref()
     }
 
-    /// Whether what the panel shows of the engine can still change by itself, after
-    /// [`Link::sync`] (task-153, the repaint rule of `docs/ui_spec.md` section 16): the song
-    /// plays, a meter is lit, the gain-reduction LEDs changed, or the snapshot does
-    /// not show the last commands sent yet. While this holds the window repaints at the meter
-    /// rate; otherwise only input (or an animation of its own) repaints it. A loaded song that
-    /// waits for Play is not followed (module doc), so it moves nothing.
+    /// Whether what the panel shows of the engine can still change by itself (task-153, the
+    /// repaint rule of `docs/ui_spec.md` section 16): the song plays, a meter is lit, the
+    /// gain-reduction LEDs changed, or the snapshot does not show the last commands sent yet.
+    /// With sound, the app asks once a frame, at its end, after [`Link::sync`] and everything that
+    /// can send a command (task-186). While this holds, and for two frames after, the window
+    /// repaints at the meter rate; otherwise only input, a send or an animation of its own
+    /// repaints it. A loaded song that waits for Play is not followed (module doc), so it
+    /// moves nothing.
     pub fn moving(&mut self, panel: &Panel) -> bool {
         let mark = self.mark;
         let s = self.player.snapshot();
@@ -488,6 +493,15 @@ impl Link {
     /// changes when recording changes the open song's tracks.
     pub fn recorded_revision(&self) -> Option<(u32, u64)> {
         self.recorded_at
+    }
+
+    /// A count that grows with every send of commands (a song load, a mod change, an edit),
+    /// and with a retry of the backlog that got something out. The previews and the startup
+    /// sound are sent without counting (one that had to wait in the backlog counts when a
+    /// retry gets it out). The app repaints after a frame in which it grew (task-186): what
+    /// was drawn before the send may be out of date.
+    pub fn sends(&self) -> u64 {
+        self.sends
     }
 
     /// The engine's values are taken only from a snapshot with more frames than this: the one
@@ -1115,19 +1129,24 @@ impl Link {
         }
     }
 
-    fn flush(&mut self) {
+    /// Whether any command of the backlog got into the player's queue.
+    fn flush(&mut self) -> bool {
+        let mut out = false;
         while let Some(c) = self.backlog.pop_front() {
             if let Err(c) = self.player.send(c) {
                 self.backlog.push_front(c);
                 break;
             }
+            out = true;
         }
+        out
     }
 
     /// Sends the panel's pending events to the player.
     pub fn forward(&mut self, panel: &mut Panel) {
         let events = std::mem::take(&mut panel.events);
-        if events.is_empty() && self.backlog.is_empty() {
+        if events.is_empty() {
+            self.retry();
             return;
         }
         for e in &events {
@@ -1146,11 +1165,27 @@ impl Link {
     /// Flushes the backlog and sets `mark` to the first snapshot that can show the commands:
     /// the call that has already started when they are pushed does not drain them, so the
     /// snapshot after the next call is the first (`frames` of the snapshot read before the push,
-    /// plus one call).
+    /// plus one call). For new commands: it counts as a send ([`Link::sends`]) even when they
+    /// all have to wait.
     fn flush_marked(&mut self) {
+        self.mark_and_flush();
+        self.sends += 1;
+    }
+
+    /// The backlog again. The mark moves as for a send, so that nothing is taken from the
+    /// engine while commands wait, but it counts as one only when something got out: a full
+    /// queue that nobody drains (no audio) must let the window go idle (task-186).
+    fn retry(&mut self) {
+        if !self.backlog.is_empty() && self.mark_and_flush() {
+            self.sends += 1;
+        }
+    }
+
+    fn mark_and_flush(&mut self) -> bool {
         let before = self.player.snapshot().frames;
-        self.flush();
+        let out = self.flush();
         self.mark = before + CALL_FRAMES as u64;
+        out
     }
 
     // ---- in -----------------------------------------------------------------------------
@@ -1282,9 +1317,7 @@ impl Link {
     /// One turn of the UI loop: sends what the panel did, then takes what the engine did.
     pub fn sync(&mut self, panel: &mut Panel) {
         self.forward(panel);
-        if !self.backlog.is_empty() {
-            self.flush_marked();
-        }
+        self.retry();
         self.player.collect_garbage();
         self.follow(panel);
         panel.pattern_automation = self.pattern_automation();

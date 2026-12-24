@@ -938,7 +938,13 @@ read, and what it leaves out.
   was read in the original (`sub_424220`, `sub_424A7E`; section 15).
 - **Repainting (task-153).** egui draws a frame only when one is asked for; the window asks
   for one by these rules, and by no others:
-  - **The engine's side.** After each frame's `Link::sync`, `Link::moving` decides: while the
+  - **The engine's side.** The panel is drawn before the frame's `Link::sync` and before the
+    menus and windows that replace the song or send a command, so the decision is made at the
+    end of the frame (task-186), and two frames follow the last moving one: the first may be
+    the one whose sync takes the engine's values, and the second draws them. A frame that sent
+    commands (`Link::sends` grew) is a moving one, with or without audio; a retry of the
+    backlog that gets nothing into the player's full queue does not count, and the previews and
+    the startup sound do not either. Otherwise `Link::moving` decides: while the
     song plays, while a meter is lit (any of the ten meters above 0), while the compressor's
     gain-reduction LEDs differ from the frame before (they hold their last value in
     silence), or while the snapshot does not yet show the last commands sent (the frame count
@@ -946,7 +952,8 @@ read, and what it leaves out.
     second, measured). A sixteenth note is 75 ms at 200 BPM, so the running lights and the
     song position still change on time. A loaded song that waits for Play is not followed,
     so it does not count. Without a working audio stream (none at the start, or one reported
-    lost) the snapshot never moves and nothing is asked.
+    lost) the snapshot never moves and `Link::moving` is not asked: only a send asks for
+    frames, the two that follow it.
   - **Timed looks of the panel.** The 303's lit note in pitch mode goes out after 0.4 s
     (`NOTE_FLASH`): `Panel::next_change` gives the time, and the window repaints then.
   - **Their own requests.** Held repeat and wind buttons (mouse or key) repaint every 16 ms,

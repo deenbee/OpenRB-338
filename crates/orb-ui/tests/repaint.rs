@@ -11,6 +11,7 @@ use orb_player::{Audio, CALL_FRAMES};
 use orb_ui::app::App;
 use orb_ui::layout::{PANEL_H, PANEL_W};
 use orb_ui::link::Link;
+use orb_ui::menu::MENU_H;
 use orb_ui::model::Panel;
 
 /// Runs `n` engine calls of the audio callback.
@@ -82,6 +83,25 @@ fn a_still_panel_asks_for_no_repaint() {
     let mut app = App::with_link(panel, link, None);
     let mut last = Duration::ZERO;
     for i in 0..6 {
+        last = repaint_after(&ctx, &mut app, i as f64);
+    }
+    assert!(last > Duration::from_secs(60), "{last:?}");
+}
+
+#[test]
+fn a_full_queue_that_nobody_drains_lets_the_window_go_idle() {
+    let ctx = egui::Context::default();
+    egui_extras::install_image_loaders(&ctx);
+    // no audio stream, and the callback never runs again: the player's queue fills up and
+    // the rest of the commands wait in the link's backlog (task-186)
+    let (mut link, _audio, panel) = new_song();
+    let pattern = link.pattern_bytes(0, 0).expect("the first pattern");
+    for _ in 0..orb_player::COMMANDS + 10 {
+        link.set_pattern(0, 0, &pattern);
+    }
+    let mut app = App::with_link(panel, link, None);
+    let mut last = Duration::ZERO;
+    for i in 0..10 {
         last = repaint_after(&ctx, &mut app, i as f64);
     }
     assert!(last > Duration::from_secs(60), "{last:?}");
@@ -177,4 +197,216 @@ fn a_lit_303_note_repaints_when_it_goes_out() {
         d <= Duration::from_secs_f64(t - 4.0) + Duration::from_millis(1),
         "{d:?}"
     );
+}
+
+// ---- a replaced song is drawn without any input (task-186) ----------------------------------
+
+/// The app driven as eframe drives it: after the frame that had the input, a frame runs only
+/// when the last one asked for it, and the audio callback runs for the time that passed.
+struct Screen {
+    ctx: egui::Context,
+    app: App,
+    audio: Audio,
+    time: f64,
+    /// Seconds of audio due and not rendered yet.
+    due: f64,
+    /// The shapes of the last frame: what is on the screen.
+    shown: Vec<egui::epaint::ClippedShape>,
+    wait: Duration,
+}
+
+impl Screen {
+    /// An app with the menu bar on a shipped song, so that a new song moves the controls, its
+    /// window settled.
+    fn new() -> Self {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let (mut link, mut audio, mut panel) = new_song();
+        link.load(
+            &shipped_song(),
+            Some(rbm::standard::builtin_samples()),
+            &mut panel,
+        )
+        .unwrap();
+        calls(&mut audio, 2);
+        let mut app = sounding(link, panel);
+        app.menu = true;
+        app.samples = Some(rbm::standard::builtin_samples());
+        let mut s = Self {
+            ctx,
+            app,
+            audio,
+            time: 0.0,
+            due: 0.0,
+            shown: Vec::new(),
+            wait: Duration::ZERO,
+        };
+        s.frame(vec![]);
+        s.settle();
+        s
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(PANEL_W, PANEL_H + MENU_H),
+            )),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        let mut out = self.ctx.run_ui(input, |ui| app.show(ui));
+        out.textures_delta.clear();
+        self.wait = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(Duration::MAX, |v| v.repaint_delay);
+        self.shown = out.shapes;
+    }
+
+    /// `dt` seconds pass: the audio callback runs as often as it would.
+    fn pass(&mut self, dt: f64) {
+        self.time += dt;
+        self.due += dt;
+        let call = CALL_FRAMES as f64 / 44100.0;
+        while self.due >= call {
+            self.due -= call;
+            calls(&mut self.audio, 1);
+        }
+    }
+
+    /// The frames the app asks for by itself, with no input, until it asks for none.
+    fn settle(&mut self) {
+        for _ in 0..1000 {
+            if self.wait > Duration::from_secs(10) {
+                return;
+            }
+            self.pass(self.wait.as_secs_f64().max(0.016));
+            self.frame(vec![]);
+        }
+        panic!("the window never went idle: {:?}", self.wait);
+    }
+
+    /// After [`Screen::settle`]: a frame forced now must paint what is already on the screen.
+    fn assert_up_to_date(&mut self, what: &str) {
+        self.settle();
+        let shown = std::mem::take(&mut self.shown);
+        self.pass(0.016);
+        self.frame(vec![]);
+        assert!(shown == self.shown, "{what}: the screen is stale");
+    }
+
+    /// Clicks the middle of the label `text`, a frame for each input event.
+    fn click_label(&mut self, text: &str) {
+        fn find(shape: &egui::Shape, text: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, text)),
+                _ => None,
+            }
+        }
+        // (a menu just opened is sized in its first frame, painted in the next)
+        self.pass(0.2);
+        self.frame(vec![]);
+        let at = self
+            .shown
+            .iter()
+            .find_map(|s| find(&s.shape, text))
+            .unwrap_or_else(|| panic!("no label {text:?}"));
+        self.click(at);
+    }
+
+    fn click(&mut self, pos: Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for ev in [egui::Event::PointerMoved(pos), button(true), button(false)] {
+            self.pass(0.016);
+            self.frame(vec![ev]);
+        }
+    }
+}
+
+fn shipped_song() -> orb_engine::song::Song {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    orb_ui::session::load_song(&root.join("tests/songs/shipped/Trakka Rekka.rbs"))
+        .expect("the song opens")
+}
+
+#[test]
+fn file_new_is_drawn_without_more_input() {
+    let mut s = Screen::new();
+    let old = s.app.panel.transport.tempo;
+    s.click_label("File");
+    s.click_label("New");
+    assert_ne!(s.app.panel.transport.tempo, old, "New did not run");
+    s.assert_up_to_date("File > New");
+}
+
+#[test]
+fn ctrl_n_is_drawn_without_more_input() {
+    let mut s = Screen::new();
+    let old = s.app.panel.transport.tempo;
+    let modifiers = egui::Modifiers::COMMAND;
+    s.pass(0.016);
+    s.frame(vec![
+        egui::Event::ModifiersChanged(modifiers),
+        egui::Event::Key {
+            key: egui::Key::N,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        },
+    ]);
+    assert_ne!(s.app.panel.transport.tempo, old, "New did not run");
+    s.assert_up_to_date("Ctrl+N");
+}
+
+#[test]
+fn open_after_the_unsaved_prompt_is_drawn_without_more_input() {
+    let mut s = Screen::new();
+    let old = s.app.panel.transport.tempo;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    s.app.doc.modified = true;
+    s.app.open_song(&root.join("tests/songs/shipped/Calm.rbs"));
+    s.pass(0.016);
+    s.frame(vec![]);
+    s.click_label("Don't Save");
+    assert!(s.app.errors.is_empty(), "{:?}", s.app.errors);
+    assert_ne!(s.app.panel.transport.tempo, old, "Open did not run");
+    s.assert_up_to_date("Open");
+}
+
+#[test]
+fn an_ai_song_import_is_drawn_without_more_input() {
+    let mut s = Screen::new();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    s.app.ai.answer =
+        std::fs::read_to_string(root.join("tests/ai_song/acid_loop.orb.json")).unwrap();
+    s.app.ai_import();
+    assert!(s.app.errors.is_empty(), "{:?}", s.app.errors);
+    s.pass(0.016);
+    s.frame(vec![]);
+    s.assert_up_to_date("AI song");
+}
+
+#[test]
+fn a_mod_change_is_drawn_without_more_input() {
+    let mut s = Screen::new();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let kit = orb_cli::mods::Kit::Mod(root.join("assets/Standard.rbm"));
+    s.app.use_kit(kit.clone());
+    assert!(s.app.errors.is_empty(), "{:?}", s.app.errors);
+    assert_eq!(s.app.doc.kit, kit);
+    s.pass(0.016);
+    s.frame(vec![]);
+    s.assert_up_to_date("mod change");
 }

@@ -185,6 +185,10 @@ pub struct App {
     /// The WAV sample format of the last export through the Master Rack.
     pub(crate) export_wav_quality: crate::browser::WavQuality,
     audio_reported: bool,
+    /// [`Link::sends`] at the last frame's repaint decision.
+    seen_sends: u64,
+    /// Whether the last frame's repaint decision found the panel moving (task-186).
+    was_moving: bool,
     /// Where the box's OK button was drawn last (`App::error_ok_rect`).
     pub(crate) error_ok: Option<Rect>,
     /// The errors of the action running, shown as one box when it ends (`App::action`).
@@ -366,6 +370,8 @@ impl App {
             frame_stats: FrameStats::from_env(),
             last_px_scale: None,
             resize_until: f64::NEG_INFINITY,
+            seen_sends: 0,
+            was_moving: false,
             shown: 0,
         };
         // Select the UI variant's art set, the grain tone and the desk texture before any part
@@ -1485,13 +1491,6 @@ impl App {
             link.sync(&mut self.panel);
             // a merge of the recording changed the song's tracks: an edit
             self.doc.modified |= link.recorded_revision() != before;
-            // The repaint rule (task-153, docs/ui_spec.md section 16): at the meter rate while
-            // the engine's side of the panel moves, else not at all (input repaints). Without
-            // a working audio stream the snapshot never moves.
-            let sound = self.audio_health.is_some() && !self.audio_reported;
-            if sound && link.moving(&self.panel) {
-                ui.ctx().request_repaint_after(METER_FRAME);
-            }
         }
         // the 303's lit note in pitch mode goes out by itself
         if let Some(t) = self.panel.next_change(now) {
@@ -1561,6 +1560,8 @@ impl App {
         self.poll_export(&ctx);
         self.update_title(&ctx);
         self.close_if_allowed(&ctx);
+        // last, after everything that may have replaced the song or sent a command
+        self.repaint_for_engine(&ctx);
         // the part textures this frame drew as placeholders, rasterized together
         flush_part_textures(&ctx);
         self.shown += 1;
@@ -1568,6 +1569,30 @@ impl App {
             // the first frame draws no part (`track_resize`): the second is the first complete
             start_stats("first complete frame");
         }
+    }
+
+    /// The repaint rule (task-153, task-186, docs/ui_spec.md section 16): at the meter rate
+    /// while the engine's side of the panel moves, else not at all (input repaints).
+    ///
+    /// The panel is drawn before the frame's sync and before the menus and windows that replace
+    /// the song, so frames follow each send of commands and each moving frame, with no input to
+    /// ask for them: two after the last one, the first of which may be the one whose sync takes
+    /// the engine's values and the second draws them. Without a working audio stream the
+    /// snapshot never moves, and only a send asks.
+    fn repaint_for_engine(&mut self, ctx: &egui::Context) {
+        let Some(link) = &mut self.link else {
+            return;
+        };
+        let sound = self.audio_health.is_some() && !self.audio_reported;
+        let sent = link.sends() != self.seen_sends;
+        self.seen_sends = link.sends();
+        // asked in every frame with sound, sent or not: it keeps the LEDs it compares with
+        let moves = sound && link.moving(&self.panel);
+        let moving = sent || moves;
+        if moving || self.was_moving {
+            ctx.request_repaint_after(METER_FRAME);
+        }
+        self.was_moving = moving;
     }
 
     /// Notes a change of the panel's pixel scale (a resize, a move to another display): until
