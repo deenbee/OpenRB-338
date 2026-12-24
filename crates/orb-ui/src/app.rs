@@ -260,6 +260,8 @@ pub struct App {
     pub(crate) drum_editor_serial: [u32; 2],
     /// The visual prototype of the stereo output mastering rack.
     pub(crate) master_rack: crate::masterrack::MasterRack,
+    /// The rack as last loaded or saved, to tell an edit of it.
+    pub(crate) rack_mark: crate::masterrack::RackMark,
     /// ORB-TKR, the tracker-style editor of the song.
     pub(crate) tracker: crate::tracker::Tracker,
     /// What the info window drew last (`App::info_shown`).
@@ -352,6 +354,7 @@ impl App {
             drum_editor: [None, None],
             drum_editor_serial: [0, 0],
             master_rack: crate::masterrack::MasterRack::default(),
+            rack_mark: crate::masterrack::RackMark::new(&crate::masterrack::MasterRack::default()),
             tracker: crate::tracker::Tracker::default(),
             info_shown: None,
             events_seen: 0,
@@ -1528,9 +1531,7 @@ impl App {
         if crate::masterrack::show(&ctx, &mut self.master_rack, panel) {
             self.send_rack();
         }
-        if std::mem::take(&mut self.master_rack.recolored) {
-            self.doc.modified = true;
-        }
+        self.note_rack_edit();
         if let Some(text) = self.master_rack.notice.take() {
             self.status = Some(text);
         }

@@ -1048,7 +1048,11 @@ pub(super) fn jacks_ui(
             Act::Disconnect(jack) => {
                 changed |= rack.cv.disconnect(&mut rack.settings, jack);
             }
-            Act::Color(cable, color) => rack.recolored |= rack.cv.chosen.set(cable, color),
+            Act::Color(cable, color) => {
+                // its "changed" is not `changed`: a color sends the player nothing, and
+                // `RackMark` sees the edit
+                rack.cv.chosen.set(cable, color);
+            }
         }
     }
     changed

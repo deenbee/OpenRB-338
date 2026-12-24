@@ -1474,8 +1474,9 @@ mod's sound, mixed as the player mixes it, none with the preference off) and
 - **The Vintage flag** is song message 35 id 21 (`Command::Vintage`); the menu item shows the
   engine's byte and a change marks the song modified.
 - **Unsaved changes.** The song is modified by any edit of the panel that the save writes (not by
-  play, stop and locate), a mod change and the Vintage flag. Open (after the browser chose a file)
-  and closing the window then ask "Save changes to NAME?" with Save (S, Enter), Don't Save (D, N)
+  play, stop and locate), a mod change, the Vintage flag and any Master Rack edit that its
+  `NAME.rbr` keeps (not its views; docs/master_rack.md 2). Open (after the browser chose a file),
+  New, an AI song's import and closing the window then ask "Save changes to NAME?" with Save (S, Enter), Don't Save (D, N)
   and Cancel (Esc). Save on a song with no file goes through the Save As browser and then goes on.
 - **Fixed with it.** The model took the engine's value for a mixer channel's distortion insert
   only after the button had been pressed, and never for a pattern section's on/off switch

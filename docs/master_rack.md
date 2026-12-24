@@ -30,6 +30,25 @@ Reglas:
   (`rack_file::default_rack`, con los trims por defecto) y no existe ya un `NOMBRE.rbr`: una
   canción que nunca usó el rack no recibe archivo. Si el `NOMBRE.rbr` existe, **siempre se
   reescribe**, así nunca guarda un estado más viejo que la canción (`App::save_rack_beside`).
+- **Toda edición del rack marca la canción como modificada** (decisión task-272, task-274), y
+  cerrar la app, File > New, abrir otra canción o importar una de AI Song preguntan antes. Cuenta
+  todo lo que el `.rbr` guardaría: perillas, interruptores, POWER, presets del rack y de un
+  módulo, Load `.rbr`, módulos agregados, movidos o quitados, cables de audio y CV, trims y
+  colores. No cuenta lo que es solo vista o ajuste de la ventana (textura, zoom, FLIP RACK,
+  CABLES ANIM, la columna de módulos, la vista y el modo de los medidores, la banda de EQ
+  elegida, "Keep in list"), ni un control movido por un LFO (su ajuste no cambia). No se marca
+  control por control: se compara el texto `.rbr` del rack con el del último cargado o guardado
+  (`RackMark`, `masterrack/mark.rs`), así un control nuevo que se guarde queda cubierto; el
+  texto solo se arma cuando el rack cambió y la canción aún no está modificada. Abrir una
+  canción (con cualquier versión de `.rbr`), File > New y Guardar la dejan sin modificar. Una
+  vez marcada, volver una perilla a su valor no quita la marca.
+- **El botón Save de la ventana del rack escribe un archivo de preset; no guarda el rack de la
+  canción.** El rack de la canción solo se guarda al guardar la canción (`NOMBRE.rbr`), así que
+  después de ese Save la app sigue preguntando.
+- Si el `NOMBRE.rbr` no se puede escribir, la canción (ya guardada) queda modificada. Si se
+  había elegido Save en la pregunta, la acción pendiente (abrir, New, la demo, importar o
+  cerrar) **no se hace**, y un mensaje de error nombra el archivo y lo dice. Don't Save la hace
+  sin guardar el rack.
 - Al **abrir** una canción con un `NOMBRE.rbr` válido se carga el rack entero y su estado: activo
   o en bypass, como se guardó (en bypass, con sus módulos, cables, trims y ajustes; la barra de
   estado dice "in bypass"). Sin `NOMBRE.rbr` el rack es el de por defecto (bypass). Un `.rbr`
@@ -807,8 +826,8 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
     insertar, quitar o arrastrar un módulo se rehacen sus cables de audio); un cable nuevo entre los
     mismos puertos sale automático. Los de CV no cambian al mover módulos.
   - **Sin sonido.** El color es de la ventana (`PatchUi::chosen`), no de `RackSettings`: no se
-    manda nada al reproductor; marca la canción como modificada (`MasterRack::recolored`). STORE
-    lo guarda con el rack; un preset de fábrica y File > New no traen colores.
+    manda nada al reproductor; marca la canción como modificada, como toda edición del rack (§2).
+    STORE lo guarda con el rack; un preset de fábrica y File > New no traen colores.
   - **En el `.rbr`:** `color = "blue"` opcional en la tabla `[[audio]]` o `[[cv]]` del cable, y
     la tabla `[fixed_cable_colors]` (`rebirth`, `audio_out`, `meter_out`) para los fijos. La
     versión sigue siendo 4: el lector solo toma las claves que conoce. Un nombre desconocido es

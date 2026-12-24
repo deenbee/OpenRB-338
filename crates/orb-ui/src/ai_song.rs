@@ -220,7 +220,7 @@ impl App {
             Ok(bytes) => {
                 self.ai.outcome = Outcome::None;
                 self.ai.pending = Some(bytes);
-                if self.doc.modified && self.link.is_some() {
+                if self.unsaved() && self.link.is_some() {
                     self.prompt = Some(Then::Import);
                 } else {
                     self.import_now();

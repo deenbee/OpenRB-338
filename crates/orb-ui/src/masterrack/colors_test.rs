@@ -210,6 +210,70 @@ fn plug_cv(rack: &mut MasterRack) {
     rack.settings.cv.plug(cv_cable()).unwrap();
 }
 
+/// Task-274: a color picked in the menu of the app's own rack window marks the song modified.
+#[test]
+fn a_color_picked_in_the_app_marks_the_song_modified() {
+    let _look = crate::art::LookGuard::take();
+    let settings = crate::settings::Settings::default();
+    let mut app = crate::app::App::with_settings(crate::model::Panel::new(), None, settings);
+    let ctx = egui::Context::default();
+    egui_extras::install_image_loaders(&ctx);
+    let frames = |app: &mut crate::app::App, events: Vec<Event>| {
+        let mut shapes = vec![];
+        for events in events
+            .into_iter()
+            .map(|e| vec![e])
+            .chain((0..20).map(|_| vec![]))
+        {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1200.0))),
+                max_texture_side: Some(1 << 14),
+                events,
+                ..Default::default()
+            };
+            crate::app::no_previews(&ctx);
+            let mut out = ctx.run_ui(input, |ui| app.show(ui));
+            out.textures_delta.clear();
+            crate::app::flush_part_textures(&ctx);
+            shapes = out.shapes;
+        }
+        shapes
+    };
+    app.master_rack.open = true;
+    app.master_rack.cable_anim = false;
+    frames(&mut app, vec![]);
+    app.master_rack.flip();
+    frames(&mut app, vec![]);
+    assert!(!app.doc.modified);
+    let click = |app: &mut crate::app::App, at: Pos2, button| {
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: Modifiers::default(),
+        };
+        frames(
+            app,
+            vec![Event::PointerMoved(at), press(true), press(false)],
+        )
+    };
+    let drawn = Window {
+        ctx: ctx.clone(),
+        rack: app.master_rack.clone(),
+    };
+    let on_cable = drawn.point(Cable::Fixed(FixedCable::ReBirth), 0);
+    let shapes = click(&mut app, on_cable, PointerButton::Secondary);
+    assert!(!app.doc.modified, "the menu alone is no edit");
+    let blue = Window::entry(&shapes, "Blue").expect("Blue in the menu");
+    click(&mut app, blue, PointerButton::Primary);
+    let rack = &app.master_rack;
+    assert_eq!(
+        rack.cv.chosen.get(Cable::Fixed(FixedCable::ReBirth)),
+        Some(CableColor::Blue)
+    );
+    assert!(app.doc.modified);
+}
+
 /// AC #1: a right click on a CV cable, an audio one and a fixed one opens the menu, and the
 /// color chosen is drawn at once, on both leads of audio; the player gets nothing. Automatic
 /// brings back the color of before.
@@ -231,9 +295,8 @@ fn a_right_click_on_a_cable_gives_it_a_color() {
                 assert!(Window::entry(&shapes, name).is_some(), "{run} {name}");
             }
             assert!(Window::entry(&shapes, "Disconnect").is_some(), "{run}");
-            w.rack.recolored = false;
             let (changed, shapes) = w.choose(&shapes, "Blue");
-            assert!(!changed && w.rack.recolored, "{run}");
+            assert!(!changed, "{run}");
             assert_eq!(w.rack.settings, settings, "{run}");
             assert_eq!(w.rack.cv.chosen.get(cable), Some(CableColor::Blue), "{run}");
             assert!(Window::entry(&shapes, "Automatic").is_none(), "{run}: open");

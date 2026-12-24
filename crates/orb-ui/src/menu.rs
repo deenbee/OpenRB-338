@@ -37,7 +37,7 @@ use crate::app::App;
 use crate::browser::{ExportFormat, Mode};
 use crate::document::{self, Document};
 use crate::keys::KeyMode;
-use crate::masterrack::FileRequest;
+use crate::masterrack::{FileRequest, RackMark};
 use crate::palette::{INK, INK_DIM, SLATE_DARK, SLATE_LINE};
 use crate::rack_file;
 use crate::session;
@@ -467,7 +467,7 @@ impl App {
             self.open_ai_file(path);
             return;
         }
-        if self.doc.modified && self.link.is_some() {
+        if self.unsaved() && self.link.is_some() {
             self.prompt = Some(Then::Open(path.to_path_buf()));
         } else {
             self.open_now(path);
@@ -567,7 +567,7 @@ impl App {
         let Kit::Mod(p) = self.doc.kit.clone() else {
             return;
         };
-        if self.doc.modified && self.link.is_some() {
+        if self.unsaved() && self.link.is_some() {
             self.prompt = Some(Then::Demo(p));
         } else {
             self.open_demo_now(&p);
@@ -648,6 +648,7 @@ impl App {
                 Err(e) => self.status = Some(format!("Master Rack preset not loaded: {e}")),
             }
         }
+        self.rack_mark = RackMark::new(&self.master_rack);
         if let Some(link) = &mut self.link {
             let _ = link.player().set_rack(self.master_rack.settings);
         }
@@ -706,7 +707,7 @@ impl App {
 
     /// File > New: with unsaved changes first asks what to do with them.
     pub fn new_song(&mut self) {
-        if self.doc.modified && self.link.is_some() {
+        if self.unsaved() && self.link.is_some() {
             self.prompt = Some(Then::New);
         } else {
             self.new_now();
@@ -781,11 +782,30 @@ impl App {
                 self.doc.facts_1x = None;
                 self.doc.source = song;
                 self.doc.path = Some(path.to_path_buf());
-                self.doc.modified = false;
                 self.status = Some(format!("Saved {}", path.display()));
-                self.save_rack_beside(path);
-                if let Some(t) = self.after_save.take() {
-                    self.proceed(t);
+                // a rack that could not be written is still to save, and what waited for the
+                // save is not done: it would drop that rack
+                let rack = self.save_rack_beside(path);
+                self.doc.modified = rack.is_err();
+                if rack.is_ok() {
+                    self.rack_mark = RackMark::new(&self.master_rack);
+                }
+                match (self.after_save.take(), rack) {
+                    (Some(t), Ok(())) => self.proceed(t),
+                    (Some(t), Err(e)) => {
+                        let not_done = match t {
+                            Then::Open(_) | Then::Demo(_) | Then::Import => {
+                                "the other song was not opened"
+                            }
+                            Then::New => "the new song was not started",
+                            Then::Quit => "the app was not closed",
+                        };
+                        self.fail(format!(
+                            "Master Rack not saved: {e}\nThe song was saved, but {not_done}."
+                        ));
+                        self.drop_action(t);
+                    }
+                    (None, _) => {}
                 }
             }
             Err(e) => {
@@ -801,8 +821,9 @@ impl App {
     /// (task-220: the file says which). Nothing is written only for a song that never used the
     /// rack: in bypass, the default rack and no `NAME.rbr`. An existing `NAME.rbr` is always
     /// rewritten, so it never holds an older state than the song. The `.rbs` is the original
-    /// format either way. A failure is only reported: the song is saved.
-    fn save_rack_beside(&mut self, song: &Path) {
+    /// format either way. A failure is reported in the status bar (the song is saved) and
+    /// returned, with the file's path.
+    fn save_rack_beside(&mut self, song: &Path) -> Result<(), String> {
         let file = rack_file::sibling_path(song);
         let rack = &self.master_rack;
         if !rack.settings.active
@@ -811,26 +832,26 @@ impl App {
             && *rack.rack_trims() == rack_file::RackCvTrims::default()
             && rack.cable_colors().is_empty()
         {
-            return;
+            return Ok(());
         }
-        self.status = Some(
-            match rack_file::write_rack_colored(
-                &file,
-                &rack.settings,
-                rack.rack_trims(),
-                rack.cable_colors(),
-            ) {
-                Ok(()) => format!(
-                    "Saved {} and the rack preset {}",
-                    song.display(),
-                    file.display()
-                ),
-                Err(e) => format!(
-                    "Saved {}; the rack preset was not saved: {e}",
-                    song.display()
-                ),
-            },
+        let written = rack_file::write_rack_colored(
+            &file,
+            &rack.settings,
+            rack.rack_trims(),
+            rack.cable_colors(),
         );
+        self.status = Some(match &written {
+            Ok(()) => format!(
+                "Saved {} and the rack preset {}",
+                song.display(),
+                file.display()
+            ),
+            Err(e) => format!(
+                "Saved {}; the rack preset was not saved: {e}",
+                song.display()
+            ),
+        });
+        written
     }
 
     /// The rack window asked for a file: opens the browser for it.
@@ -1272,17 +1293,20 @@ impl App {
             return;
         };
         match answer {
-            Answer::Cancel => {
-                if then == Then::Import {
-                    self.ai.pending = None;
-                    self.ai.outcome = crate::ai_song::Outcome::Cancelled;
-                }
-            }
+            Answer::Cancel => self.drop_action(then),
             Answer::DontSave => self.proceed(then),
             Answer::Save => {
                 self.after_save = Some(then);
                 self.save();
             }
+        }
+    }
+
+    /// Drops the action the prompt guarded: it is not done.
+    fn drop_action(&mut self, then: Then) {
+        if then == Then::Import {
+            self.ai.pending = None;
+            self.ai.outcome = crate::ai_song::Outcome::Cancelled;
         }
     }
 
@@ -1347,6 +1371,20 @@ impl App {
         }
     }
 
+    /// Marks the song modified when the rack is no longer the one last loaded or saved
+    /// (task-274): the one place every edit of the rack goes through.
+    pub(crate) fn note_rack_edit(&mut self) {
+        if !self.doc.modified {
+            self.doc.modified = self.rack_mark.edited(&self.master_rack);
+        }
+    }
+
+    /// Whether there are changes to ask about, the rack's of this frame included.
+    pub(crate) fn unsaved(&mut self) -> bool {
+        self.note_rack_edit();
+        self.doc.modified
+    }
+
     /// The window's close request: with unsaved changes it asks first.
     pub fn close_check(&mut self, ctx: &Context) {
         if ctx.input(|i| i.viewport().close_requested()) && !self.request_close() {
@@ -1357,7 +1395,7 @@ impl App {
     /// A request to close the window: true when it may close now; with unsaved changes it
     /// opens the prompt instead and is false until the answer allows it.
     pub fn request_close(&mut self) -> bool {
-        if self.allow_close || !self.doc.modified {
+        if self.allow_close || !self.unsaved() {
             return true;
         }
         if self.prompt.is_none() {
@@ -2310,7 +2348,244 @@ mod rack_tests {
             assert_eq!(l.app.master_rack.selected_preset, usize::MAX);
             marks.push(l.app.doc.modified);
         }
-        assert_eq!(marks[0], marks[1], "marked as a drag marks it");
+        assert_eq!(marks, [true, true], "a drag and an arrow are edits");
+    }
+
+    /// Task-274: every kind of rack edit that `NAME.rbr` keeps makes closing, another song and
+    /// File > New ask.
+    #[test]
+    fn every_kind_of_rack_edit_asks_to_save() {
+        use crate::masterrack::{MasterRack, eq_presets, factory_presets, vinyl_presets};
+        use crate::rack_file::{Cable, CableColor, FixedCable};
+        let dir = tempfile::tempdir().unwrap();
+        let tune = dir.path().join("tune.rbs");
+        let other = dir.path().join("other.rbr");
+        let mut l = Live::new();
+        l.open(&diag_song());
+        let (s, t) = busy();
+        l.app.master_rack.apply_rack(s);
+        l.app.master_rack.set_rack_trims(t);
+        l.app.save_to(&tune);
+        assert!(l.app.errors.is_empty(), "{:?}", l.app.errors);
+        rack_file::write_rack(&other, &rack_file::default_rack(), &RackCvTrims::default()).unwrap();
+
+        fn eq(n: u8) -> ModuleRef {
+            ModuleRef::new(ModuleKind::Eq, n)
+        }
+        fn trim(r: &mut MasterRack, k: &str, v: f32) {
+            let mut t = r.rack_trims().clone();
+            t.set(key(k), v);
+            r.set_rack_trims(t);
+        }
+        type Edit = fn(&mut MasterRack);
+        let edits: [(&str, Edit); 17] = [
+            ("knob", |r| r.settings.banks[1].eq.output_db = 1.5),
+            ("switch", |r| r.settings.banks[0].eq.enabled = false),
+            ("POWER", |r| r.settings.active = false),
+            ("input trim", |r| r.settings.banks[0].input_trim_db = -5.0),
+            ("rack preset", |r| r.apply(factory_presets()[1].settings)),
+            ("EQ preset", |r| r.settings.banks[0].eq = eq_presets()[1].eq),
+            ("vinyl preset", |r| {
+                r.settings.banks[0].vinyl = vinyl_presets()[1].vinyl
+            }),
+            ("module added", |r| {
+                r.settings.insert(ModuleKind::Stereo, 0).unwrap();
+            }),
+            ("module moved", |r| {
+                r.settings.move_to(eq(1), 0).unwrap();
+            }),
+            ("module removed", |r| r.settings.remove(eq(1)).unwrap()),
+            ("audio cable", |r| {
+                let (_, to) = r.settings.patch.cables().next().unwrap();
+                r.settings.patch.disconnect(to).unwrap();
+            }),
+            ("CV cable", |r| {
+                r.settings.cv.unplug_input(key("eq#2.band3.gain_db"));
+            }),
+            ("cable trim", |r| {
+                assert!(r.settings.cv.set_trim(key("eq#2.band3.gain_db"), 0.1));
+                trim(r, "eq#2.band3.gain_db", 0.1);
+            }),
+            ("unplugged trim", |r| trim(r, "eq#2.output_db", 0.2)),
+            ("cable color", |r| {
+                let mut c = r.cable_colors().clone();
+                c.set(Cable::Fixed(FixedCable::Meters), Some(CableColor::Pink));
+                r.set_cable_colors(c);
+            }),
+            ("LFO control", |r| {
+                r.settings.banks[1].lfo.lfo[0].rate_hz = 4.0
+            }),
+            ("mixer", |r| r.settings.banks[0].mixer.ch[1].pan = 0.5),
+        ];
+        for (name, edit) in edits {
+            l.app.open_now(&tune);
+            l.calls(1);
+            assert!(l.app.request_close(), "{name}: modified as opened");
+            edit(&mut l.app.master_rack);
+            assert!(!l.app.request_close(), "{name} does not ask");
+            l.app.prompt = None;
+        }
+        // Load .rbr
+        l.app.open_now(&tune);
+        l.app.chosen(Mode::OpenRack, other);
+        assert!(!l.app.request_close(), "Load .rbr");
+        l.app.prompt = None;
+        // the song's own rack again: nothing to save
+        l.app.open_now(&tune);
+        l.app.chosen(Mode::OpenRack, rack_file::sibling_path(&tune));
+        assert!(l.app.request_close(), "the same rack");
+        // another song and File > New ask too, in the frame of the edit
+        l.app.master_rack.settings.banks[0].eq.output_db = 2.0;
+        l.app.open_song(&diag_song());
+        assert!(l.app.prompt.is_some(), "open");
+        l.app.prompt = None;
+        l.app.open_now(&tune);
+        l.app.master_rack.settings.banks[0].eq.output_db = 2.0;
+        l.app.new_song();
+        assert!(l.app.prompt.is_some(), "New");
+    }
+
+    /// Save at the prompt with a `NAME.rbr` that cannot be written: the guarded action is not
+    /// done and the rack stays; Don't Save then does it.
+    #[test]
+    fn save_at_the_prompt_keeps_the_rack_when_the_rbr_cannot_be_written() {
+        use super::{Answer, Then};
+        let dir = tempfile::tempdir().unwrap();
+        let tune = dir.path().join("tune.rbs");
+        let other = dir.path().join("other.rbs");
+        std::fs::copy(diag_song(), &tune).unwrap();
+        std::fs::copy(diag_song(), &other).unwrap();
+        let rbr = rack_file::sibling_path(&tune);
+        for then in [Then::Open(other.clone()), Then::New, Then::Quit] {
+            let _ = std::fs::remove_dir(&rbr);
+            let mut l = Live::new();
+            l.open(&tune);
+            // a folder where the file goes: it cannot be written
+            std::fs::create_dir(&rbr).unwrap();
+            l.app.master_rack.settings.banks[0].eq.output_db = 1.5;
+            let ask = |app: &mut App| match &then {
+                Then::Open(p) => app.open_song(p),
+                Then::New => app.new_song(),
+                _ => assert!(!app.request_close()),
+            };
+            ask(&mut l.app);
+            assert_eq!(l.app.prompt, Some(then.clone()));
+            l.app.answer(Answer::Save);
+            l.calls(2);
+            let app = &mut l.app;
+            assert!(!app.prompting() && !app.close_allowed(), "{then:?}");
+            assert_eq!(app.doc.path.as_deref(), Some(tune.as_path()), "{then:?}");
+            assert_eq!(app.master_rack.settings.banks[0].eq.output_db, 1.5);
+            assert!(app.doc.modified, "{then:?}");
+            let errors: Vec<&String> = app.errors.iter().collect();
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert!(errors[0].contains("tune.rbr"), "{errors:?}");
+            assert!(errors[0].contains(" was not "), "{errors:?}");
+            app.errors.clear();
+            // the way out
+            ask(app);
+            app.answer(Answer::DontSave);
+            match &then {
+                Then::Open(p) => assert_eq!(app.doc.path.as_ref(), Some(p)),
+                Then::New => assert!(app.doc.path.is_none()),
+                _ => assert!(app.close_allowed()),
+            }
+            if then != Then::Quit {
+                assert!(!app.doc.modified);
+                assert_eq!(app.master_rack.settings, rack_file::default_rack());
+            }
+        }
+    }
+
+    /// What is only a view or a setting of the rack window does not ask.
+    #[test]
+    fn a_view_of_the_rack_does_not_ask_to_save() {
+        use crate::masterrack::MeterView;
+        let mut l = Live::new();
+        l.open(&diag_song());
+        let r = &mut l.app.master_rack;
+        r.open = true;
+        r.zoom = 1.25;
+        r.texture = Default::default();
+        r.cable_anim = false;
+        r.meter_view = MeterView::In;
+        r.new_preset_name = "mine".into();
+        r.store("mine".into());
+        r.show_column(true);
+        r.take_in_hand(ModuleRef::new(ModuleKind::Eq, 0));
+        for _ in 0..10 {
+            l.rack_frame(vec![]);
+        }
+        l.app.master_rack.flip();
+        for _ in 0..10 {
+            l.rack_frame(vec![]);
+        }
+        assert!(l.app.request_close());
+        assert!(!l.app.doc.modified);
+    }
+
+    /// Task-274: opening a song (with no `.rbr`, a broken one or one of any version), File >
+    /// New, Save and playing with an LFO patched leave the song unmodified; a `.rbr` that
+    /// cannot be written leaves it modified.
+    #[test]
+    fn opening_saving_and_playing_leave_the_rack_unmodified() {
+        let dir = tempfile::tempdir().unwrap();
+        let tune = dir.path().join("tune.rbs");
+        std::fs::copy(diag_song(), &tune).unwrap();
+        let rbr = rack_file::sibling_path(&tune);
+        let mut l = Live::new();
+        let unmodified = |l: &mut Live, what: &str| {
+            l.calls(2);
+            assert!(l.app.request_close(), "{what}");
+        };
+        l.open(&tune);
+        unmodified(&mut l, "no .rbr");
+        l.app.save_to(&tune);
+        assert!(!rbr.exists());
+        unmodified(&mut l, "Save of an unused rack");
+        std::fs::write(&rbr, "this is [ not toml").unwrap();
+        l.open(&tune);
+        unmodified(&mut l, "broken .rbr");
+        for version in 1..=4 {
+            let head = "format = \"OpenRB-F38 Master Rack\"\n";
+            let mut text = format!("{head}version = {version}\n[eq]\noutput_db = 2.5\n");
+            if version >= 2 {
+                text += "[[cv]]\nfrom = \"lfo1.out1\"\nto = \"eq.output_db\"\ntrim = 0.5\n";
+            }
+            std::fs::write(&rbr, text).unwrap();
+            l.app.open_now(&tune);
+            assert_eq!(l.app.master_rack.settings.banks[0].eq.output_db, 2.5);
+            unmodified(&mut l, &format!("version {version}"));
+        }
+        l.app.new_now();
+        unmodified(&mut l, "File > New");
+
+        // playing, the rack shown from both sides, LFO #2 moving a control of EQ #2
+        let (s, t) = busy();
+        l.app.open_now(&tune);
+        l.app.master_rack.apply_rack(s);
+        l.app.master_rack.set_rack_trims(t);
+        l.app.send_rack();
+        l.app.save_to(&tune);
+        unmodified(&mut l, "Save");
+        l.open(&tune);
+        l.app.master_rack.open = true;
+        l.app.panel.press("transport.play", 0.0);
+        for side in 0..2 {
+            for _ in 0..60 {
+                l.rack_frame(vec![]);
+            }
+            assert!(l.app.panel.transport.playing, "side {side}");
+            l.app.master_rack.flip();
+        }
+        unmodified(&mut l, "playing");
+
+        // the rack cannot be written: it is still to save
+        std::fs::remove_file(&rbr).unwrap();
+        std::fs::create_dir(&rbr).unwrap();
+        l.app.master_rack.settings.banks[0].eq.output_db = 1.0;
+        l.app.save_to(&tune);
+        assert!(!l.app.request_close(), "{:?}", l.app.status);
     }
 
     /// AC #4 of task-260: a cable's color is saved with the song and comes back with it, also
@@ -2378,7 +2653,10 @@ mod rack_tests {
         // a song without a .rbr after it: the default rack
         let plain = dir.path().join("plain.rbs");
         std::fs::copy(diag_song(), &plain).unwrap();
+        // the loaded rack is an edit of this song: opening asks (task-274)
         l.open(&plain);
+        l.app.answer(super::Answer::DontSave);
+        l.calls(2);
         assert_eq!(l.app.master_rack.settings, rack_file::default_rack());
         // the export of the song with the busy rack is the engine's render through it
         l.open(&tune);
@@ -2516,6 +2794,8 @@ mod rack_tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ai_song/acid_loop.orb.json");
         l.app.ai.answer = std::fs::read_to_string(answer).unwrap();
         l.app.ai_import();
+        // the busy rack is not saved: the import asks first (task-274)
+        l.app.answer(super::Answer::DontSave);
         l.calls(2);
         assert!(l.app.errors.is_empty(), "{:?}", l.app.errors);
         assert_eq!(l.app.ai.outcome, crate::ai_song::Outcome::Opened);

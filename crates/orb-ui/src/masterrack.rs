@@ -36,12 +36,14 @@ mod docs_page_test;
 mod gr_meter;
 mod lfo;
 mod live;
+mod mark;
 #[cfg(test)]
 mod master_in_test;
 mod patch;
 mod plate;
 mod rotary;
 
+pub(crate) use mark::RackMark;
 use plate::{Plate, numbered};
 
 // the ZOOM's range and steps, shared with ORB-TKR (task-223)
@@ -164,9 +166,6 @@ pub struct MasterRack {
     pub request: Option<FileRequest>,
     /// What the app's status bar is to say (a cable the auto-route skipped).
     pub notice: Option<String>,
-    /// A cable's color was changed: the app marks the song modified (the sound is the same, so
-    /// the player gets nothing).
-    pub recolored: bool,
     /// The module plates' surface (the TEXTURE switch; the setting `rack_texture`).
     pub texture: RackTexture,
     /// The peak holds of the output meters (dB): left, right.
@@ -219,7 +218,6 @@ impl Default for MasterRack {
             eq_band: [1; MAX_COPIES],
             request: None,
             notice: None,
-            recolored: false,
             texture: RackTexture::default(),
             hold: [-90.0; 2],
             meter_vu: false,

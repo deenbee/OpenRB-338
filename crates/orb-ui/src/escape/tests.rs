@@ -309,6 +309,9 @@ fn escape_leaves_a_plugged_cable_picked_up_where_it_was() {
     };
     h.app.master_rack.settings.cv.plug(cable).unwrap();
     h.frames(3);
+    // the cable plugged above is the test's starting point, not the edit looked for
+    h.app.doc.modified = false;
+    h.app.rack_mark = crate::masterrack::RackMark::new(&h.app.master_rack);
     let at = h.widget(Id::unique(("master_rack_cv_jack", "eq.band3.freq")));
     let free = h.widget(Id::unique(("master_rack_cv_jack", "eq.band4.gain_db")));
     let before = h.app.master_rack.settings;
@@ -332,9 +335,14 @@ fn escape_leaves_a_plugged_cable_picked_up_where_it_was() {
 fn a_new_cable_color_marks_the_song_modified() {
     let mut h = rack_from_behind();
     assert!(!h.app.doc.modified);
-    h.app.master_rack.recolored = true;
+    let mut colors = crate::rack_file::CableColors::default();
+    colors.set(
+        crate::rack_file::Cable::Fixed(crate::rack_file::FixedCable::Output),
+        Some(crate::rack_file::CableColor::Pink),
+    );
+    h.app.master_rack.set_cable_colors(colors);
     h.frames(1);
-    assert!(h.app.doc.modified && !h.app.master_rack.recolored);
+    assert!(h.app.doc.modified);
 }
 
 #[test]

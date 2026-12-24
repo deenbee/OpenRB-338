@@ -456,7 +456,7 @@ pub(super) fn cable_under(leads: &[Lead], p: Pos2, reach: f32) -> Option<Cable> 
 
 /// The right click's menu of the cables. Returns the cable to light: the one the menu is for,
 /// else the one a click would take. `changed` is set when Disconnect pulls a cable out; a color
-/// only marks the song (`MasterRack::recolored`).
+/// is not one: the player gets nothing (the app sees the edit, `RackMark`).
 fn cable_menu(
     ui: &Ui,
     rack: &mut MasterRack,
@@ -493,7 +493,9 @@ fn cable_menu(
         .show(|ui| {
             let Some(cable) = target else { return };
             if let Some(color) = patch::color_menu(ui, rack.cv.chosen.get(cable)) {
-                rack.recolored |= rack.cv.chosen.set(cable, color);
+                // whether it changed is not `changed`: a color sends the player nothing, and
+                // `RackMark` sees the edit
+                rack.cv.chosen.set(cable, color);
             }
             ui.separator();
             let jack = match cable {
