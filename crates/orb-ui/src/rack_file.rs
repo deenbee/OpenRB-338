@@ -35,10 +35,18 @@
 //! SUB CLEANs of such a file, so it is a new version, which those readers refuse. Older files
 //! are turned into this layout with the same sound before they are read (`migrate.rs`). The
 //! writer always writes version 4.
+//!
+//! A cable the user gave a color (task-260) has an optional `color` by name in its `[[audio]]`
+//! or `[[cv]]` table; the three fixed cables have theirs in `[fixed_cable_colors]`. The reader
+//! takes only the keys it knows, so older apps open such a file and the version stays 4; an
+//! unknown name is the automatic color.
 
+mod colors;
 mod migrate;
 
 use std::path::{Path, PathBuf};
+
+pub use colors::{Cable, CableColor, CableColors, FixedCable};
 
 use orb_engine::master_rack::{
     CLASSCOMP_RATIO_INF, CV_DEFAULT_TRIM, Cartridge, CrushMode, CvSource, EQ_BANDS, EqTarget,
@@ -236,8 +244,17 @@ fn bank_tables(settings: &MasterRackSettings) -> Table {
 
 /// The text of the preset file for the whole rack: the patch, the settings of each module
 /// instance in it, the CV cables and the CV inputs' `trims` (the cables' trims are their
-/// inputs'). Version 3.
+/// inputs'). Version 3. With every cable in its automatic color.
 pub fn to_text_rack(settings: &RackSettings, trims: &RackCvTrims) -> String {
+    to_text_colored(settings, trims, &CableColors::default())
+}
+
+/// [`to_text_rack`] with the chosen `colors` on their cables.
+pub fn to_text_colored(
+    settings: &RackSettings,
+    trims: &RackCvTrims,
+    colors: &CableColors,
+) -> String {
     let mut root = Table::new();
     root.insert("format".into(), Value::String(FORMAT.into()));
     root.insert("version".into(), Value::Integer(VERSION));
@@ -247,7 +264,21 @@ pub fn to_text_rack(settings: &RackSettings, trims: &RackCvTrims) -> String {
     w.num("input_trim_db", settings.banks[0].input_trim_db);
     // a file without the key has PAD off (task-268)
     w.flag("input_pad", settings.banks[0].input_pad);
-    let (rack, audio) = patch_to_values(&settings.patch);
+    let (rack, mut audio) = patch_to_values(&settings.patch);
+    let cables = settings.patch.cables();
+    add_colors(
+        &mut audio,
+        cables.map(|(f, t)| colors.get(Cable::Audio(f, t))),
+    );
+    let mut fixed = Table::new();
+    for c in FixedCable::ALL {
+        if let Some(color) = colors.get(Cable::Fixed(c)) {
+            fixed.insert(c.key().into(), Value::String(color.key().into()));
+        }
+    }
+    if !fixed.is_empty() {
+        w.0.insert("fixed_cable_colors".into(), Value::Table(fixed));
+    }
     w.0.insert("rack".into(), rack);
     w.0.insert("audio".into(), audio);
     for &m in settings.patch.modules() {
@@ -258,7 +289,9 @@ pub fn to_text_rack(settings: &RackSettings, trims: &RackCvTrims) -> String {
             }
         }
     }
-    if let Some(cv) = cables_to_value(&settings.cv) {
+    if let Some(mut cv) = cables_to_value(&settings.cv) {
+        let cables = settings.cv.cables();
+        add_colors(&mut cv, cables.map(|c| colors.get(Cable::Cv(c.from, c.to))));
         w.0.insert("cv".into(), cv);
     }
     let trims = trims.clone().with_cables(&settings.cv);
@@ -267,6 +300,50 @@ pub fn to_text_rack(settings: &RackSettings, trims: &RackCvTrims) -> String {
     }
     let body = toml::to_string(&w.0).unwrap_or_default();
     format!("# OpenRB-F38 Master Rack preset (.rbr). Edit with care: values are clamped.\n{body}")
+}
+
+/// Puts each of `colors` that is one on its cable's table in the array `cables`.
+fn add_colors(cables: &mut Value, colors: impl Iterator<Item = Option<CableColor>>) {
+    let Value::Array(items) = cables else { return };
+    for (item, color) in items.iter_mut().zip(colors) {
+        if let (Value::Table(t), Some(color)) = (item, color) {
+            t.insert("color".into(), Value::String(color.key().into()));
+        }
+    }
+}
+
+/// The colors the file `root` gives to the cables of `rack` (as read from it). The first table
+/// of a cable wins; a color of no cable or of no name we know is left out.
+fn colors_from_root(root: &Table, rack: &RackSettings) -> CableColors {
+    let mut colors = CableColors::default();
+    for (array, audio) in [("audio", true), ("cv", false)] {
+        let Some(Value::Array(items)) = root.get(array) else {
+            continue;
+        };
+        for item in items {
+            let key = |k: &str| item.get(k).and_then(Value::as_str);
+            let cable = if audio {
+                let from = key("from").and_then(|k| port_from_key(k, true));
+                let to = key("to").and_then(|k| port_from_key(k, false));
+                from.zip(to).map(|(f, t)| Cable::Audio(f, t))
+            } else {
+                let from = key("from").and_then(CvSource::from_key);
+                let to = key("to").and_then(ParamRef::from_key);
+                from.zip(to).map(|(f, t)| Cable::Cv(f, t))
+            };
+            if let Some(cable) = cable.filter(|c| c.plugged(rack))
+                && colors.get(cable).is_none()
+            {
+                colors.set(cable, key("color").and_then(CableColor::from_key));
+            }
+        }
+    }
+    let fixed = root.get("fixed_cable_colors");
+    for c in FixedCable::ALL {
+        let name = fixed.and_then(|t| t.get(c.key())).and_then(Value::as_str);
+        colors.set(Cable::Fixed(c), name.and_then(CableColor::from_key));
+    }
+    colors
 }
 
 /// Bank 1 of a preset file with the rack on and the CV cables between the instances #1, as a
@@ -310,6 +387,20 @@ pub fn default_rack() -> RackSettings {
 /// (a plugged cable's trim is its input's, so it wins over the table's) and the count of what
 /// was dropped or clamped.
 pub fn from_text_rack(text: &str) -> Result<(RackSettings, RackCvTrims, CableReport), String> {
+    from_text_colored(text).map(|r| (r.settings, r.trims, r.report))
+}
+
+/// What a preset file holds.
+#[derive(Debug)]
+pub struct RackRead {
+    pub settings: RackSettings,
+    pub trims: RackCvTrims,
+    pub colors: CableColors,
+    pub report: CableReport,
+}
+
+/// [`from_text_rack`] with the cables' chosen colors.
+pub fn from_text_colored(text: &str) -> Result<RackRead, String> {
     let mut root: Table = text
         .parse()
         .map_err(|e| format!("not a rack preset (invalid TOML): {e}"))?;
@@ -389,7 +480,13 @@ pub fn from_text_rack(text: &str) -> Result<(RackSettings, RackCvTrims, CableRep
         rack.cv = cv;
         trims = cv_trims_from_value(root.get("cv_trim"), &mut report).with_cables(&rack.cv);
     }
-    Ok((rack, trims, report))
+    let colors = colors_from_root(&root, &rack);
+    Ok(RackRead {
+        settings: rack,
+        trims,
+        colors,
+        report,
+    })
 }
 
 /// One instance's settings from its tables (`src` holds them by unit key; `input_trim_db` and
@@ -1013,15 +1110,30 @@ pub fn patch_from_values(
 
 /// Reads the preset file at `path` as the whole rack (see [`from_text_rack`]).
 pub fn read_rack(path: &Path) -> Result<(RackSettings, RackCvTrims, CableReport), String> {
+    read_rack_colored(path).map(|r| (r.settings, r.trims, r.report))
+}
+
+/// [`read_rack`] with the cables' chosen colors.
+pub fn read_rack_colored(path: &Path) -> Result<RackRead, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let text = String::from_utf8(bytes)
         .map_err(|_| format!("{}: not a rack preset (not UTF-8 text)", path.display()))?;
-    from_text_rack(&text).map_err(|e| format!("{}: {e}", path.display()))
+    from_text_colored(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Writes the whole rack as the preset file at `path` (see [`to_text_rack`]).
 pub fn write_rack(path: &Path, settings: &RackSettings, trims: &RackCvTrims) -> Result<(), String> {
-    std::fs::write(path, to_text_rack(settings, trims))
+    write_rack_colored(path, settings, trims, &CableColors::default())
+}
+
+/// [`write_rack`] with the chosen `colors` on their cables.
+pub fn write_rack_colored(
+    path: &Path,
+    settings: &RackSettings,
+    trims: &RackCvTrims,
+    colors: &CableColors,
+) -> Result<(), String> {
+    std::fs::write(path, to_text_colored(settings, trims, colors))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 

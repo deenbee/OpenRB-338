@@ -151,7 +151,7 @@ the machines or their effects.
     alt="The Master Rack: MASTER IN, ORB-EQ1 with its curve and six bands, the top of ORB-Vinyl">
   <br>
   <img src="assets/readme/rack-back.webp" width="480"
-    alt="Back of the Master Rack: audio cables, and thinner CV cables from the LFO">
+    alt="Back of the Master Rack: audio cables in chosen colors, thinner CV cables from the LFO, and a fan">
 </p>
 
 - **The modules:**
@@ -169,7 +169,7 @@ the machines or their effects.
   itself into the chain where you drop it, and a line and a short text show where before you
   let go.
 - **The back of the rack** (Tab, or FLIP RACK): drag from jack to jack to patch audio and CV
-  cables. Right-click a jack to disconnect it. Every CV input has a trim knob, and MASTER IN also
+  cables. Right-click a cable to choose its color, or a jack to disconnect it. Every CV input has a trim knob, and MASTER IN also
   has the 808 and 909 buses as audio outputs. The small arrows at the top of a module's
   plate move it up or down and leave its cables where they are.
 - **ORB-METER 9700:** input and output peaks, gain reduction, short-term and momentary loudness

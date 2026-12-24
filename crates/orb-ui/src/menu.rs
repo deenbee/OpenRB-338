@@ -638,11 +638,10 @@ impl App {
         // task-215), not the previous song's; one with a `NAME.rbr` gets that rack.
         self.reset_rack();
         if let Some(file) = rack_file.filter(|f| f.is_file()) {
-            match rack_file::read_rack(&file) {
-                Ok((settings, trims, report)) => {
-                    let active = settings.active;
-                    self.master_rack.apply_rack(settings);
-                    self.master_rack.set_rack_trims(trims);
+            match rack_file::read_rack_colored(&file) {
+                Ok(read) => {
+                    let (active, report) = (read.settings.active, read.report);
+                    self.master_rack.apply_read(read);
                     self.status = Some(rack_file::loaded_message(&file, &report, active));
                 }
                 // a broken preset never blocks the song: it plays in bypass
@@ -810,11 +809,17 @@ impl App {
             && !file.exists()
             && rack.settings == rack_file::default_rack()
             && *rack.rack_trims() == rack_file::RackCvTrims::default()
+            && rack.cable_colors().is_empty()
         {
             return;
         }
         self.status = Some(
-            match rack_file::write_rack(&file, &rack.settings, rack.rack_trims()) {
+            match rack_file::write_rack_colored(
+                &file,
+                &rack.settings,
+                rack.rack_trims(),
+                rack.cable_colors(),
+            ) {
                 Ok(()) => format!(
                     "Saved {} and the rack preset {}",
                     song.display(),
@@ -838,11 +843,10 @@ impl App {
 
     /// Loads the `.rbr` preset file at `path` into the rack (it turns the rack on).
     pub fn load_rack_file(&mut self, path: &Path) {
-        match rack_file::read_rack(path) {
-            Ok((settings, trims, report)) => {
-                let active = settings.active;
-                self.master_rack.apply_rack(settings);
-                self.master_rack.set_rack_trims(trims);
+        match rack_file::read_rack_colored(path) {
+            Ok(read) => {
+                let (active, report) = (read.settings.active, read.report);
+                self.master_rack.apply_read(read);
                 self.send_rack();
                 self.status = Some(rack_file::loaded_message(path, &report, active));
             }
@@ -864,7 +868,12 @@ impl App {
     /// Saves the whole rack as the `.rbr` preset file at `path`.
     pub fn save_rack_file(&mut self, path: &Path) {
         let rack = &self.master_rack;
-        match rack_file::write_rack(path, &rack.settings, rack.rack_trims()) {
+        match rack_file::write_rack_colored(
+            path,
+            &rack.settings,
+            rack.rack_trims(),
+            rack.cable_colors(),
+        ) {
             Ok(()) => self.status = Some(format!("Master Rack preset saved: {}", path.display())),
             Err(e) => self.fail(e),
         }
@@ -2302,6 +2311,32 @@ mod rack_tests {
             marks.push(l.app.doc.modified);
         }
         assert_eq!(marks[0], marks[1], "marked as a drag marks it");
+    }
+
+    /// AC #4 of task-260: a cable's color is saved with the song and comes back with it, also
+    /// for a rack that is otherwise the default one; File > New and a song without a `.rbr`
+    /// have none.
+    #[test]
+    fn a_cable_color_is_saved_with_the_song() {
+        use crate::rack_file::{Cable, CableColor, CableColors, FixedCable};
+        let dir = tempfile::tempdir().unwrap();
+        let tune = dir.path().join("tune.rbs");
+        let mut l = Live::new();
+        l.open(&diag_song());
+        let app = &mut l.app;
+        let mut colors = CableColors::default();
+        colors.set(Cable::Fixed(FixedCable::Output), Some(CableColor::Pink));
+        app.master_rack.set_cable_colors(colors.clone());
+        app.save_to(&tune);
+        assert!(app.errors.is_empty(), "{:?}", app.errors);
+        assert!(rack_file::sibling_path(&tune).is_file());
+        app.new_now();
+        assert!(app.master_rack.cable_colors().is_empty());
+        l.open(&tune);
+        let app = &mut l.app;
+        assert_eq!(*app.master_rack.cable_colors(), colors);
+        song(app, Some(&dir.path().join("plain.rbs")));
+        assert!(app.master_rack.cable_colors().is_empty());
     }
 
     /// A busy modular rack saved with the song comes back when the song is opened again; the

@@ -290,6 +290,7 @@ impl MasterRack {
         match self.settings.remove(m) {
             Ok(()) => {
                 self.cv.forget(m);
+                self.cv.chosen.retain(&self.settings);
                 self.selected_preset = CUSTOM;
                 true
             }
@@ -301,6 +302,8 @@ impl MasterRack {
     }
 
     fn routed(&mut self, done: Result<Routed, PatchError>) -> bool {
+        // the colors of the cables the auto-route replaced are gone
+        self.cv.chosen.retain(&self.settings);
         match done {
             Ok(r) => {
                 self.selected_preset = CUSTOM;

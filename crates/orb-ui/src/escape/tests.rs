@@ -327,6 +327,16 @@ fn escape_leaves_a_plugged_cable_picked_up_where_it_was() {
     assert!(!h.app.doc.modified);
 }
 
+/// Task-260: a cable's new color marks the song modified, as the window reports it.
+#[test]
+fn a_new_cable_color_marks_the_song_modified() {
+    let mut h = rack_from_behind();
+    assert!(!h.app.doc.modified);
+    h.app.master_rack.recolored = true;
+    h.frames(1);
+    assert!(h.app.doc.modified && !h.app.master_rack.recolored);
+}
+
 #[test]
 fn escape_lets_a_held_cable_go_and_the_ai_song_window_stays() {
     let mut h = rack_from_behind();

@@ -42,6 +42,9 @@ place, the card under the pointer says what comes before and after it (for examp
 - **Sides:** on every module the audio inputs are at the left and the outputs at the right.
 - **Audio cables:** drag from jack to jack. One cable per port; a cable that would make a loop is
   refused (the jack shows a red ring). Right-click a jack > Disconnect.
+- **Cable colors:** right-click any cable (or a jack with one) and pick one of eight colors;
+  Automatic goes back to the usual color. The same menu has Disconnect. The color is saved with
+  the rack.
 - **CV cables** (thinner) let ORB-LFO2000 turn other controls. Drag from one of its outputs to a
   jack in a module's CV INPUT strip (MASTER IN has no strip: its TRIM and PAD jacks are beside
   its AUDIO IN). Every control of a module has such a jack, under its own short label (the "Jack on

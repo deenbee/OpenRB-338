@@ -9,6 +9,9 @@
 //! fixed ones are not. The cables hang on a curve that sags with their length and sway a
 //! little. Every movable module has two small arrows to move it up or down (`arrows.rs`).
 //!
+//! A right click on a cable opens its menu: the eight colors, Automatic and Disconnect
+//! (task-260). The cable under the pointer, the one drawn on top where they cross, is lit.
+//!
 //! Under the audio part each plate has its CV INPUT strip (MASTER IN has its one input in the
 //! audio part), and ORB-LFO2000's plate its CV
 //! outputs; the CV cables between them are patched by hand (`patch.rs`, task-196). The plates
@@ -18,7 +21,7 @@
 use eframe::egui::epaint::CubicBezierShape;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, vec2};
 use orb_engine::master_rack::{
-    MASTER_IN_KEY808, MASTER_IN_KEY909, MASTER_IN_MIX, ModuleKind, ModuleRef, PortRef, RackPatch,
+    MASTER_IN_KEY808, MASTER_IN_KEY909, MASTER_IN_MIX, ModuleKind, ModuleRef, RackPatch,
     SPLITTER_OUT_A, SPLITTER_OUT_B,
 };
 
@@ -30,6 +33,7 @@ use super::{
     screw, screw_head,
 };
 use crate::about::RACK_DOCS_URL;
+use crate::rack_file::{Cable, FixedCable};
 use crate::settings::RackTexture;
 
 /// The rear plate's color: darker than the front's.
@@ -160,21 +164,42 @@ fn audio_jacks(plates: &[(Plate, Rect)]) -> Vec<(Jack, Pos2, u8)> {
     v
 }
 
-/// An audio cable as drawn: the ports it joins, its color, and the patch's cable it is (none
-/// for the fixed ones).
+/// An audio cable: the ports it joins, its automatic color, and which cable it is.
 #[derive(Clone, Copy, Debug)]
 struct Wire {
     from: (Plate, Port),
     to: (Plate, Port),
     color: Color32,
-    cable: Option<(PortRef, PortRef)>,
+    cable: Cable,
+}
+
+/// One drawn lead: an audio cable has two (L and R), a CV cable one.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Lead {
+    pub cable: Cable,
+    pub a: Pos2,
+    pub b: Pos2,
+    pub color: Color32,
+    pub swing: Swing,
+    /// The `(scale, line)` of [`cable`].
+    pub size: (f32, f32),
+}
+
+/// The color of the L lead (`side` 0) or the R lead (1, a little darker) of an audio cable of
+/// `color`.
+pub(super) fn lead_shade(color: Color32, side: usize) -> Color32 {
+    if side == 0 {
+        color
+    } else {
+        color.gamma_multiply(0.8)
+    }
 }
 
 /// The color of an audio cable out of module `m` (MASTER IN included), its L lead (`side` 0)
 /// or its R lead (1, a little darker).
 pub(super) fn audio_color(m: ModuleRef, side: usize) -> Color32 {
     let c = WIRE_COLORS[plate_of(m).number() % WIRE_COLORS.len()];
-    if side == 0 { c } else { c.gamma_multiply(0.8) }
+    lead_shade(c, side)
 }
 
 /// The colors of the patch's audio cables, by the number of the plate they leave.
@@ -204,27 +229,38 @@ fn plate_of(m: ModuleRef) -> Plate {
 fn wires(patch: &RackPatch) -> Vec<Wire> {
     let red = WIRE_COLORS[0];
     let teal = Color32::from_rgb(0x2c, 0xb8, 0xb8);
-    let fixed = |from, to, color| Wire {
+    let fixed = |from, to, color, which| Wire {
         from,
         to,
         color,
-        cable: None,
+        cable: Cable::Fixed(which),
     };
     let (o, i) = (Port::Out, Port::In);
     let mut v = vec![
-        fixed((Plate::Header, o(0)), (Plate::MasterIn, i(0)), red),
-        fixed((Plate::MasterOut, o(TO_OUTPUT)), (Plate::Header, i(0)), red),
+        fixed(
+            (Plate::Header, o(0)),
+            (Plate::MasterIn, i(0)),
+            red,
+            FixedCable::ReBirth,
+        ),
+        fixed(
+            (Plate::MasterOut, o(TO_OUTPUT)),
+            (Plate::Header, i(0)),
+            red,
+            FixedCable::Output,
+        ),
         fixed(
             (Plate::MasterOut, o(TO_METERS)),
             (Plate::Meters, i(0)),
             teal,
+            FixedCable::Meters,
         ),
     ];
     v.extend(patch.cables().map(|(from, to)| Wire {
         from: (plate_of(from.module), o(from.port)),
         to: (plate_of(to.module), i(to.port)),
         color: audio_color(from.module, 0),
-        cable: Some((from, to)),
+        cable: Cable::Audio(from, to),
     }));
     v
 }
@@ -275,6 +311,8 @@ pub(super) fn plate_height(plate: Plate, front: f32, width: f32) -> f32 {
 pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     let mut drawn = Vec::new();
     let width = ui.available_width();
+    // under every jack, knob, arrow and button, which win over a cable: the cables' own clicks
+    let under = ui.interact(ui.clip_rect(), cables_id(), Sense::click());
     for plate in plates(&rack.settings.patch) {
         let h = plate_height(plate, rack.plate_height(plate), width);
         let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
@@ -298,8 +336,8 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
         .filter(|g| g.fixed.is_audio())
         .and_then(|g| g.moving);
     let is_held = |w: &Wire| match (w.cable, held) {
-        (Some((from, _)), Some(Jack::AudioOut(p))) => from == p,
-        (Some((_, to)), Some(Jack::AudioIn(p))) => to == p,
+        (Cable::Audio(from, _), Some(Jack::AudioOut(p))) => from == p,
+        (Cable::Audio(_, to), Some(Jack::AudioIn(p))) => to == p,
         _ => false,
     };
     let now = ui.input(|i| i.time);
@@ -315,32 +353,49 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
         }
     };
     // the cable the module in the hand would open (task-259)
-    let opening = rack.opening_cable(ui.ctx());
-    let mut marked = Vec::new();
+    let opening = rack
+        .opening_cable(ui.ctx())
+        .map(|(from, to)| Cable::Audio(from, to));
+    let mut leads = Vec::new();
     for (k, w) in wires(&rack.settings.patch).iter().enumerate() {
         if is_held(w) {
             continue;
         }
+        let color = rack.cv.chosen.get(w.cable).map_or(w.color, |c| c.color32());
         for side in 0..2 {
             let a = jack_pos(&plates, w.from, side);
             let b = jack_pos(&plates, w.to, side);
             let (Some(a), Some(b)) = (a, b) else {
                 continue;
             };
-            let shade = if side == 0 {
-                w.color
-            } else {
-                w.color.gamma_multiply(0.8)
-            };
             let phase = k as f32 * 1.3 + side as f32 * 0.4;
-            cable(ui, a, b, shade, swing(phase), (1.0, 1.0));
-            if opening.is_some() && w.cable == opening {
-                marked.push((a, b, shade, swing(phase)));
-            }
+            leads.push(Lead {
+                cable: w.cable,
+                a,
+                b,
+                color: lead_shade(color, side),
+                swing: swing(phase),
+                size: (1.0, 1.0),
+            });
         }
     }
     // the CV cables over the audio ones, each a little out of step with the others
-    changed |= patch::cables_ui(ui, rack, |slot| swing(0.7 + slot as f32 * 1.1));
+    leads.extend(patch::cv_leads(rack, |slot| swing(0.7 + slot as f32 * 1.1)));
+    let lit = cable_menu(ui, rack, &under, &plates, &leads, &mut changed);
+    let mut marked = Vec::new();
+    for l in &leads {
+        let color = if lit == Some(l.cable) {
+            l.color.lerp_to_gamma(Color32::WHITE, LIT_CABLE)
+        } else {
+            l.color
+        };
+        cable(ui, l.a, l.b, color, l.swing, l.size);
+        if opening == Some(l.cable) {
+            marked.push((l.a, l.b, color, l.swing));
+        }
+    }
+    rack.cv.leads = leads;
+    changed |= patch::hand_cable_ui(ui, rack);
     // over every cable: both glows first, so that neither lead's covers the other
     for &(a, b, _, s) in &marked {
         glow(ui, a, b, s);
@@ -352,6 +407,112 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     changed |= arrows::arrows_ui(ui, rack, &plates);
     ui.ctx().request_repaint();
     changed
+}
+
+/// The id of the widget under the whole back that takes the clicks on cables.
+pub(super) fn cables_id() -> egui::Id {
+    egui::Id::unique("master_rack_cables")
+}
+
+/// How much the cable under the pointer is turned toward white.
+const LIT_CABLE: f32 = 0.35;
+/// How far from a cable's edge, in screen points, a click still takes it.
+const CABLE_REACH: f32 = 4.0;
+
+/// The distance from `p` to the curve of `lead`.
+pub(super) fn lead_distance(lead: &Lead, p: Pos2) -> f32 {
+    const STEPS: usize = 64;
+    let curve = CubicBezierShape::from_points_stroke(
+        cable_path(lead.a, lead.b, lead.swing),
+        false,
+        Color32::TRANSPARENT,
+        Stroke::NONE,
+    );
+    let mut a = curve.sample(0.0);
+    let mut best = f32::INFINITY;
+    for k in 1..=STEPS {
+        let b = curve.sample(k as f32 / STEPS as f32);
+        let ab = b - a;
+        let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+        best = best.min(p.distance(a + ab * t));
+        a = b;
+    }
+    best
+}
+
+/// The cable a click at `p` takes: the topmost of the `leads` (bottom to top) whose line is
+/// there, else the topmost within `reach` of its edge.
+pub(super) fn cable_under(leads: &[Lead], p: Pos2, reach: f32) -> Option<Cable> {
+    // half the line's width, at [`cable`]'s 6.5 points for an audio cable
+    let within = |extra: f32| {
+        leads
+            .iter()
+            .rev()
+            .find(|l| lead_distance(l, p) <= 3.25 * l.size.1 + extra)
+            .map(|l| l.cable)
+    };
+    within(0.0).or_else(|| within(reach))
+}
+
+/// The right click's menu of the cables. Returns the cable to light: the one the menu is for,
+/// else the one a click would take. `changed` is set when Disconnect pulls a cable out; a color
+/// only marks the song (`MasterRack::recolored`).
+fn cable_menu(
+    ui: &Ui,
+    rack: &mut MasterRack,
+    under: &egui::Response,
+    plates: &[(Plate, Rect)],
+    leads: &[Lead],
+    changed: &mut bool,
+) -> Option<Cable> {
+    let zoom = ui
+        .ctx()
+        .layer_transform_to_global(ui.layer_id())
+        .map_or(1.0, |t| t.scaling);
+    let free = rack.cv.grab.is_none() && !rack.column.holds();
+    let at = |p: Option<Pos2>| {
+        let p = p.filter(|&p| free && !arrows::covers(plates, p))?;
+        cable_under(leads, p, CABLE_REACH / zoom)
+    };
+    let mut open = None;
+    if under.secondary_clicked() {
+        rack.cv.menu = at(under.interact_pointer_pos());
+        open = Some(egui::SetOpenCommand::Bool(rack.cv.menu.is_some()));
+    } else if under.clicked() {
+        open = Some(egui::SetOpenCommand::Bool(false));
+    }
+    // a cable that is gone has no menu
+    rack.cv.menu = rack.cv.menu.filter(|c| c.plugged(&rack.settings));
+    let target = rack.cv.menu;
+    if target.is_none() {
+        open = Some(egui::SetOpenCommand::Bool(false));
+    }
+    let shown = egui::Popup::menu(under)
+        .open_memory(open)
+        .at_pointer_fixed()
+        .show(|ui| {
+            let Some(cable) = target else { return };
+            if let Some(color) = patch::color_menu(ui, rack.cv.chosen.get(cable)) {
+                rack.recolored |= rack.cv.chosen.set(cable, color);
+            }
+            ui.separator();
+            let jack = match cable {
+                Cable::Audio(_, to) => Some(Jack::AudioIn(to)),
+                Cable::Cv(_, to) => Some(Jack::In(to)),
+                Cable::Fixed(_) => None,
+            };
+            let button = egui::Button::new("Disconnect");
+            if ui.add_enabled(jack.is_some(), button).clicked()
+                && let Some(jack) = jack
+            {
+                *changed |= rack.cv.disconnect(&mut rack.settings, jack);
+                ui.close();
+            }
+        });
+    if shown.is_some() {
+        return target;
+    }
+    at(under.hovered().then(|| patch::pointer(ui)).flatten())
 }
 
 /// How far a cable's middle is pushed from its rest: down (`sag`) and sideways (`side`), in
@@ -1231,7 +1392,7 @@ fn warning_label(ui: &Ui, r: Rect, serial: usize) {
 }
 
 /// The curve a cable from `a` to `b` hangs on, pushed off its rest by `swing`.
-fn cable_path(a: Pos2, b: Pos2, swing: Swing) -> [Pos2; 4] {
+pub(super) fn cable_path(a: Pos2, b: Pos2, swing: Swing) -> [Pos2; 4] {
     let d = (b - a).length();
     // the sag never goes above the jacks, however the cable swings
     let sag = ((40.0 + d * 0.35).min(240.0) + swing.sag).max(10.0);

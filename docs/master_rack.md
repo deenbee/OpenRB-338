@@ -731,6 +731,31 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   del panel y 2 la textura del escritorio, las dos oscurecidas (la parte de atrás es más oscura
   que el frente); las perillas de trim usan el mismo arte que las del frente (808 roja, 909,
   303). El zoom es la transformación de capa de siempre (gráficos y puntero).
+- **Color de un cable (task-260).** El clic derecho sobre **cualquier cable** (de audio, de CV o
+  de los tres fijos) abre un menú en el puntero: los ocho colores con su nombre y su muestra
+  (Yellow, Orange, Green, Cyan, Blue, Purple, Pink, White; `rack_file::CableColor`, los mismos
+  para audio y CV, ninguno rojo, para no confundirse con `LOOP_RED`), `Automatic` (el color de
+  siempre) y `Disconnect` (apagado en los fijos). El presente va marcado. El clic derecho sobre
+  un jack con cable ofrece los mismos colores junto a `Disconnect`. Las dos puntas de un cable
+  estéreo cambian juntas, la R un poco más oscura (`back::lead_shade`).
+  - **Qué cable toma el clic.** La distancia a la curva que se dibuja, con su vaivén
+    (`back::cable_under`): la línea que está bajo el puntero, o la que quede a 4 puntos de
+    pantalla de su borde; donde se cruzan gana la dibujada encima. Jacks, perillas de trim,
+    flechas y botones ganan sobre un cable (el cable tiene su widget debajo de todos,
+    `back::cables_id`). El cable bajo el puntero, o el del menú abierto, se aclara un poco. El
+    clic izquierdo y el arrastre sobre un cable no hacen nada.
+  - **De quién es el color.** Del cable (`rack_file::Cable`: sus dos extremos). Se conserva al
+    mover a mano una de sus puntas y en todo cambio que deje el cable como está (las flechas, mover
+    otro módulo). Se pierde al desenchufarlo y cuando el auto-ruteo pone otro en su lugar (al
+    insertar, quitar o arrastrar un módulo se rehacen sus cables de audio); un cable nuevo entre los
+    mismos puertos sale automático. Los de CV no cambian al mover módulos.
+  - **Sin sonido.** El color es de la ventana (`PatchUi::chosen`), no de `RackSettings`: no se
+    manda nada al reproductor; marca la canción como modificada (`MasterRack::recolored`). STORE
+    lo guarda con el rack; un preset de fábrica y File > New no traen colores.
+  - **En el `.rbr`:** `color = "blue"` opcional en la tabla `[[audio]]` o `[[cv]]` del cable, y
+    la tabla `[fixed_cable_colors]` (`rebirth`, `audio_out`, `meter_out`) para los fijos. La
+    versión sigue siendo 4: el lector solo toma las claves que conoce. Un nombre desconocido es
+    automático. Un rack por defecto con algún color se escribe junto a la canción.
 - **Sin deshacer.** El rack no tiene deshacer (no hay undo en `orb-ui`), así que un cambio de
   cable no es un paso de deshacer.
 

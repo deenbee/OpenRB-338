@@ -46,7 +46,7 @@ use super::back::{self, Swing};
 use super::lfo::source_name;
 use super::plate::{Plate, module_name};
 use super::{CREAM, LABEL, MasterRack, PLATE_EDGE, paint_knob_art};
-use crate::rack_file::RackCvTrims;
+use crate::rack_file::{Cable, CableColor, CableColors, RackCvTrims};
 
 /// A jack on the back: a CV output of an ORB-LFO2000 or the CV input of a control, each of its
 /// instance, or an audio port of the patch (both jacks of its stereo pair).
@@ -116,7 +116,13 @@ pub(crate) struct PatchUi {
     /// The trim knob of each control's input, of every instance (a plugged cable's trim is its
     /// input's).
     pub(super) trims: RackCvTrims,
-    /// The color of the cable in each output's slot (an index into [`CV_COLORS`]).
+    /// The colors the user chose, audio and CV.
+    pub(super) chosen: CableColors,
+    /// The cable the right click's menu on the back is for.
+    pub(super) menu: Option<Cable>,
+    /// The cables as last drawn on the back, bottom to top.
+    pub(super) leads: Vec<back::Lead>,
+    /// The automatic color of the cable in each output's slot (an index into [`CV_COLORS`]).
     colors: [Option<u8>; CvSource::COUNT],
     /// The color the next new cable takes.
     next_color: u8,
@@ -130,6 +136,9 @@ impl Default for PatchUi {
     fn default() -> Self {
         Self {
             trims: RackCvTrims::default(),
+            chosen: CableColors::default(),
+            menu: None,
+            leads: Vec::new(),
             colors: [None; CvSource::COUNT],
             next_color: 0,
             grab: None,
@@ -154,6 +163,15 @@ pub(super) fn other_end(s: &RackSettings, jack: Jack) -> Option<Jack> {
         Jack::In(id) => s.cv.cable_into(id).map(|c| Jack::Out(c.from)),
         Jack::AudioOut(p) => s.patch.target(p).map(Jack::AudioIn),
         Jack::AudioIn(p) => s.patch.source(p).map(Jack::AudioOut),
+    }
+}
+
+/// The patch's cable plugged into `jack`.
+pub(super) fn cable_of(s: &RackSettings, jack: Jack) -> Option<Cable> {
+    match jack {
+        Jack::Out(_) | Jack::In(_) => cable_at(&s.cv, jack).map(|c| Cable::Cv(c.from, c.to)),
+        Jack::AudioOut(p) => s.patch.target(p).map(|to| Cable::Audio(p, to)),
+        Jack::AudioIn(p) => s.patch.source(p).map(|from| Cable::Audio(from, p)),
     }
 }
 
@@ -286,8 +304,22 @@ impl PatchUi {
     }
 
     /// Drops the cable end in the hand on `target` (`None`: on no jack). True when the cables
-    /// changed.
+    /// changed. A moved end takes its cable's chosen color along.
     pub(super) fn drop(&mut self, s: &mut RackSettings, g: Grab, target: Option<Jack>) -> bool {
+        let old = g.moving.and_then(|m| cable_of(s, m));
+        let changed = self.plug_or_pull(s, g, target);
+        if changed {
+            let new = target.and_then(|t| cable_of(s, t));
+            if let (Some(old), Some(new)) = (old, new) {
+                self.chosen.moved(old, new);
+            }
+            self.chosen.retain(s);
+        }
+        changed
+    }
+
+    /// The cables' part of [`Self::drop`].
+    fn plug_or_pull(&mut self, s: &mut RackSettings, g: Grab, target: Option<Jack>) -> bool {
         let valid = target.filter(|&t| accepts(s, g, t));
         if g.fixed.is_audio() {
             return drop_audio(&mut s.patch, g, target, valid);
@@ -349,6 +381,12 @@ impl PatchUi {
 
     /// The right click's Disconnect: pulls out the cable of `jack`. True when there was one.
     pub(super) fn disconnect(&mut self, s: &mut RackSettings, jack: Jack) -> bool {
+        let changed = self.pull(s, jack);
+        self.chosen.retain(s);
+        changed
+    }
+
+    fn pull(&mut self, s: &mut RackSettings, jack: Jack) -> bool {
         if jack.is_audio() {
             return unplug_audio(&mut s.patch, jack).is_some();
         }
@@ -380,8 +418,16 @@ impl PatchUi {
         }
     }
 
-    /// The color of the cable out of `out`.
-    pub(super) fn color(&self, out: CvSource) -> Color32 {
+    /// The color of the CV cable `c`: the chosen one, else the automatic one of its output.
+    pub(super) fn color(&self, c: RackCvCable) -> Color32 {
+        match self.chosen.get(Cable::Cv(c.from, c.to)) {
+            Some(color) => color.color32(),
+            None => self.auto_color(c.from),
+        }
+    }
+
+    /// The automatic color of the cable out of `out`.
+    fn auto_color(&self, out: CvSource) -> Color32 {
         CV_COLORS[self.colors[out.index()].unwrap_or(0) as usize % CV_COLORS.len()]
     }
 
@@ -772,7 +818,7 @@ fn output_pos(upper: Rect, out: CvOutput) -> Pos2 {
 // ---- drawing and interaction --------------------------------------------------------------
 
 /// The pointer in the coordinates of `ui`'s layer (the zoomed rack's).
-fn pointer(ui: &Ui) -> Option<Pos2> {
+pub(super) fn pointer(ui: &Ui) -> Option<Pos2> {
     let p = ui.input(|i| i.pointer.latest_pos())?;
     Some(match ui.ctx().layer_transform_from_global(ui.layer_id()) {
         Some(t) => t * p,
@@ -828,6 +874,52 @@ fn strip_art(p: &Painter, strip: Rect, title: &str) {
 enum Act {
     Grab(Jack),
     Disconnect(Jack),
+    Color(Cable, Option<CableColor>),
+}
+
+/// The colors of a cable's menu: the eight by name with their swatch and `Automatic`, the
+/// present one marked. The choice made, if one was.
+pub(super) fn color_menu(ui: &mut Ui, now: Option<CableColor>) -> Option<Option<CableColor>> {
+    let mut choice = None;
+    let choices = CableColor::ALL.into_iter().map(Some).chain([None]);
+    for color in choices {
+        let name = color.map_or("Automatic", CableColor::label);
+        // the room for the swatch before the name
+        let button = egui::Button::selectable(now == color, format!("       {name}"));
+        let resp = ui.add(button.min_size(vec2(120.0, 0.0)));
+        if let Some(color) = color {
+            let c = pos2(resp.rect.left() + 13.0, resp.rect.center().y);
+            let swatch = Rect::from_center_size(c, vec2(14.0, 10.0));
+            ui.painter().rect_filled(swatch, 2.0, color.color32());
+        }
+        if resp.clicked() {
+            choice = Some(color);
+            ui.close();
+        }
+    }
+    choice
+}
+
+/// A jack's right click menu: the colors of its cable, if it has one, and Disconnect.
+fn jack_menu(
+    ui: &mut Ui,
+    jack: Jack,
+    cable: Option<(Cable, Option<CableColor>)>,
+    acts: &mut Vec<Act>,
+) {
+    if let Some((cable, now)) = cable {
+        if let Some(color) = color_menu(ui, now) {
+            acts.push(Act::Color(cable, color));
+        }
+        ui.separator();
+    }
+    if ui
+        .add_enabled(cable.is_some(), egui::Button::new("Disconnect"))
+        .clicked()
+    {
+        acts.push(Act::Disconnect(jack));
+        ui.close();
+    }
 }
 
 /// Draws the CV sections of the rear plates in `plates` (the inputs' strips with their trims,
@@ -866,20 +958,12 @@ pub(super) fn jacks_ui(
         if resp.drag_started_by(PointerButton::Primary) && grab.is_none() {
             acts.push(Act::Grab(jack));
         }
-        let plugged = other_end(&rack.settings, jack).is_some();
-        resp.context_menu(|ui| {
-            if ui
-                .add_enabled(plugged, egui::Button::new("Disconnect"))
-                .clicked()
-            {
-                acts.push(Act::Disconnect(jack));
-                ui.close();
-            }
-        });
+        let cable = cable_of(&rack.settings, jack).map(|c| (c, rack.cv.chosen.get(c)));
+        resp.context_menu(|ui| jack_menu(ui, jack, cable, &mut acts));
         if grab.is_none() {
             let tip = audio_tip(&rack.settings, jack);
             resp.on_hover_text(format!(
-                "{tip}\nDrag: patch or move. Right click: Disconnect."
+                "{tip}\nDrag: patch or move. Right click: color, Disconnect."
             ));
         }
         jacks.push((jack, c));
@@ -944,16 +1028,8 @@ pub(super) fn jacks_ui(
             acts.push(Act::Grab(jack));
         }
         let patch = &rack.settings.cv;
-        let plugged = cable_at(patch, jack).is_some();
-        resp.context_menu(|ui| {
-            if ui
-                .add_enabled(plugged, egui::Button::new("Disconnect"))
-                .clicked()
-            {
-                acts.push(Act::Disconnect(jack));
-                ui.close();
-            }
-        });
+        let cable = cable_of(&rack.settings, jack).map(|c| (c, rack.cv.chosen.get(c)));
+        resp.context_menu(|ui| jack_menu(ui, jack, cable, &mut acts));
         if rack.cv.grab.is_none() {
             let tip = match jack {
                 Jack::Out(o) => output_tip(patch, o),
@@ -961,7 +1037,7 @@ pub(super) fn jacks_ui(
                 Jack::AudioOut(_) | Jack::AudioIn(_) => String::new(),
             };
             resp.on_hover_text(format!(
-                "{tip}\nDrag: patch or move. Right click: Disconnect."
+                "{tip}\nDrag: patch or move. Right click: color, Disconnect."
             ));
         }
     }
@@ -972,6 +1048,7 @@ pub(super) fn jacks_ui(
             Act::Disconnect(jack) => {
                 changed |= rack.cv.disconnect(&mut rack.settings, jack);
             }
+            Act::Color(cable, color) => rack.recolored |= rack.cv.chosen.set(cable, color),
         }
     }
     changed
@@ -1071,17 +1148,13 @@ fn trim_knob(ui: &mut Ui, rack: &mut MasterRack, id: ParamRef, c: Pos2) -> bool 
     changed
 }
 
-/// Draws the CV cables over the audio cables (each swinging as `swing` gives for its slot),
-/// the cable in the hand following the pointer, and drops it when the button is let go.
-/// Returns whether the cables changed.
-pub(super) fn cables_ui(
-    ui: &mut Ui,
-    rack: &mut MasterRack,
-    swing: impl Fn(usize) -> Swing,
-) -> bool {
+/// The CV cables as they are drawn over the audio cables (each swinging as `swing` gives for
+/// its slot), but the one whose end is in the hand.
+pub(super) fn cv_leads(rack: &MasterRack, swing: impl Fn(usize) -> Swing) -> Vec<back::Lead> {
     let held = rack.cv.grab.and_then(|g| g.moving);
+    let mut leads = Vec::new();
     for (slot, c) in rack.settings.cv.slots().iter().enumerate() {
-        let Some(c) = c else { continue };
+        let Some(c) = *c else { continue };
         let (out, inp) = (Jack::Out(c.from), Jack::In(c.to));
         if held == Some(out) || held == Some(inp) {
             continue;
@@ -1089,8 +1162,21 @@ pub(super) fn cables_ui(
         let (Some(a), Some(b)) = (rack.cv.pos(out), rack.cv.pos(inp)) else {
             continue;
         };
-        back::cable(ui, a, b, rack.cv.color(c.from), swing(slot), CV_CABLE_SCALE);
+        leads.push(back::Lead {
+            cable: Cable::Cv(c.from, c.to),
+            a,
+            b,
+            color: rack.cv.color(c),
+            swing: swing(slot),
+            size: CV_CABLE_SCALE,
+        });
     }
+    leads
+}
+
+/// Draws the cable in the hand following the pointer, and drops it when the button is let go.
+/// Returns whether the cables changed.
+pub(super) fn hand_cable_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     let Some(g) = rack.cv.grab else {
         return false;
     };
@@ -1104,18 +1190,25 @@ pub(super) fn cables_ui(
         // a stereo cable: a lead from each jack of the fixed pair, in the color of its output
         let under = at.and_then(|p| rack.cv.jack_at(p));
         let from = held_audio_source(g, under);
+        let chosen = g
+            .moving
+            .and_then(|m| cable_of(&rack.settings, m))
+            .and_then(|c| rack.cv.chosen.get(c));
         if let Some(b) = at {
             let ends: Vec<Pos2> = rack.cv.places(g.fixed).collect();
             for (side, &a) in ends.iter().enumerate() {
                 let off = vec2((side as f32 - 0.5) * back::PAIR, 0.0);
-                let color = back::audio_color(from, side);
+                let color = match chosen {
+                    Some(c) => back::lead_shade(c.color32(), side),
+                    None => back::audio_color(from, side),
+                };
                 back::cable(ui, a, b + off, color, Swing::default(), (1.0, 1.0));
             }
         }
     } else if let (Some(a), Some(b)) = (rack.cv.pos(g.fixed), at) {
         let color = match (g.moving, g.fixed) {
             (Some(_), _) => {
-                cable_at(&rack.settings.cv, g.fixed).map_or(CV_COLORS[0], |c| rack.cv.color(c.from))
+                cable_at(&rack.settings.cv, g.fixed).map_or(CV_COLORS[0], |c| rack.cv.color(c))
             }
             (None, _) => CV_COLORS[rack.cv.next_color as usize % CV_COLORS.len()],
         };
@@ -1341,8 +1434,8 @@ mod tests {
         assert!(s.drop_cv(&mut patch, g, Some(Jack::Out(out(16)))));
         assert_eq!(patch.cable_from(out(16)).unwrap().trim, -0.75);
         assert_ne!(
-            s.color(out(0)),
-            s.color(out(16)),
+            s.auto_color(out(0)),
+            s.auto_color(out(16)),
             "each new cable its color"
         );
         // dropped on nothing or on its own jack: nothing
@@ -1390,13 +1483,13 @@ mod tests {
         s.set_trim(&mut patch, b, -0.6);
         let g = grab(&patch, Jack::Out(out(3)));
         assert!(s.drop_cv(&mut patch, g, Some(Jack::In(a))));
-        let color = s.color(out(3));
+        let color = s.auto_color(out(3));
         // the output end to output 9
         let g = grab(&patch, Jack::Out(out(3)));
         assert!(s.drop_cv(&mut patch, g, Some(Jack::Out(out(9)))));
         let c = patch.cable_into(a).unwrap();
         assert_eq!((c.from, c.trim), (out(9), 0.3));
-        assert_eq!(s.color(out(9)), color);
+        assert_eq!(s.auto_color(out(9)), color);
         assert!(patch.cable_from(out(3)).is_none());
         // the input end to b: b's knob
         let g = grab(&patch, Jack::In(a));

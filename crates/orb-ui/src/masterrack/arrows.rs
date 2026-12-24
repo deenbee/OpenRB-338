@@ -42,6 +42,14 @@ fn arrow_rects(plate: Rect) -> [Rect; 2] {
     ]
 }
 
+/// Whether an arrow of a module plate in `plates`, on or off, is at `p`.
+pub(super) fn covers(plates: &[(Plate, Rect)], p: Pos2) -> bool {
+    plates
+        .iter()
+        .filter(|(plate, _)| plate.module().is_some())
+        .any(|&(_, r)| arrow_rects(r).iter().any(|a| a.contains(p)))
+}
+
 /// The id of the arrow of `m`.
 pub(super) fn arrow_id(m: ModuleRef, up: bool) -> Id {
     Id::unique(("master_rack_arrow", m, up))

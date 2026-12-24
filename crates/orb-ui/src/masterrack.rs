@@ -28,6 +28,8 @@ use orb_engine::master_rack::{
 mod arrows;
 mod back;
 mod classcomp;
+#[cfg(test)]
+mod colors_test;
 mod column;
 #[cfg(test)]
 mod docs_page_test;
@@ -134,6 +136,7 @@ impl MeterView {
 
 /// The CV inputs' trim knobs of every instance.
 pub use crate::rack_file::RackCvTrims as RackTrims;
+use crate::rack_file::{CableColors, RackRead};
 
 /// A rack kept in the preset list (STORE) for the session.
 #[derive(Clone, Debug, PartialEq)]
@@ -141,6 +144,7 @@ pub(crate) struct Stored {
     name: String,
     settings: RackSettings,
     trims: RackTrims,
+    colors: CableColors,
 }
 
 #[derive(Clone, Debug)]
@@ -160,6 +164,9 @@ pub struct MasterRack {
     pub request: Option<FileRequest>,
     /// What the app's status bar is to say (a cable the auto-route skipped).
     pub notice: Option<String>,
+    /// A cable's color was changed: the app marks the song modified (the sound is the same, so
+    /// the player gets nothing).
+    pub recolored: bool,
     /// The module plates' surface (the TEXTURE switch; the setting `rack_texture`).
     pub texture: RackTexture,
     /// The peak holds of the output meters (dB): left, right.
@@ -212,6 +219,7 @@ impl Default for MasterRack {
             eq_band: [1; MAX_COPIES],
             request: None,
             notice: None,
+            recolored: false,
             texture: RackTexture::default(),
             hold: [-90.0; 2],
             meter_vu: false,
@@ -264,6 +272,25 @@ impl MasterRack {
         self.column.let_go();
         self.cv.grab = None;
         self.set_rack_trims(RackTrims::default());
+        self.cv.chosen = CableColors::default();
+    }
+
+    /// Makes a preset file's rack the window's: its settings, trims and cable colors.
+    pub fn apply_read(&mut self, read: RackRead) {
+        self.apply_rack(read.settings);
+        self.set_rack_trims(read.trims);
+        self.set_cable_colors(read.colors);
+    }
+
+    /// The colors the user gave to cables.
+    pub fn cable_colors(&self) -> &CableColors {
+        &self.cv.chosen
+    }
+
+    /// Sets the cables' colors; those of cables the rack does not have are dropped.
+    pub fn set_cable_colors(&mut self, colors: CableColors) {
+        self.cv.chosen = colors;
+        self.cv.chosen.retain(&self.settings);
     }
 
     /// Keeps the rack as it is in the preset list under `name` (STORE), for the session, and
@@ -273,6 +300,7 @@ impl MasterRack {
             name,
             settings: self.settings,
             trims: self.cv.trims.clone(),
+            colors: self.cv.chosen.clone(),
         });
         self.selected_preset = factory_presets().len() + self.user_presets.len() - 1;
     }
@@ -2024,6 +2052,7 @@ fn header_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
                         s.settings.active = true;
                         rack.apply_rack(s.settings);
                         rack.set_rack_trims(s.trims);
+                        rack.set_cable_colors(s.colors);
                         rack.selected_preset = i;
                         changed = true;
                     }

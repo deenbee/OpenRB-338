@@ -1528,6 +1528,9 @@ impl App {
         if crate::masterrack::show(&ctx, &mut self.master_rack, panel) {
             self.send_rack();
         }
+        if std::mem::take(&mut self.master_rack.recolored) {
+            self.doc.modified = true;
+        }
         if let Some(text) = self.master_rack.notice.take() {
             self.status = Some(text);
         }
