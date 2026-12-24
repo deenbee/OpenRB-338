@@ -600,6 +600,7 @@ fn the_notices_say_what_happened() {
         module: eq(1),
         skipped_in: true,
         skipped_out: false,
+        opened: None,
     });
     assert!(rack.routed(done));
     let text = rack.notice.take().unwrap();
@@ -1841,4 +1842,193 @@ fn the_switches_under_knobs_are_clear_of_their_values() {
             }
         }
     }
+}
+
+/// A rack cabled by hand: ORB-LIMAX moved up with the arrows, and a splitter and a mixer at
+/// the bottom, the splitter's `out_b` into the mixer's `in3`.
+fn hand_cabled_rack() -> RackPatch {
+    let mut p = RackPatch::default();
+    let limiter = ModuleRef::new(ModuleKind::Limiter, 0);
+    p.reorder(limiter, 2).unwrap();
+    let sp = p.insert(ModuleKind::Splitter, p.len()).unwrap().module;
+    let mx = p.insert(ModuleKind::Mixer, p.len()).unwrap().module;
+    p.connect(sp.output(1), mx.input(2)).unwrap();
+    p
+}
+
+/// The chain line a drag card shows, worked out from the cables of the patch after a drop.
+fn chain_of(patch: &RackPatch, m: ModuleRef, word: &str) -> String {
+    let end = |p: Option<PortRef>, output| match p {
+        None => "(no cable)".to_string(),
+        Some(p) if p.port == 0 => module_name(p.module),
+        Some(p) => format!("{} {}", module_name(p.module), port_label(p, output)),
+    };
+    let from = end(patch.source(m.input(0)), true);
+    let to = end(patch.target(m.output(0)), false);
+    format!("{from} > {word} > {to}")
+}
+
+impl Win {
+    /// A window with the column shown and `patch` in the rack, on its front or its back.
+    fn with_rack(patch: RackPatch, flipped: bool) -> Self {
+        let mut w = Win::new(0.75, RackTexture::Off);
+        w.toggle();
+        w.rack.settings.patch = patch;
+        w.rack.flipped = flipped;
+        w.frames(3);
+        w
+    }
+
+    /// The chain line of the card in the hand.
+    fn chain(&self) -> Option<String> {
+        texts(&self.shapes)
+            .iter()
+            .map(|t| t.galley.text().to_string())
+            .find(|t| t.contains(" > ") || t == "no audio cable")
+    }
+
+    /// The height of the drop line on the screen.
+    fn line(&self) -> Option<f32> {
+        self.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.width == 5.0 && stroke.color == AMBER =>
+            {
+                Some(points[0].y)
+            }
+            _ => None,
+        })
+    }
+
+    /// The ends of the highlighted leads, on the screen.
+    fn glows(&self) -> Vec<[Pos2; 2]> {
+        use egui::epaint::ColorMode;
+        self.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::CubicBezier(b)
+                    if matches!(b.stroke.color, ColorMode::Solid(s)
+                        if s == super::super::back::GLOW) =>
+                {
+                    Some([b.points[0], b.points[3]])
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Picks up at `from` and holds over the top of `plate`; returns the chain line and the
+    /// drop line's height.
+    fn hold(&mut self, from: Pos2, plate: Plate) -> (Option<String>, Option<f32>) {
+        let to = self.above(plate);
+        self.pick(from, to);
+        (self.chain(), self.line())
+    }
+
+    fn release(&mut self) {
+        let at = self.ctx.input(|i| i.pointer.latest_pos()).unwrap();
+        self.frame(vec![Self::button(at, PointerButton::Primary, false)]);
+        self.frames(2);
+    }
+}
+
+/// task-259: while a module is held, the card names the chain neighbors and the line the place
+/// that the drop then makes, from the column onto the front and the back, on the default rack
+/// and on a hand-cabled one; on the back the cable that is opened is highlighted, and nothing
+/// of it stays after the drop.
+#[test]
+fn the_line_and_the_text_say_what_the_drop_does() {
+    for (n, rack) in [RackPatch::default(), hand_cabled_rack()]
+        .into_iter()
+        .enumerate()
+    {
+        for flipped in [false, true] {
+            let mut places: Vec<Plate> = rack.modules().iter().map(|&m| Plate::Module(m)).collect();
+            places.push(Plate::MasterOut);
+            // the top, between two, by the module moved with the arrows, the last two
+            let end = places.len() - 1;
+            for pos in [0, 2, 3, end - 1, end] {
+                let plate = places[pos];
+                let what = format!("rack {n}, back {flipped}, at {pos}");
+                let mut w = Win::with_rack(rack, flipped);
+                let from = w.widget(cell_id(ModuleKind::Eq));
+                let (chain, line) = w.hold(from, plate);
+                assert_eq!(w.rack.settings.patch, rack, "{what}: not yet");
+                let top = w.plate(plate).top();
+                let line = line.expect("the line");
+                assert!((line - top).abs() < 10.0, "{what}: {line} {top}");
+                // the jacks of the cables as they are now
+                let jacks: Vec<(PortRef, Option<Pos2>)> = rack
+                    .cables()
+                    .map(|(f, _)| (f, w.rack.cv.pos(patch::Jack::AudioOut(f))))
+                    .collect();
+                let glows = w.glows();
+                let to_window = w.rack.column.to_window;
+                w.release();
+                let after = w.rack.settings.patch;
+                let new = after.modules()[pos];
+                assert_eq!(new.kind, ModuleKind::Eq, "{what}");
+                assert_eq!(chain, Some(chain_of(&after, new, "new")), "{what}");
+                assert!(w.glows().is_empty() && w.chain().is_none(), "{what}");
+                let opened: Vec<PortRef> = rack
+                    .cables()
+                    .filter(|&(f, t)| after.source(t) != Some(f))
+                    .map(|(f, _)| f)
+                    .collect();
+                if !flipped || opened.is_empty() {
+                    assert!(glows.is_empty(), "{what}");
+                    continue;
+                }
+                // both leads of the one cable opened
+                assert_eq!(glows.len(), 2, "{what}");
+                let jack = jacks.iter().find(|j| j.0 == opened[0]).unwrap().1;
+                let jack = to_window * jack.expect("the jack");
+                assert!(glows.iter().any(|g| g[0].distance(jack) < 1.0), "{what}");
+            }
+        }
+    }
+}
+
+/// task-259: a module dragged by its title in a hand-cabled rack: the card says the chain the
+/// drop makes; over its own place there is no line; Escape leaves nothing.
+#[test]
+fn a_moved_module_says_where_it_goes_and_escape_leaves_nothing() {
+    let rack = hand_cabled_rack();
+    let stereo = ModuleRef::new(ModuleKind::Stereo, 0);
+    let mut w = Win::with_rack(rack, false);
+    let from = w.handle(stereo);
+    let (chain, line) = w.hold(from, Plate::MasterOut);
+    assert!(line.is_some());
+    w.release();
+    let after = w.rack.settings.patch;
+    assert_eq!(after.modules().last(), Some(&stereo));
+    assert_eq!(chain, Some(chain_of(&after, stereo, "here")));
+
+    // over its own place: the card has the name only
+    let from = w.handle(stereo);
+    let (chain, line) = w.hold(from, Plate::MasterOut);
+    assert_eq!((chain, line), (None, None));
+    w.release();
+
+    // Escape on the back, with a cable highlighted
+    let mut w = Win::with_rack(rack, true);
+    let from = w.widget(cell_id(ModuleKind::Eq));
+    let (chain, _) = w.hold(from, Plate::MasterOut);
+    assert!(chain.is_some() && !w.glows().is_empty());
+    w.frame(vec![egui::Event::Key {
+        key: Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    w.frames(2);
+    assert!(w.glows().is_empty() && w.chain().is_none() && w.line().is_none());
+    assert_eq!(w.rack.settings.patch, rack);
+
+    // an LFO takes no audio cable
+    let mut w = Win::with_rack(rack, true);
+    let from = w.widget(cell_id(ModuleKind::Lfo));
+    let (chain, _) = w.hold(from, Plate::MasterOut);
+    assert_eq!(chain.as_deref(), Some("no audio cable"));
+    assert!(w.glows().is_empty());
 }

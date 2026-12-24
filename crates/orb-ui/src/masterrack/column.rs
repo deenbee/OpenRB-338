@@ -22,9 +22,11 @@ use eframe::egui::{
     pos2, vec2,
 };
 use orb_engine::master_rack::{
-    MAX_COPIES, MAX_MODULES, MasterRackSettings, ModuleKind, ModuleRef, PatchError, Routed,
+    MAX_COPIES, MAX_MODULES, MasterRackSettings, ModuleKind, ModuleRef, PatchError, PortRef,
+    RackPatch, Routed,
 };
 
+use super::patch::port_label;
 use super::plate::{Plate, kind_name, module_front, module_name};
 use super::{
     AMBER, BG, CREAM, CUSTOM, LABEL, MasterRack, PLATE, PLATE_EDGE, PLATE_GAP, live, texture_id,
@@ -353,6 +355,46 @@ impl MasterRack {
         let t = self.column.to_window;
         Some([t * pos2(under.left(), y), t * pos2(under.right(), y)])
     }
+
+    /// The cable that the module in the hand opens if it is let go now (the back highlights
+    /// it).
+    pub(super) fn opening_cable(&self, ctx: &egui::Context) -> Option<(PortRef, PortRef)> {
+        let held = self.column.held?;
+        let (down, at) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos()));
+        let Target::At(pos) = self.target(held, at.filter(|_| down)?) else {
+            return None;
+        };
+        preview(&self.settings.patch, held, pos)?.1.opened
+    }
+}
+
+/// What letting `held` go at `pos` does: the engine's own operation on a copy of `patch`, so
+/// what the line, its text and the back's highlight say is what the drop does. None where the
+/// drop changes nothing.
+fn preview(patch: &RackPatch, held: Held, pos: usize) -> Option<(RackPatch, Routed)> {
+    let mut after = *patch;
+    let done = match held {
+        Held::New(kind) => after.insert(kind, pos),
+        Held::Module(m) if after.position(m) == Some(pos) => return None,
+        Held::Module(m) => after.move_to(m, pos),
+    };
+    done.ok().map(|r| (after, r))
+}
+
+/// Where `m` is in the chain of `patch`, by its cables: `ORB-EQ1 > new > STEREO`.
+fn chain_text(patch: &RackPatch, m: ModuleRef, word: &str) -> String {
+    if !m.kind.has_audio() {
+        return "no audio cable".to_string();
+    }
+    let end = |p: Option<PortRef>, output| match p {
+        // the main port goes without its name
+        Some(p) if p.port == 0 => module_name(p.module),
+        Some(p) => format!("{} {}", module_name(p.module), port_label(p, output)),
+        None => "(no cable)".to_string(),
+    };
+    let from = end(patch.source(m.input(0)), true);
+    let to = end(patch.target(m.output(0)), false);
+    format!("{from} > {word} > {to}")
 }
 
 /// The handle of module `m`, whose front was drawn in `r`: its title row, dragged to move the
@@ -685,18 +727,23 @@ pub(super) fn hand_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
 fn hand_art(ctx: &egui::Context, rack: &MasterRack, held: Held, target: Target, at: Pos2) {
     let id = Id::unique("master_rack_hand");
     let p = ctx.layer_painter(LayerId::new(Order::Tooltip, id));
-    let stays = |pos| match held {
-        Held::Module(m) => rack.settings.patch.position(m) == Some(pos),
-        Held::New(_) => false,
+    let drop = match target {
+        Target::At(pos) => preview(&rack.settings.patch, held, pos).map(|d| (pos, d)),
+        _ => None,
     };
-    if let Target::At(pos) = target
-        && !stays(pos)
+    if let Some((pos, _)) = drop
         && let Some([a, b]) = rack.drop_line(held, pos)
     {
-        let p = p.with_clip_rect(rack.column.view);
-        p.line_segment([a, b], Stroke::new(7.0, AMBER.gamma_multiply(0.25)));
-        p.line_segment([a, b], Stroke::new(3.0, AMBER));
+        drop_line_art(&p.with_clip_rect(rack.column.view), a, b);
     }
+    let chain = drop.map(|(_, (after, r))| {
+        let word = if matches!(held, Held::New(_)) {
+            "new"
+        } else {
+            "here"
+        };
+        chain_text(&after, r.module, word)
+    });
     let name = match held {
         Held::New(kind) => kind_name(kind).to_string(),
         Held::Module(m) => module_name(m),
@@ -705,11 +752,42 @@ fn hand_art(ctx: &egui::Context, rack: &MasterRack, held: Held, target: Target, 
         Target::Column if matches!(held, Held::Module(_)) => format!("{name}  (remove)"),
         _ => name,
     };
-    let galley = p.layout_no_wrap(text, FontId::proportional(12.0), AMBER);
-    let card = Rect::from_min_size(at + vec2(12.0, 8.0), galley.size() + vec2(20.0, 10.0));
+    let font = FontId::proportional(12.0);
+    let galley = p.layout_no_wrap(text, font.clone(), AMBER);
+    let chain = chain.map(|c| p.layout_no_wrap(c, font, CREAM));
+    let mut size = galley.size();
+    if let Some(c) = &chain {
+        size = vec2(size.x.max(c.size().x), size.y + c.size().y);
+    }
+    let card = Rect::from_min_size(at + vec2(12.0, 8.0), size + vec2(20.0, 10.0));
     p.rect_filled(card, 3.0, PLATE);
     p.rect_stroke(card, 3.0, Stroke::new(1.0, AMBER), StrokeKind::Inside);
-    p.galley(card.min + vec2(10.0, 5.0), galley, AMBER);
+    let min = card.min + vec2(10.0, 5.0);
+    let under = min + vec2(0.0, galley.size().y);
+    p.galley(min, galley, AMBER);
+    if let Some(c) = chain {
+        p.galley(under, c, CREAM);
+    }
+}
+
+/// The line where the module goes: amber in a dark edge, with a mark at each end, to be seen
+/// on every skin.
+fn drop_line_art(p: &egui::Painter, a: Pos2, b: Pos2) {
+    let dark = Color32::from_black_alpha(230);
+    p.line_segment([a, b], Stroke::new(9.0, dark));
+    p.line_segment([a, b], Stroke::new(5.0, AMBER));
+    p.line_segment([a, b], Stroke::new(1.0, CREAM));
+    for (end, way) in [(a, 1.0), (b, -1.0)] {
+        p.add(Shape::convex_polygon(
+            vec![
+                end + vec2(0.0, -9.0),
+                end + vec2(12.0 * way, 0.0),
+                end + vec2(0.0, 9.0),
+            ],
+            AMBER,
+            Stroke::new(1.5, dark),
+        ));
+    }
 }
 
 #[cfg(test)]

@@ -432,25 +432,39 @@ audio (MASTER IN cuenta; los `Lfo` se saltan) y `B` el más cercano **abajo** co
 audio (MASTER OUT cuenta). **Puertos principales:** la salida 0 (`out`, `out_a` del Splitter,
 `mix` de MASTER IN) y la entrada 0 (`in`, `in1` del Mixer).
 
-**Insertar `M` entre `A` y `B`** (después de comprobar los límites):
+**Insertar `M` entre `A` y `B`** (después de comprobar los límites). Un módulo con audio entra
+siempre en la cadena en el lugar donde se suelta (task-259); vale la primera regla que se
+pueda:
 
-1. Si hay un cable `A.salida0 → B.entrada0`, se quita y se ponen `A.salida0 → M.in` y
+1. Si hay un cable `A.salida0 → B.entrada0`, `M` entra en él: se quita y se ponen
+   `A.salida0 → M.in` y `M.out → B.entrada0`.
+2. Si no, y `A.salida0` va a alguna entrada `X`: `M` entra en ese cable, `A → M → X` (justo
+   después del módulo de arriba).
+3. Si no, y a `B.entrada0` la alimenta alguna salida `Y`: `M` entra en ese cable,
+   `Y → M → B`.
+4. Si no, `A.salida0` y `B.entrada0` están libres: se ponen `A.salida0 → M.in` y
    `M.out → B.entrada0`.
-2. Si no: se pone `A.salida0 → M.in` solo si `A.salida0` está libre, y `M.out → B.entrada0`
-   solo si `B.entrada0` está libre. Lo que no se puede queda sin cable.
-3. Un `Lfo` no tiene audio: no se cablea nada.
-4. **Ciclos** [D]. Cada cable que el auto-ruteo pondría pasa por la misma prueba de ciclo que
-   un cable a mano (3.3). Un cable que cerraría un ciclo **no se pone** (se salta ese cable,
-   no se rechaza la operación): el módulo queda insertado o movido, con ese puerto libre, y la
-   UI lo avisa en la barra de estado. Solo puede pasar en la regla 2, cuando cables hechos a
-   mano ya llevan de `B` a `A` (con el cable `A → B` de la regla 1 no puede haber camino
-   `B ⇝ A`, porque ya sería un ciclo). Ejemplo: el usuario cableó a mano
-   `limiter.out → splitter.in` y `splitter.out_a → eq.in` con ORB-EQ1 arriba de ORB-LIMAX, y
-   la entrada de ORB-LIMAX quedó libre; insertar un SATURATION entre ORB-EQ1 (`A`) y ORB-LIMAX
-   (`B`) pone `eq.out → saturation.in` si `eq.out` está libre, y salta
-   `saturation.out → limiter.in`, que cerraría `limiter → splitter → eq → saturation →
-   limiter`. El orden de las pruebas es fijo: primero el cable de entrada (`A → M`), después el
-   de salida (`M → B`). task-204 lo cubre con un test.
+
+Un `Lfo` no tiene audio: no se cablea nada. Entrar en un cable que ya existe (reglas 1 a 3) no
+puede cerrar un ciclo (`Y → M → X` sería un ciclo solo si `Y → X` ya lo fuera) y no toca ningún
+otro cable. Las reglas miran los puertos principales: con un Splitter arriba, `out_a`; con
+`out_a` libre y solo `out_b` cableado, siguen la regla 3 o la 4.
+
+**Ciclos** [D]. En la regla 4 cada cable pasa por la misma prueba de ciclo que un cable a mano
+(3.3). Un cable que cerraría un ciclo **no se pone** (se salta ese cable, no se rechaza la
+operación): el módulo queda insertado o movido, con ese puerto libre, y la UI lo avisa en la
+barra de estado. Solo puede pasar con la salida de `M`, cuando cables hechos a mano ya llevan
+de `B` a `A`. Ejemplo: el usuario cableó a mano `limiter.out → splitter.in` y
+`splitter.out_a → eq.in` con ORB-EQ1 arriba de ORB-LIMAX, y la entrada de ORB-LIMAX quedó
+libre; insertar un SATURATION entre ORB-EQ1 (`A`) y ORB-LIMAX (`B`) con `eq.out` libre pone
+`eq.out → saturation.in` y salta `saturation.out → limiter.in`, que cerraría
+`limiter → splitter → eq → saturation → limiter`. El orden de las pruebas es fijo: primero el
+cable de entrada (`A → M`), después el de salida (`M → B`).
+
+**Lo que se ve al arrastrar** (task-259). La UI aplica la misma operación a una copia del
+*patch* (`column.rs`, `preview`): la tarjeta del módulo en la mano dice entre quiénes queda por
+los cables que tendrá (`ORB-EQ1 > new > STEREO`; `here` para un módulo movido), una línea marca
+el lugar en el rack y, de atrás, el cable que se va a abrir queda resaltado.
 
 **Quitar `M`:**
 
@@ -468,9 +482,10 @@ nunca cierra un ciclo; si en la nueva posición se salta un cable, el módulo qu
 ese puerto libre.
 
 **Cables hechos a mano.** No hay marca de "cable automático": las reglas miran los cables que
-hay en ese momento, sean de quien sean, y solo tocan (a) el cable `A → B` que reemplazan, (b)
-los cables del propio `M` y (c) el cable de curación `X → Y`. Nunca otro cable. Si el usuario
-recableó a mano, insertar ahí conecta solo lo que esté libre (regla 2).
+hay en ese momento, sean de quien sean, y solo tocan (a) el cable que abren y cierran a través
+de `M`, (b) los cables del propio `M` y (c) el cable de curación `X → Y`. Nunca otro cable. Con
+las flechas de atrás (task-258) un módulo cambia de lugar sin cambiar cables, así que los
+vecinos en pantalla pueden no estar cableados entre sí: valen las reglas 2 y 3.
 
 Ejemplos con el *patch* por defecto:
 

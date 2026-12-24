@@ -3781,9 +3781,9 @@ mod tests {
     }
 
     /// Task-239: audio cables made by hand with the pointer stay through the editing of the
-    /// modules. A module inserted between two taken ports comes in uncabled and moves around
-    /// uncabled, and the cables it does not touch are the same after it goes; removing a cabled
-    /// module takes only its own cables out. Each step is checked cable by cable.
+    /// modules. A module inserted goes into one cable and moves around in one, and the rack
+    /// without it stays the same (task-259); removing a cabled module takes only its own
+    /// cables out. Each step is checked cable by cable.
     #[test]
     fn hand_cables_stay_through_inserting_moving_and_removing_modules() {
         use orb_engine::master_rack::{ModuleKind, ModuleRef, SPLITTER_OUT_B};
@@ -3821,25 +3821,35 @@ mod tests {
             assert!(has(&rack, c), "{c:?}");
         }
         let before = audio_cables(&rack.settings.patch);
-        // insert: a compressor between STEREO and ORB-EQ1, whose neighbors' ports are all
-        // taken: it takes none of the hand cables and comes in uncabled
+        // insert: a compressor between STEREO and ORB-EQ1, which are not cabled to each other:
+        // it goes into STEREO's cable to the mixer's IN 1, opened and closed through it
+        // (task-259), and no other cable changes
         let at_eq = rack.settings.patch.position(eq).unwrap();
         assert!(rack.insert_module(ModuleKind::Compressor, at_eq));
         let comp = ModuleRef::new(ModuleKind::Compressor, 0);
-        assert_eq!(audio_cables(&rack.settings.patch), before);
+        let patch = &rack.settings.patch;
+        assert_eq!(patch.source(comp.input(0)), Some(stereo.output(0)));
+        assert_eq!(patch.source(mix.input(0)), Some(comp.output(0)));
+        assert!(has(&rack, hand[0]) && has(&rack, hand[1]));
+        // without it, the rack is as it was
+        let without = |rack: &MasterRack| {
+            let mut patch = rack.settings.patch;
+            patch.remove(comp).unwrap();
+            let mut all = audio_cables(&patch);
+            all.sort_by_key(|c| (c.1.module, c.1.port));
+            all
+        };
+        let mut sorted = before.clone();
+        sorted.sort_by_key(|c| (c.1.module, c.1.port));
+        assert_eq!(without(&rack), sorted);
         // move it to the top and to the bottom of the rack, and through the column's drop
         for pos in [0, rack.settings.patch.len() - 1, 2] {
             rack.move_module(comp, pos);
-            let now = audio_cables(&rack.settings.patch);
-            for c in hand {
-                assert!(now.contains(&c), "moved to {pos}: {c:?} in {now:?}");
-            }
+            assert_eq!(without(&rack), sorted, "moved to {pos}");
         }
         // the draw of the frames after the edits changes nothing
         step(&ctx, &mut rack, vec![]);
-        for c in hand {
-            assert!(has(&rack, c), "{c:?}");
-        }
+        assert_eq!(without(&rack), sorted);
         // remove: the compressor, and its own cables with it
         assert!(rack.remove_module(comp));
         for c in hand {

@@ -219,14 +219,17 @@ pub const MASTER_IN_KEY909: u8 = 2;
 pub const SPLITTER_OUT_A: u8 = 0;
 pub const SPLITTER_OUT_B: u8 = 1;
 
-/// What an auto-routed operation did: the module, and the cables it skipped because they
-/// would have closed a cycle (docs/modular_rack.md 4, rule 4): the input cable (`A → M`) and
-/// the output cable (`M → B`). A skipped cable leaves that port free; the operation succeeded.
+/// What an auto-routed operation did: the module, the cable it went into, and the cables it
+/// skipped because they would have closed a cycle (docs/modular_rack.md 4, rule 4): the input
+/// cable (`A → M`) and the output cable (`M → B`). A skipped cable leaves that port free; the
+/// operation succeeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Routed {
     pub module: ModuleRef,
     pub skipped_in: bool,
     pub skipped_out: bool,
+    /// The cable `(from, to)` opened to put the module in it (rules 1 to 3).
+    pub opened: Option<(PortRef, PortRef)>,
 }
 
 /// The patch: the movable modules top to bottom and the audio cables. Fixed and `Copy`, with
@@ -515,14 +518,17 @@ impl RackPatch {
         (a, b)
     }
 
-    /// Cables `m` (just placed, without audio cables) between its neighbors: into the cable
-    /// `A → B` when there is one, else to the free ports, skipping a cable that would close a
-    /// cycle (input cable first, then output cable).
+    /// Cables `m` (just placed, without audio cables) into the chain between its neighbors
+    /// (docs/modular_rack.md 4): into the cable out of A (to B, rule 1, or elsewhere, rule 2),
+    /// else into the cable into B (rule 3), else to the free ports, skipping a cable that
+    /// would close a cycle (rule 4; input cable first, then output cable). Going into a cable
+    /// cannot close a cycle and touches no other one.
     fn auto_route(&mut self, m: ModuleRef) -> Routed {
         let mut r = Routed {
             module: m,
             skipped_in: false,
             skipped_out: false,
+            opened: None,
         };
         if !m.kind.has_audio() {
             return r;
@@ -530,20 +536,19 @@ impl RackPatch {
         let pos = self.position(m).expect("a placed module");
         let (a, b) = self.neighbors(pos);
         let (a_out, b_in) = (a.output(0), b.input(0));
-        if self.source(b_in) == Some(a_out) {
-            // rule 1: into the cable A → B
-            self.disconnect(b_in);
-            self.inputs[m.node()][0] = Some(a_out);
-            self.inputs[b.node()][0] = Some(m.output(0));
+        // one cable per output: A's cable is rule 1 (into B) or rule 2 (elsewhere)
+        r.opened = self
+            .target(a_out)
+            .map(|to| (a_out, to))
+            .or_else(|| self.source(b_in).map(|from| (from, b_in)));
+        if let Some((from, to)) = r.opened {
+            self.inputs[m.node()][0] = Some(from);
+            self.inputs[to.module.node()][to.port as usize] = Some(m.output(0));
             return r;
         }
-        // rule 2: only the free ports; rule 4: a cable that would close a cycle is skipped
-        if self.target(a_out).is_none() && self.source(m.input(0)).is_none() {
-            r.skipped_in = self.connect(a_out, m.input(0)) == Err(PatchError::Cycle);
-        }
-        if self.source(b_in).is_none() && self.target(m.output(0)).is_none() {
-            r.skipped_out = self.connect(m.output(0), b_in) == Err(PatchError::Cycle);
-        }
+        // rule 4: A's output and B's input are both free
+        r.skipped_in = self.connect(a_out, m.input(0)) == Err(PatchError::Cycle);
+        r.skipped_out = self.connect(m.output(0), b_in) == Err(PatchError::Cycle);
         r
     }
 }

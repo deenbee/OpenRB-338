@@ -791,10 +791,17 @@ la ventana, unos 0,8 ms más; así son 0,3 (`column_cost`, en `column/tests.rs`)
 todos con el rack lleno, se ve oscurecido y no se puede arrastrar; el tooltip dice por qué.
 
 **Editar el rack arrastrando:**
-- **Insertar**: arrastrar una celda de la columna al rack. Una línea ámbar marca entre qué dos
-  módulos va (el lugar es la cantidad de módulos cuyo centro queda arriba del puntero; siempre
-  entre MASTER IN y MASTER OUT). Entra con los ajustes por defecto de su tipo, el número de copia
-  libre más bajo y cableado por el auto-ruteo (`docs/modular_rack.md` 4).
+- **Insertar**: arrastrar una celda de la columna al rack. Una línea ámbar con borde oscuro y
+  una marca en cada punta señala entre qué dos placas va (el lugar es la cantidad de módulos
+  cuyo centro queda arriba del puntero; siempre entre MASTER IN y MASTER OUT). Entra con los
+  ajustes por defecto de su tipo, el número de copia libre más bajo y cableado por el
+  auto-ruteo (`docs/modular_rack.md` 4): siempre dentro de la cadena en ese lugar, en el cable
+  que sale del módulo de arriba o, si está libre, en el que entra al de abajo.
+- **Lo que dice la mano** (task-259): debajo del nombre, la tarjeta pone quién queda antes y
+  quién después según los cables que tendrá (`ORB-EQ1 > new > STEREO`, `here` al mover,
+  `(no cable)` en una punta libre, `no audio cable` para un ORB-LFO2000), que no siempre son los
+  vecinos en pantalla. De atrás, el cable que se va a abrir queda resaltado. Las tres cosas salen
+  de la misma operación que hace soltarlo (`column.rs`, `preview`).
 - **Mover**: arrastrar un módulo por su título (la fila del nombre, hasta sus interruptores).
   Conserva sus ajustes y sus cables de CV; los de audio se rehacen. Soltado donde estaba no
   cambia nada, ni siquiera un cable puesto a mano.

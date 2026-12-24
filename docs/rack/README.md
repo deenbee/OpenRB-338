@@ -28,9 +28,11 @@ loads it again. With POWER on, File > Export Loop as Audio File renders through 
 
 **Add, move, remove.** MODULES opens a column: drag a module from it into the rack, up to 4
 copies of each and 24 in all. Drag a module by its title to move it. To remove it, drag it back to
-the column, or right-click its title > Remove. A new or moved module cables itself: when the
-modules above and below are cabled to each other it goes into that cable, otherwise it takes the
-free ports.
+the column, or right-click its title > Remove. A new or moved module cables itself into the
+chain where you drop it: into the cable that leaves the module above, or else into the cable
+that feeds the module below, or else into the free ports. While you hold it, a line shows the
+place, the card under the pointer says what comes before and after it (for example
+`ORB-EQ1 > new > STEREO`), and on the back the cable that will be opened lights up.
 
 **The back.** Press Tab, or FLIP RACK, to turn the rack around.
 

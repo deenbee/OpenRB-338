@@ -166,8 +166,8 @@ the machines or their effects.
 - **Build your own chain:** MODULES opens a column to drag modules from into the rack, with up to
   4 copies of each and 24 in all. Drag a module by its title to move it; drag it back to the
   column, or right-click its title > Remove, to take it out. A new or moved module cables
-  itself: when the modules above and below are cabled to each other it goes into that cable,
-  otherwise it takes the free ports.
+  itself into the chain where you drop it, and a line and a short text show where before you
+  let go.
 - **The back of the rack** (Tab, or FLIP RACK): drag from jack to jack to patch audio and CV
   cables. Right-click a jack to disconnect it. Every CV input has a trim knob, and MASTER IN also
   has the 808 and 909 buses as audio outputs. The small arrows at the top of a module's

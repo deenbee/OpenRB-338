@@ -314,6 +314,9 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
             Swing::default()
         }
     };
+    // the cable the module in the hand would open (task-259)
+    let opening = rack.opening_cable(ui.ctx());
+    let mut marked = Vec::new();
     for (k, w) in wires(&rack.settings.patch).iter().enumerate() {
         if is_held(w) {
             continue;
@@ -331,10 +334,20 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
             };
             let phase = k as f32 * 1.3 + side as f32 * 0.4;
             cable(ui, a, b, shade, swing(phase), (1.0, 1.0));
+            if opening.is_some() && w.cable == opening {
+                marked.push((a, b, shade, swing(phase)));
+            }
         }
     }
     // the CV cables over the audio ones, each a little out of step with the others
     changed |= patch::cables_ui(ui, rack, |slot| swing(0.7 + slot as f32 * 1.1));
+    // over every cable: both glows first, so that neither lead's covers the other
+    for &(a, b, _, s) in &marked {
+        glow(ui, a, b, s);
+    }
+    for (a, b, shade, s) in marked {
+        cable(ui, a, b, shade, s, (1.0, 1.0));
+    }
     // over the cables, so that one crossing a plate hides no arrow
     changed |= arrows::arrows_ui(ui, rack, &plates);
     ui.ctx().request_repaint();
@@ -1217,6 +1230,41 @@ fn warning_label(ui: &Ui, r: Rect, serial: usize) {
     }
 }
 
+/// The curve a cable from `a` to `b` hangs on, pushed off its rest by `swing`.
+fn cable_path(a: Pos2, b: Pos2, swing: Swing) -> [Pos2; 4] {
+    let d = (b - a).length();
+    // the sag never goes above the jacks, however the cable swings
+    let sag = ((40.0 + d * 0.35).min(240.0) + swing.sag).max(10.0);
+    let dx = (b.x - a.x) * 0.15;
+    [
+        a,
+        a + vec2(dx + swing.side, sag),
+        b + vec2(-dx + swing.side, sag),
+        b,
+    ]
+}
+
+/// The light around the cable that a drop would open.
+pub(super) const GLOW: Color32 = Color32::from_rgb(0xff, 0xf2, 0xa8);
+
+/// A wide light in a dark edge under the cable from `a` to `b`, and round its plugs.
+fn glow(ui: &Ui, a: Pos2, b: Pos2, swing: Swing) {
+    let p = ui.painter();
+    let path = cable_path(a, b, swing);
+    let dark = Color32::from_black_alpha(220);
+    for (width, color) in [(19.0, dark), (15.0, GLOW), (9.0, dark)] {
+        p.add(Shape::CubicBezier(CubicBezierShape::from_points_stroke(
+            path,
+            false,
+            Color32::TRANSPARENT,
+            Stroke::new(width, color),
+        )));
+    }
+    for c in [a, b] {
+        p.circle_stroke(c, 12.0, Stroke::new(3.0, GLOW));
+    }
+}
+
 /// A patch cable from `a` to `b` in `color`: its shadow, the cable hanging on a curve that sags
 /// with its length (pushed off its rest by `swing`), a highlight along it, and a plug at each
 /// end. `scale` is its plugs' size and `line` its thickness against an audio cable's (1 and
@@ -1230,18 +1278,8 @@ pub(super) fn cable(
     (scale, line): (f32, f32),
 ) {
     let p = ui.painter();
-    let d = (b - a).length();
-    // the sag never goes above the jacks, however the cable swings
-    let sag = ((40.0 + d * 0.35).min(240.0) + swing.sag).max(10.0);
-    let dx = (b.x - a.x) * 0.15;
-    let pts = |off: egui::Vec2| {
-        [
-            a + off,
-            a + vec2(dx + swing.side, sag) + off,
-            b + vec2(-dx + swing.side, sag) + off,
-            b + off,
-        ]
-    };
+    let path = cable_path(a, b, swing);
+    let pts = |off: egui::Vec2| path.map(|q| q + off);
     let curve = |points: [Pos2; 4], stroke: Stroke| {
         Shape::CubicBezier(CubicBezierShape::from_points_stroke(
             points,

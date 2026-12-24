@@ -161,25 +161,175 @@ fn insert_move_and_remove_auto_route() {
     assert_eq!(p.cables().count(), cables);
 }
 
-/// AC #2: rule 2, a hand-cabled patch: insert connects only the free ports.
-#[test]
-fn insert_takes_only_free_ports_when_the_neighbors_are_recabled() {
+/// ORB-EQ1 above ORB-LIMAX, ORB-LIMAX fed by hand from MASTER IN's TR-808 bus, and neither
+/// module's output cabled.
+fn hand_cabled() -> (RackPatch, ModuleRef, ModuleRef) {
     let mut p = RackPatch::empty();
     let eq = p.insert(K::Eq, 0).unwrap().module;
     let lim = p.insert(K::Limiter, 1).unwrap().module;
-    // by hand: the limiter fed from MASTER IN's TR-808 bus, the EQ's output free
     p.disconnect(lim.input(0)).unwrap();
-    p.connect(ModuleRef::MASTER_IN.output(MASTER_IN_KEY808), lim.input(0))
-        .unwrap();
-    let sat = p.insert(K::Saturation, 1).unwrap();
-    assert_eq!((sat.skipped_in, sat.skipped_out), (false, false));
-    assert_eq!(p.source(sat.module.input(0)), Some(eq.output(0)));
-    // the limiter's input was taken: the saturation's output stays free
-    assert_eq!(p.target(sat.module.output(0)), None);
+    p.disconnect_output(lim.output(0)).unwrap();
+    let key808 = ModuleRef::MASTER_IN.output(MASTER_IN_KEY808);
+    p.connect(key808, lim.input(0)).unwrap();
+    (p, eq, lim)
+}
+
+/// The cables of `a` that `b` does not have.
+fn gone(a: &RackPatch, b: &RackPatch) -> Vec<(PortRef, PortRef)> {
+    a.cables()
+        .filter(|&(from, to)| b.source(to) != Some(from))
+        .collect()
+}
+
+/// task-259, rule 2: A and B are not cabled to each other: into the cable out of A.
+#[test]
+fn insert_goes_into_the_cable_out_of_the_module_above() {
+    let (mut p, eq, lim) = hand_cabled();
+    let out = ModuleRef::MASTER_OUT.input(0);
+    p.connect(eq.output(0), out).unwrap();
+    let before = p;
+    let r = p.insert(K::Saturation, 1).unwrap();
+    let sat = r.module;
+    assert_eq!(r.opened, Some((eq.output(0), out)));
+    assert_eq!((r.skipped_in, r.skipped_out), (false, false));
+    assert_eq!(p.source(sat.input(0)), Some(eq.output(0)));
+    assert_eq!(p.source(out), Some(sat.output(0)));
+    // ORB-LIMAX, the neighbor below, is as it was
+    assert_eq!(p.source(lim.input(0)), before.source(lim.input(0)));
+    assert_eq!(gone(&before, &p), [(eq.output(0), out)]);
+    assert_eq!(gone(&p, &before).len(), 2);
+}
+
+/// task-259, rule 3: A's output is free: into the cable that feeds B.
+#[test]
+fn insert_goes_into_the_cable_into_the_module_below() {
+    let (mut p, eq, lim) = hand_cabled();
+    let before = p;
+    let r = p.insert(K::Saturation, 1).unwrap();
+    let sat = r.module;
+    let key808 = ModuleRef::MASTER_IN.output(MASTER_IN_KEY808);
+    assert_eq!(r.opened, Some((key808, lim.input(0))));
+    assert_eq!(p.source(sat.input(0)), Some(key808));
+    assert_eq!(p.source(lim.input(0)), Some(sat.output(0)));
+    assert_eq!(p.target(eq.output(0)), None);
+    assert_eq!(gone(&before, &p), [(key808, lim.input(0))]);
+}
+
+/// task-259, rule 4: nothing to go into: the free ports.
+#[test]
+fn insert_takes_the_free_ports_when_there_is_no_cable_to_go_into() {
+    let (mut p, eq, lim) = hand_cabled();
+    p.disconnect(lim.input(0)).unwrap();
+    let before = p;
+    let r = p.insert(K::Saturation, 1).unwrap();
+    let sat = r.module;
+    assert_eq!(r.opened, None);
+    assert_eq!(p.source(sat.input(0)), Some(eq.output(0)));
+    assert_eq!(p.source(lim.input(0)), Some(sat.output(0)));
+    assert!(gone(&before, &p).is_empty());
+}
+
+/// task-259: a module moved with the arrows (task-258) keeps its cables, so the neighbors on
+/// screen are not cabled to each other: a drop next to it goes into its cable.
+#[test]
+fn insert_next_to_an_arrow_moved_module_follows_its_cable() {
+    let mut p = RackPatch::default();
+    let (limiter, eq) = (m(K::Limiter, 0), m(K::Eq, 0));
+    p.reorder(limiter, 1).unwrap();
+    let before = p;
+    // between ORB-LIMAX and ORB-EQ1 on screen; ORB-EQ1 is fed by MASTER IN
+    let r = p.insert(K::Saturation, p.position(eq).unwrap()).unwrap();
+    let out = ModuleRef::MASTER_OUT.input(0);
+    assert_eq!(r.opened, Some((limiter.output(0), out)));
+    assert_eq!(p.source(r.module.input(0)), Some(limiter.output(0)));
+    assert_eq!(p.source(out), Some(r.module.output(0)));
+    assert_eq!(p.source(eq.input(0)), before.source(eq.input(0)));
+}
+
+/// A rack cabled by hand with a splitter and a mixer: the splitter's `out_a` through ORB-EQ1
+/// into the mixer's `in1`, its `out_b` into `in3`.
+fn parallel_paths() -> RackPatch {
+    let mut p = RackPatch::empty();
+    let sp = p.insert(K::Splitter, 0).unwrap().module;
+    let eq = p.insert(K::Eq, 1).unwrap().module;
+    let mx = p.insert(K::Mixer, 2).unwrap().module;
+    p.connect(sp.output(SPLITTER_OUT_B), mx.input(2)).unwrap();
+    assert_eq!(p.source(mx.input(0)), Some(eq.output(0)));
+    p
+}
+
+/// task-259: the racks a drop is tried on: the default, one moved about with the arrows, a
+/// splitter and a mixer by hand, and hand-cabled ones with loose ends.
+fn racks() -> Vec<RackPatch> {
+    let mut moved = RackPatch::default();
+    moved.reorder(m(K::Limiter, 0), 1).unwrap();
+    moved.reorder(m(K::Eq, 0), 8).unwrap();
+    let mut loose = RackPatch::default();
+    loose.disconnect(m(K::Vinyl, 0).input(0)).unwrap();
+    loose.disconnect(m(K::Saturation, 0).input(0)).unwrap();
+    loose.disconnect(ModuleRef::MASTER_OUT.input(0)).unwrap();
+    vec![
+        RackPatch::default(),
+        moved,
+        loose,
+        parallel_paths(),
+        hand_cabled().0,
+    ]
+}
+
+/// Checks what routing `after`'s module `r` did to `before` (the patch without its cables):
+/// the cable it opened and no other one, and both its ports cabled whenever A's output or B's
+/// input had a cable.
+fn check_route(before: &RackPatch, after: &RackPatch, r: Routed, what: &str) {
+    let x = r.module;
+    let pos = after.position(x).unwrap();
+    let mods = after.modules();
+    let a = mods[..pos].iter().rev().find(|m| m.kind.outputs() > 0);
+    let a = a.map_or(ModuleRef::MASTER_IN, |&m| m);
+    let b = mods[pos + 1..].iter().find(|m| m.kind.inputs() > 0);
+    let b = b.map_or(ModuleRef::MASTER_OUT, |&m| m);
+    let cabled = before.target(a.output(0)).is_some() || before.source(b.input(0)).is_some();
+    assert_eq!(r.opened.is_some(), cabled, "{what}");
     assert_eq!(
-        p.source(lim.input(0)),
-        Some(ModuleRef::MASTER_IN.output(MASTER_IN_KEY808))
+        gone(before, after),
+        r.opened.into_iter().collect::<Vec<_>>(),
+        "{what}"
     );
+    let new = gone(after, before);
+    assert!(new.iter().all(|(f, t)| f.module == x || t.module == x));
+    if let Some((from, to)) = r.opened {
+        assert_eq!(after.source(x.input(0)), Some(from), "{what}");
+        assert_eq!(after.source(to), Some(x.output(0)), "{what}");
+        assert_eq!(new.len(), 2, "{what}");
+    } else {
+        assert!(after.source(x.input(0)).is_some(), "{what}");
+    }
+    assert!(RunPlan::compile(after).is_ok(), "{what}");
+}
+
+/// task-259: every movable kind dropped at every place of every rack, and every module moved
+/// to every place, changes only the cable it opens (and, moved, its own).
+#[test]
+fn a_drop_changes_only_the_cable_it_opens() {
+    for (n, rack) in racks().into_iter().enumerate() {
+        for pos in 0..=rack.len() {
+            for kind in ModuleKind::MOVABLE.into_iter().filter(|k| k.has_audio()) {
+                let mut p = rack;
+                let r = p.insert(kind, pos).unwrap();
+                check_route(&rack, &p, r, &format!("rack {n}, {kind:?} at {pos}"));
+            }
+            for &x in rack.modules().iter().filter(|m| m.kind.has_audio()) {
+                let mut p = rack;
+                let r = p.move_to(x, pos).unwrap();
+                // taken out first, the gap healed
+                let mut healed = rack;
+                healed.remove(x).unwrap();
+                healed.place_unrouted(x).unwrap();
+                healed.reorder(x, pos).unwrap();
+                check_route(&healed, &p, r, &format!("rack {n}, move {x:?} to {pos}"));
+            }
+        }
+    }
 }
 
 /// AC #2: hand cables: one per input and per output, no cycle, only existing ports.
@@ -254,10 +404,11 @@ fn an_auto_route_cable_that_would_close_a_cycle_is_skipped() {
     assert_eq!(p.source(lim.input(0)), None);
     assert_eq!(p.target(sat.output(0)), None);
     assert!(RunPlan::compile(&p).is_ok());
-    // moved to the top: MASTER IN's mix is free, the EQ's input taken: no skip
+    // moved to the top: MASTER IN's mix is free, so into the cable that feeds the EQ
     let r = p.move_to(sat, 0).unwrap();
     assert_eq!((r.skipped_in, r.skipped_out), (false, false));
-    assert_eq!(p.source(sat.input(0)), Some(ModuleRef::MASTER_IN.output(0)));
+    assert_eq!(p.source(sat.input(0)), Some(lim.output(0)));
+    assert_eq!(p.source(eq.input(0)), Some(sat.output(0)));
     // and back between the EQ and the limiter: skipped again, the module moved all the same
     let r = p.move_to(sat, 1).unwrap();
     assert_eq!((r.skipped_in, r.skipped_out), (false, true));
@@ -692,6 +843,46 @@ fn a_patch_swap_ducks_and_keeps_the_state() {
     rack.update(&RackUpdate::new(s3).unwrap());
     assert!(!rack.swap_pending());
     assert_eq!(rack.settings, s3);
+}
+
+/// task-259: a module dropped into a hand-cabled splitter and mixer while the rack runs: the
+/// swap's duck and nothing else (the new module, ORB-EQ1 switched off, changes no sample).
+#[test]
+fn a_drop_into_parallel_paths_while_playing_only_ducks() {
+    let bank = quiet_bank();
+    let s = settings(parallel_paths(), bank);
+    let mut s2 = s;
+    let mixer = s.patch.position(m(K::Mixer, 0)).unwrap();
+    let r = s2.insert(K::Eq, mixer).unwrap();
+    assert!(r.opened.is_some());
+    let u2 = RackUpdate::new(s2).unwrap();
+    let n = 6 * 1024;
+    let (l0, r0, k909) = program(n);
+    let k808 = vec![0.0; n];
+    let run = |rack: &mut MasterRack, swap_at: Option<usize>| {
+        let (mut l, mut r) = (l0.clone(), r0.clone());
+        for c in 0..n / 1024 {
+            if swap_at == Some(c) {
+                rack.update(&u2);
+            }
+            let w = c * 1024..(c + 1) * 1024;
+            let keys = Some([&k808[w.clone()], &k909[w.clone()]]);
+            rack.process_stereo_keyed(&mut l[w.clone()], &mut r[w], keys);
+        }
+        (l, r)
+    };
+    let plain = run(&mut MasterRack::with_settings(s).unwrap(), None);
+    let mut rack = MasterRack::with_settings(s).unwrap();
+    let swapped = run(&mut rack, Some(3));
+    assert_eq!(rack.plan(), &u2.plan);
+    let at = 3 * 1024;
+    for (a, b) in [(&swapped.0, &plain.0), (&swapped.1, &plain.1)] {
+        same_bits("before", &a[..at], &b[..at]);
+        for j in 0..2 * SWAP_FADE {
+            assert!(a[at + j].abs() <= b[at + j].abs(), "duck sample {j}");
+        }
+        same_bits("after", &a[at + 2 * SWAP_FADE..], &b[at + 2 * SWAP_FADE..]);
+    }
 }
 
 /// AC #6: a module that comes into the rack starts fresh, also in a slot used before.
