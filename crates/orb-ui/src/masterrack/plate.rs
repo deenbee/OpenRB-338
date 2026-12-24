@@ -136,7 +136,7 @@ impl Plate {
 /// The titles on the front and the print on the back: the module column's name, then what it is
 /// (task-266).
 pub(super) const SATURATION_TITLE: &str = "SATURATION  (TAPE / TRANSFORMER)";
-pub(super) const COMPRESSOR_TITLE: &str = "COMPRESSOR  (VCA BUS)";
+pub(super) const COMPRESSOR_TITLE: &str = "ORB-VCA200  (VCA BUS COMPRESSOR)";
 
 const MASTER_IN: &str = "MASTER IN";
 const MASTER_OUT: &str = "MASTER OUT";
@@ -152,7 +152,7 @@ pub(super) fn kind_name(kind: ModuleKind) -> &'static str {
         ModuleKind::Bitcrush => "F38-BCSH",
         ModuleKind::Rotary => "ORB-Rotary",
         ModuleKind::Saturation => "SATURATION",
-        ModuleKind::Compressor => "COMPRESSOR",
+        ModuleKind::Compressor => "ORB-VCA200",
         ModuleKind::ClassComp => "ORB-ClassComp",
         ModuleKind::Limiter => "ORB-LIMAX",
         ModuleKind::Splitter => "SPLITTER",
@@ -401,7 +401,7 @@ mod tests {
                 "F38-BCSH",
                 "ORB-Rotary",
                 "SATURATION",
-                "COMPRESSOR",
+                "ORB-VCA200",
                 "ORB-ClassComp",
                 "ORB-LIMAX"
             ]

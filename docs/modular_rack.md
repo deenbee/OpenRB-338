@@ -297,7 +297,7 @@ abajo). El orden es [U], **decisión task-216**: METERS queda debajo de la cabec
 estaba, y MASTER IN es la primera placa de la señal, justo debajo (el texto de task-201 los
 nombraba al revés). Los movibles del
 *patch* por defecto, en el orden de hoy: ORB-LFO2000, ORB-EQ1 (con SUB CLEAN en su entrada
-desde task-235), STEREO, ORB-Vinyl, F38-BCSH, ORB-Rotary, SATURATION, COMPRESSOR,
+desde task-235), STEREO, ORB-Vinyl, F38-BCSH, ORB-Rotary, SATURATION, ORB-VCA200,
 ORB-ClassComp, ORB-LIMAX (10 de 24; eran 11 con SUB CLEAN como módulo).
 
 **La columna de módulos** [U, task-201 punto 5; la implementa task-207]. A la **izquierda**
@@ -552,7 +552,7 @@ solo la topología.
 | ORB-Vinyl | 0 | 192 | 192 |
 | F38-BCSH | 192 | 0 | 192 |
 | ORB-Rotary | 192 | 40 | 232 |
-| SATURATION, COMPRESSOR | 232 | 0 | 232 |
+| SATURATION, ORB-VCA200 | 232 | 0 | 232 |
 | ORB-ClassComp | 232 (llave: `d_key = 232`) | 0 | 232 |
 | ORB-LIMAX | 232 | 64 | 296 |
 | MASTER OUT | 296 | | |

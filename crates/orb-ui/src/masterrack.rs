@@ -31,6 +31,7 @@ mod classcomp;
 mod column;
 #[cfg(test)]
 mod docs_page_test;
+mod gr_meter;
 mod lfo;
 mod live;
 #[cfg(test)]
@@ -984,7 +985,7 @@ const PHILLIPS_UNITS: [&str; 5] = [
     "METERS",
     "ORB-EQ1",
     "ORB-Vinyl",
-    "COMPRESSOR",
+    "ORB-VCA200",
     "ORB-ClassComp",
 ];
 
@@ -2805,6 +2806,8 @@ fn vinyl_preset_picker(ui: &mut Ui, v: &mut VinylSettings) -> bool {
 
 fn compressor_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
+    let gr = rack.meters.modules.compressor_gr_db[inst];
+    let powered = rack.settings.active;
     let c = &mut rack.settings.banks[inst].compressor;
     let mut enabled = c.enabled;
     let title = numbered(plate::COMPRESSOR_TITLE, inst as u8);
@@ -2833,6 +2836,7 @@ fn compressor_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
             changed |= knob(ui, &spec, &mut c.mix, None, false);
             let spec = Spec::log("SC FREQ", 20.0, 300.0, 90.0, fmt_hz);
             changed |= knob(ui, &spec, &mut c.sidechain_hz, None, !c.sidechain_hpf);
+            gr_meter::row_meter(ui, gr, powered && c.enabled);
         });
         ui.add_space(UNDER_KNOBS_GAP);
         ui.horizontal(|ui| {

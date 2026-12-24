@@ -33,7 +33,7 @@ const UNITS: [(&str, Unit); 12] = [
     ("F38-BCSH", Unit::Bitcrush),
     ("ORB-Rotary", Unit::Rotary),
     ("SATURATION", Unit::Saturation),
-    ("COMPRESSOR", Unit::Compressor),
+    ("ORB-VCA200", Unit::Compressor),
     ("ORB-ClassComp", Unit::ClassComp),
     ("ORB-LIMAX", Unit::Limiter),
     ("ORB-LFO2000", Unit::Lfo),

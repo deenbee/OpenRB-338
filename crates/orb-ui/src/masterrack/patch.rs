@@ -527,7 +527,7 @@ fn unit_name(unit: Unit) -> &'static str {
         Unit::Bitcrush => "Bitcrush",
         Unit::Rotary => "Rotary",
         Unit::Saturation => "Saturation",
-        Unit::Compressor => "Compressor",
+        Unit::Compressor => "ORB-VCA200",
         Unit::ClassComp => "ClassComp",
         Unit::Limiter => "Limiter",
         Unit::Mixer => "Mixer",

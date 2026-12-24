@@ -99,7 +99,7 @@ impl Unit {
             Unit::Bitcrush => "F38-BCSH",
             Unit::Rotary => "ORB-Rotary",
             Unit::Saturation => "SATURATION",
-            Unit::Compressor => "COMPRESSOR",
+            Unit::Compressor => "ORB-VCA200",
             Unit::ClassComp => "ORB-ClassComp",
             Unit::Limiter => "ORB-LIMAX",
             Unit::Mixer => "MIXER",

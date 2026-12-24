@@ -159,8 +159,8 @@ the machines or their effects.
     curve, high- and low-pass filters and Sub Clean (a 20–40 Hz high-pass);
   - stereo width with bass mono, ORB-Vinyl (wow, flutter, crackle, hiss, rumble and four
     cartridges), the F38-BCSH bitcrusher, the ORB-Rotary rotary speaker and tape saturation;
-  - a VCA bus compressor, the ORB-ClassComp compressor (its sidechain can listen to the mix, the
-    808 or the 909) and the ORB-LIMAX true-peak limiter;
+  - the ORB-VCA200 VCA bus compressor, the ORB-ClassComp compressor (its sidechain can listen to
+    the mix, the 808 or the 909) and the ORB-LIMAX true-peak limiter;
   - ORB-LFO2000, two LFOs that move other controls through CV cables;
   - a splitter and a 4-channel mixer, for parallel paths.
 - **Build your own chain:** MODULES opens a column to drag modules from into the rack, with up to

@@ -295,13 +295,15 @@ trim = 0.5
    - *Encendido*: ACTIVE, y DRIVE al pasar por 0 (hasta 0,01 el efecto está apagado), hacen un
      fundido de 10 ms (`OnFade`, 441 muestras, curva `t²(3 − 2t)`) entre seco y húmedo; al
      encender desde apagado del todo la historia y el bloqueo de DC arrancan limpios. El ACTIVE
-     de COMPRESSOR y el de ORB-ClassComp usan el mismo fundido.
+     de ORB-VCA200 y el de ORB-ClassComp usan el mismo fundido.
    - *Costo* por bloque de 32 muestras, medido (`master_rack/moving.rs`): quieto 1,6 µs (antes
      2,4), moviéndose 3,9 µs (antes 2,5; 0,5 % del tiempo real), apagado 0,2 µs (antes 1,0).
-8. **Compresor de bus tipo VCA** (`COMPRESSOR  (VCA BUS)` en la placa, task-266; la perilla de
-   la frecuencia del sidechain es `SC FREQ`): detector en dB, rodilla blanda (0–12 dB), release automático
-   dependiente del programa (valor negativo = auto), sidechain pasa-altos con frecuencia
-   ajustable (20–300 Hz), make-up y mezcla paralela.
+8. **ORB-VCA200, compresor de bus tipo VCA** (`ORB-VCA200  (VCA BUS COMPRESSOR)` en la placa,
+   task-271; las claves siguen siendo `compressor.*`; la perilla de la frecuencia del sidechain
+   es `SC FREQ`; a su derecha, la fila de LEDs GAIN REDUCTION, 1 dB por segmento hasta 15 dB,
+   encendida de derecha a izquierda, `masterrack/gr_meter.rs`): detector en dB, rodilla blanda
+   (0–12 dB), release automático dependiente del programa (valor negativo = auto), sidechain
+   pasa-altos con frecuencia ajustable (20–300 Hz), make-up y mezcla paralela.
 8b. **ORB-ClassComp, compresor estéreo con sidechain** (apagado por defecto;
    `master_rack/classcomp.rs`): INPUT GAIN ±12 dB, THRESHOLD −36–0 dB, SOFT KNEE (rodilla de
    12 dB o dura), RATIO 1:1 a ∞:1 (la perilla marca 1:1, 2:1, 4:1, 16:1 e ∞:1, logarítmica entre
@@ -344,7 +346,7 @@ MASTER OUT, que guarda los `f32`. Da las mismas muestras y medidores, bit a bit,
 fija de main `e4fcb4f`: lo prueba `master_rack/equivalence.rs` contra la copia congelada
 `master_rack/legacy/` (200 escenarios de 3 s y 40 exportaciones). Desde task-269 los
 controles que en la copia congelada chasquean y en el rack ya no (`HELD`: ACTIVE, DRIVE y WARMTH
-de SATURATION, ACTIVE de COMPRESSOR y de ORB-ClassComp, BLEND y MIC DISTANCE de ORB-Rotary)
+de SATURATION, ACTIVE de ORB-VCA200 y de ORB-ClassComp, BLEND y MIC DISTANCE de ORB-Rotary)
 toman una posición al azar por escenario y se quedan quietos; los demás se siguen moviendo.
 
 El PAD de MASTER IN (task-268) resta 10 dB al destino del suavizado del TRIM (una sola

@@ -62,7 +62,7 @@ In the tables, **Default** is the setting of a module you have just added.
 - Fixed: [MASTER IN](#master-in), [ORB-METER 9700](#orb-meter-9700), [MASTER OUT](#master-out)
 - Tone and space: [ORB-EQ1](#orb-eq1), [STEREO](#stereo), [ORB-Vinyl](#orb-vinyl),
   [F38-BCSH](#f38-bcsh), [ORB-Rotary](#orb-rotary), [SATURATION](#saturation)
-- Level: [COMPRESSOR](#compressor), [ORB-ClassComp](#orb-classcomp), [ORB-LIMAX](#orb-limax)
+- Level: [ORB-VCA200](#orb-vca200), [ORB-ClassComp](#orb-classcomp), [ORB-LIMAX](#orb-limax)
 - Routing and movement: [ORB-LFO2000](#orb-lfo2000), [SPLITTER](#splitter), [MIXER](#mixer)
 
 ### MASTER IN
@@ -249,13 +249,16 @@ without making the song louder.
 - **Uses:** a little DRIVE to thicken the drums; MIX low with DRIVE high for dirt that stays
   clear.
 
-### COMPRESSOR
+### ORB-VCA200
 
-The plate reads COMPRESSOR (VCA BUS). It evens out the level and glues the mix together.
+The plate reads ORB-VCA200 (VCA BUS COMPRESSOR). It evens out the level and glues the mix
+together. Beside SC FREQ, the GAIN REDUCTION row of lights shows how much it turns the level
+down: 1 dB a light, from the right to the left, up to 15 dB. It is dark with ACTIVE off or the
+rack in bypass.
 
 <p align="center">
   <img src="compressors.webp" width="720"
-    alt="The COMPRESSOR (VCA BUS) and, under it, ORB-ClassComp with its sidechain buttons">
+    alt="ORB-VCA200 with its gain reduction lights and, under it, ORB-ClassComp">
 </p>
 
 | Control | Jack on the back | Range | Default | What it does |

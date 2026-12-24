@@ -5,15 +5,12 @@
 //! machine is the key; HPF, the key filter; SOLO, listen to the key), ATTACK, RELEASE with
 //! ADAPT RELEASE, and OUTPUT GAIN, the sections parted by engraved lines.
 
-use eframe::egui::{
-    Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
-};
+use eframe::egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use orb_engine::master_rack::{CLASSCOMP_KEY_HZ, CLASSCOMP_RATIO_INF, KeySource};
 
 use super::{
-    AMBER, CELL, CREAM, GREEN, KNOB_SIZE, LABEL, MasterRack, PLATE_EDGE, PLATE_LIGHT, Spec,
-    UNDER_KNOBS_GAP, WELL, choice, fmt_db, fmt_ms, knob, led_switch, led_switch_tip, numbered,
-    unit,
+    AMBER, CELL, CREAM, KNOB_SIZE, LABEL, MasterRack, PLATE_LIGHT, Spec, UNDER_KNOBS_GAP, choice,
+    fmt_db, fmt_ms, gr_meter, knob, led_switch, led_switch_tip, numbered, unit,
 };
 
 /// The unit's title (the front's and the screws').
@@ -110,29 +107,8 @@ fn gain_meter(ui: &mut Ui, gr_db: f32, on: bool) {
     let (cell, _) = ui.allocate_exact_size(vec2(66.0, CELL.y), Sense::hover());
     let well = Rect::from_min_size(cell.min + vec2(6.0, 8.0), vec2(20.0, 64.0));
     let p = ui.painter();
-    p.rect_filled(well, 2.0, WELL);
-    p.rect_stroke(well, 2.0, Stroke::new(1.0, PLATE_EDGE), StrokeKind::Inside);
+    gr_meter::leds(p, well, gr_meter::Run::Down, SEGMENTS, 2.0, gr_db, on);
     let inner = well.shrink(3.0);
-    let seg_h = inner.height() / SEGMENTS as f32;
-    let gr = if on { gr_db.max(0.0) } else { 0.0 };
-    for i in 0..SEGMENTS {
-        // segment i stands for 2 dB of reduction, from the top
-        let lit = gr > i as f32 * 2.0 + 0.5;
-        let y = inner.top() + i as f32 * seg_h;
-        let seg = Rect::from_min_size(
-            pos2(inner.left(), y + 0.5),
-            vec2(inner.width(), seg_h - 1.5),
-        );
-        p.rect_filled(
-            seg,
-            0.5,
-            if lit {
-                GREEN
-            } else {
-                GREEN.gamma_multiply(0.14)
-            },
-        );
-    }
     for db in MARKS {
         let y = inner.top() + db / 20.0 * inner.height();
         p.text(
