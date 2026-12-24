@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-12-22T00:52:33Z'
-updated_date: '2026-12-22T23:42:03Z'
+updated_date: '2026-12-24T23:29:18Z'
 labels:
   - engine
   - tests
@@ -65,3 +65,9 @@ before an export (sections 2.4 and 10).
 - [ ] #11 Without a clock (export) the module of 40 ms per slice is not stopped
 - [ ] #12 The meters tell a guard stop from the module's own fault
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The user, 2026-12-24: task-275 (a fixed module for each machine) comes before the kit. Start this after it, since it adds fixed modules, audio outputs and keys to the rack.
+<!-- SECTION:NOTES:END -->
