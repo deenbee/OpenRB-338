@@ -168,6 +168,7 @@ format = "OpenRB-F38 Master Rack"
 version = 3
 active = true                      # false: el rack se guardó en bypass (task-220)
 input_trim_db = 0.0                # MASTER IN
+input_pad = false                  # MASTER IN: PAD (task-268); sin la clave, apagado
 rack = ["lfo", "sub_clean", "eq", "splitter", "vinyl", "eq#2", "mixer", "limiter"]
 
 [eq]                               # instancia #1: la tabla de la versión 2
@@ -346,6 +347,10 @@ controles que en la copia congelada chasquean y en el rack ya no (`HELD`: ACTIVE
 de SATURATION, ACTIVE de COMPRESSOR y de ORB-ClassComp, BLEND y MIC DISTANCE de ORB-Rotary)
 toman una posición al azar por escenario y se quedan quietos; los demás se siguen moviendo.
 
+El PAD de MASTER IN (task-268) resta 10 dB al destino del suavizado del TRIM (una sola
+ganancia, antes del medidor IN y sin tocar las salidas KEY): conmutarlo suena como un salto del
+TRIM de 10 dB, sin clic, y apagado no cambia ningún bit.
+
 Los niveles y mezclas del rack (TRIM, MIX, MAKE-UP y similares) se suavizan por muestra, sin
 clics; también BLEND y MIC DISTANCE de ORB-Rotary desde task-269. **No todos los controles están
 suavizados**: las bandas de ORB-EQ1 (GAIN, FREQ y Q), sus cortes e interruptores, los
@@ -477,16 +482,18 @@ los cuatro bancos, `apply_cv` y `Param` sobre un banco, sin cambios).
 - Al leer, `eq#1.band3.freq` es `eq.band3.freq`; al escribir siempre sale `eq.band3.freq`.
 - El número es **un dígito**, de 1 a 4: `eq#0.x`, `eq#5.x`, `eq#02.x`, una unidad que no es la
   del control (`vinyl#2.band3.freq`) o un control que no existe se rechazan (`None`).
-- `input.trim_db` es de MASTER IN (task-212, opción A) y tiene **una sola instancia**
-  (`Unit::copies` = 1): `input#2.trim_db` no existe, y el campo `input_trim_db` de los bancos
-  2 a 4 no lo usa nadie. Todas las demás unidades tienen 4 (`Unit::copies` = `MAX_COPIES`).
+- `input.trim_db` e `input.pad` (task-268) son de MASTER IN (task-212, opción A) y tienen **una
+  sola instancia** (`Unit::copies` = 1): `input#2.trim_db` no existe, y los campos
+  `input_trim_db` e `input_pad` de los bancos 2 a 4 no los usa nadie. Todas las demás unidades
+  tienen 4 (`Unit::copies` = `MAX_COPIES`).
 - `params::refs()` da cada control de cada instancia (#1 primero, en el orden de la tabla:
-  4 × 138 − 3 = 549 claves) y `params::refs_of(unidad, inst)` los de una instancia.
+  4 × 139 − 6 = 550 claves) y `params::refs_of(unidad, inst)` los de una instancia.
 - Los tests (`master_rack/params/tests.rs`): `instance_keys_print_and_parse` (imprimir, leer,
   `#1`, los rechazos) y `every_control_of_every_instance_has_a_key_and_reaches_its_bank`, el
   test de cobertura extendido: cada clave de cada instancia es única y se lee de vuelta, las de
   #1 son las congeladas, y los controles de la instancia `n` escriben solo el banco `n` y
-  alcanzan cada campo de ese banco salvo las exclusiones (y `input_trim_db` fuera del banco 1).
+  alcanzan cada campo de ese banco salvo las exclusiones (y `input_trim_db` e `input_pad` fuera
+  del banco 1).
 
 Las salidas de CV también llevan instancia (`CvSource`, 3c y `docs/modular_rack.md` 7.3):
 `lfo1.out1` para ORB-LFO2000 #1, `lfo#2.lfo1.out1`, `lfo#2.sum` para la #2.
@@ -661,9 +668,9 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   a 1x en la ventana normal). Lo de antes (rejillas, ventanas, nombre, luz BYPASS, etiqueta y
   jacks de audio) queda en la parte de arriba, de al menos 100 puntos (78 en las placas chicas:
   MASTER IN, STEREO, Splitter y MASTER OUT; el Mixer, con sus ocho controles, tiene 150,
-  `plate.rs`). **MASTER IN** (task-265) no tiene franja: su único jack (TRIM) y su perilla de
-  trim van en la fila de los jacks de audio, a la izquierda de `AUDIO IN`, bajo `CV INPUT`
-  (`patch::row_input_pos`), y la placa mide 78 puntos.
+  `plate.rs`). **MASTER IN** (task-265) no tiene franja: sus jacks (TRIM y PAD, task-268), cada
+  uno con su perilla de trim, van en la fila de los jacks de audio, a la izquierda de `AUDIO IN`,
+  en un hueco común bajo `CV INPUT` (`patch::row_input_pos`), y la placa mide 78 puntos.
 - **Ventiladores** (task-262). ORB-EQ1 y ORB-Vinyl tienen un ventilador cada uno a la
   izquierda (ORB-Vinyl lo tiene en lugar de las rejillas), del tamaño que da la altura de la
   placa (80 a 170 puntos, así que el de ORB-Vinyl sale más chico que el del EQ). Gira mientras
@@ -881,7 +888,7 @@ de pantalla, no al de 1x estirado (task-209):
 Las placas por dentro: cabecera (POWER, presets, `Load/Save .rbr`), medidores, MASTER IN (una
 fila: título, TRIM, un deslizante horizontal como el LEVEL de F38-BCSH, del 30 % del ancho de la
 placa, con la marca de 0 dB, y el valor a su lado; con un cable de CV, una marca turquesa bajo la
-ranura; task-265),
+ranura; task-265; en la punta derecha el interruptor PAD -10 dB, como los ACTIVE, task-268),
 STEREO (WIDTH, BASS MONO y su FREQ), ORB-EQ1 (SUB CLEAN con su LED y CUTOFF; gráfico de respuesta con un punto arrastrable por banda: horizontal =
 frecuencia, vertical = ganancia, doble clic = ganancia 0; panel de la banda elegida con GAIN /
 FREQ / Q (doble clic en FREQ o Q: el valor por defecto de esa banda, task-266) y

@@ -4442,10 +4442,10 @@ mod tests {
                 }
                 eprintln!("{run}: {checked} sides checked, {skipped} skipped");
                 // every part is drawn and every side checked, none skipped: the front's 63
-                // knobs (MASTER IN's trim is a slider) and the back's 130 (its trims), the 14
+                // knobs (MASTER IN's trim is a slider) and the back's 131 (its trims), the 14
                 // plates and the 2 wood sides, two sides each
                 let want = match what {
-                    "knob" if flipped => 260,
+                    "knob" if flipped => 262,
                     "knob" => 126,
                     "wood" => 4,
                     _ => 28,

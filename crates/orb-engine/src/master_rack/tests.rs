@@ -2063,3 +2063,55 @@ fn the_meters_carry_the_lfos_and_the_modulated_controls() {
     assert!(rack.meters.cv.iter().all(Option::is_none));
     assert_eq!(rack.meters.lfo[1], 1.0);
 }
+
+/// task-268: PAD takes 10 dB off the mix at any TRIM, before the IN meter.
+#[test]
+fn the_pad_takes_10_db_off_the_mix_at_any_trim() {
+    let orig = sine(0.3, 200.0, 0.0, 4096);
+    let ten_db = 10.0f64.powf(-10.0 / 20.0);
+    for trim in [-24.0, -12.0, -3.5, 0.0, 3.0] {
+        let render = |pad: bool| {
+            let mut rack = neutral_rack();
+            rack.settings.banks[0].input_trim_db = trim;
+            rack.settings.banks[0].input_pad = pad;
+            let (mut l, mut r) = (orig.clone(), orig.clone());
+            run(&mut rack, &mut l, &mut r);
+            (l, r, rack.meters.input_peak_l)
+        };
+        let (l, r, peak) = render(false);
+        let (pl, pr, pad_peak) = render(true);
+        for (a, b) in l.iter().chain(&r).zip(pl.iter().chain(&pr)) {
+            let want = *a as f64 * ten_db;
+            // both sides went through f32: two units in the last place
+            let tol = 2.0 * f32::EPSILON as f64 * want.abs();
+            assert!((*b as f64 - want).abs() <= tol, "trim {trim}: {a} {b}");
+        }
+        let got = db(pad_peak as f64 / peak as f64);
+        assert!((got + 10.0).abs() < 1e-5, "trim {trim}: {got} dB");
+    }
+}
+
+/// task-268: the 808 and 909 key outputs are not padded, as they are not trimmed.
+#[test]
+fn the_pad_leaves_the_key_outputs() {
+    let key = sine(0.5, 60.0, 0.0, 4096);
+    let mix = sine(0.3, 200.0, 0.0, 4096);
+    for port in [MASTER_IN_KEY808, MASTER_IN_KEY909] {
+        let render = |pad: bool| {
+            let mut s = neutral_rack().settings;
+            s.banks[0].input_pad = pad;
+            s.patch.disconnect(ModuleRef::MASTER_OUT.input(0));
+            let from = ModuleRef::MASTER_IN.output(port);
+            s.patch
+                .connect(from, ModuleRef::MASTER_OUT.input(0))
+                .unwrap();
+            let mut rack = MasterRack::with_settings(s).unwrap();
+            let (mut l, mut r) = (mix.clone(), mix.clone());
+            rack.process_stereo_keyed(&mut l, &mut r, Some([&key, &key]));
+            l
+        };
+        let (off, on) = (render(false), render(true));
+        assert!(off.iter().any(|&x| x.abs() > 0.4), "the key is heard");
+        assert_eq!(off, on, "port {port}");
+    }
+}

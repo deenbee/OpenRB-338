@@ -563,6 +563,8 @@ pub fn crush_sample(x: f64, levels: f64, sine: bool) -> f64 {
 pub const INPUT_TRIM_MIN_DB: f32 = -24.0;
 /// The top of MASTER IN's TRIM.
 pub const INPUT_TRIM_MAX_DB: f32 = 3.0;
+/// What MASTER IN's PAD takes off the input while it is on, in dB, on top of TRIM (task-268).
+pub const INPUT_PAD_DB: f32 = 10.0;
 
 /// The mixer's channels.
 pub const MIXER_CHANNELS: usize = 4;
@@ -624,6 +626,8 @@ pub struct MasterRackSettings {
     pub active: bool,
     /// Pre-gain / input trim in dB ([`INPUT_TRIM_MIN_DB`] to [`INPUT_TRIM_MAX_DB`]).
     pub input_trim_db: f32,
+    /// MASTER IN's PAD: [`INPUT_PAD_DB`] off the input, on top of the trim. Off by default.
+    pub input_pad: bool,
     pub sub_clean: SubCleanSettings,
     pub eq: MasterEqSettings,
     pub stereo: StereoSettings,
@@ -649,6 +653,7 @@ impl Default for MasterRackSettings {
             cables: CvPatch::default(),
             active: false, // MUST BE FALSE BY DEFAULT FOR ALL RBS FILES
             input_trim_db: 0.0,
+            input_pad: false,
             sub_clean: SubCleanSettings::default(),
             eq: MasterEqSettings::default(),
             stereo: StereoSettings::default(),

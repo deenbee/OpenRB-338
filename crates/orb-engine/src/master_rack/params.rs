@@ -107,7 +107,8 @@ impl Unit {
     }
 
     /// How many instances its controls have (docs/modular_rack.md 7.2): one for INPUT, whose
-    /// trim is MASTER IN's (task-212), [`MAX_COPIES`] for the units of the movable modules.
+    /// TRIM and PAD are MASTER IN's (task-212), [`MAX_COPIES`] for the units of the movable
+    /// modules.
     pub fn copies(self) -> usize {
         match self {
             Unit::Input => 1,
@@ -1496,6 +1497,8 @@ static PARAMS: &[Param] = &[
         Linear,
         mixer.ch[3].pan
     ),
+    // MASTER IN's PAD (task-268): added last, so the keys before it keep their places
+    switch!("input.pad", Input, "PAD", input_pad),
 ];
 
 #[cfg(test)]

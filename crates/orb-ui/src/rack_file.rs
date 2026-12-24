@@ -245,6 +245,8 @@ pub fn to_text_rack(settings: &RackSettings, trims: &RackCvTrims) -> String {
     root.insert("active".into(), Value::Boolean(settings.active));
     let mut w = Writer(root);
     w.num("input_trim_db", settings.banks[0].input_trim_db);
+    // a file without the key has PAD off (task-268)
+    w.flag("input_pad", settings.banks[0].input_pad);
     let (rack, audio) = patch_to_values(&settings.patch);
     w.0.insert("rack".into(), rack);
     w.0.insert("audio".into(), audio);
@@ -358,10 +360,13 @@ pub fn from_text_rack(text: &str) -> Result<(RackSettings, RackCvTrims, CableRep
     for inst in 0..MAX_COPIES {
         // the file's tables of this instance, under the unit keys the bank reader knows
         let mut src = Table::new();
-        if inst == 0
-            && let Some(v) = root.get("input_trim_db")
-        {
-            src.insert("input_trim_db".into(), v.clone());
+        if inst == 0 {
+            // MASTER IN's keys, at the top of the file
+            for key in ["input_trim_db", "input_pad"] {
+                if let Some(v) = root.get(key) {
+                    src.insert(key.into(), v.clone());
+                }
+            }
         }
         for kind in ModuleKind::MOVABLE {
             let m = ModuleRef::new(kind, inst as u8);
@@ -387,8 +392,8 @@ pub fn from_text_rack(text: &str) -> Result<(RackSettings, RackCvTrims, CableRep
     Ok((rack, trims, report))
 }
 
-/// One instance's settings from its tables (`src` holds them by unit key; `input_trim_db` for
-/// instance #1), over the defaults.
+/// One instance's settings from its tables (`src` holds them by unit key; `input_trim_db` and
+/// `input_pad` for instance #1), over the defaults.
 fn read_bank(root: &Table, version: i64) -> Result<MasterRackSettings, String> {
     let mut s = MasterRackSettings {
         active: false,
@@ -397,6 +402,7 @@ fn read_bank(root: &Table, version: i64) -> Result<MasterRackSettings, String> {
     let r = Reader(Some(root));
     let (lo, hi) = (INPUT_TRIM_MIN_DB, INPUT_TRIM_MAX_DB);
     r.num("input_trim_db", &mut s.input_trim_db, lo, hi);
+    r.flag("input_pad", &mut s.input_pad);
 
     let eq = r.sub("eq");
     // SUB CLEAN, the EQ's input stage (version 4; older files are migrated to it)
@@ -1077,6 +1083,7 @@ mod tests {
         let mut s = MasterRackSettings {
             active: true,
             input_trim_db: -1.5,
+            input_pad: true,
             ..Default::default()
         };
         s.sub_clean.cutoff_hz = 30.0;
@@ -1447,6 +1454,22 @@ mod tests {
         );
         assert_eq!(s.compressor.ratio, 1.0);
         assert_eq!(s.compressor.release_ms, 10.0);
+    }
+
+    /// task-268: PAD is written and read back; a file without the key has it off.
+    #[test]
+    fn the_pad_goes_around_and_a_file_without_it_has_it_off() {
+        let mut s = default_rack();
+        assert!(!s.banks[0].input_pad);
+        for on in [true, false] {
+            s.banks[0].input_pad = on;
+            let text = to_text_rack(&s, &RackCvTrims::default());
+            assert!(text.contains(&format!("input_pad = {on}\n")), "{text}");
+            let (back, _, _) = from_text_rack(&text).unwrap();
+            assert_eq!(back.banks[0].input_pad, on);
+        }
+        let old = "format = \"OpenRB-F38 Master Rack\"\nversion = 1\ninput_trim_db = -2\n";
+        assert!(!from_text(old).unwrap().input_pad);
     }
 
     /// task-265: TRIM is -24 to +3 dB. An older file's value above +3 (it went to +12) loads

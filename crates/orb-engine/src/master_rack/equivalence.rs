@@ -90,13 +90,16 @@ fn id(key: &str) -> ParamId {
     ParamId::from_key(key).unwrap_or_else(|| panic!("no control {key}"))
 }
 
-/// The controls the frozen copy has: all but the mixer's (task-213), which is not in the
-/// default patch. Leaving them out keeps the scenarios those of task-203.
+/// Whether the frozen copy has the control: not the mixer's (task-213), which is not in the
+/// default patch, nor MASTER IN's PAD (task-268), which is off by default.
+fn in_frozen(p: &params::Param) -> bool {
+    p.unit != params::Unit::Mixer && p.key != "input.pad"
+}
+
+/// The controls the frozen copy has ([`in_frozen`]). Leaving the others out keeps the
+/// scenarios those of task-203.
 fn frozen_params() -> Vec<&'static params::Param> {
-    params::params()
-        .iter()
-        .filter(|p| p.unit != params::Unit::Mixer)
-        .collect()
+    params::params().iter().filter(|p| in_frozen(p)).collect()
 }
 
 /// The controls whose moves click in the frozen copy and glide or fade in the live rack since
@@ -120,7 +123,7 @@ fn plug_random(s: &mut MasterRackSettings, rng: &mut Rng) {
         id(DELAY_SWITCH_KEYS[rng.below(3)])
     } else {
         let all: Vec<ParamId> = params::ids()
-            .filter(|id| id.param().unit != params::Unit::Mixer && !HELD.contains(&id.key()))
+            .filter(|id| in_frozen(id.param()) && !HELD.contains(&id.key()))
             .collect();
         all[rng.below(all.len())]
     };
@@ -170,8 +173,8 @@ fn mutate(s: &mut MasterRackSettings, rng: &mut Rng) {
 }
 
 /// The frozen copy's settings for `s`, through the registry's keys (bank 1 and its cables);
-/// both `Debug` forms must be equal, but for the mixer's settings, which the frozen copy has
-/// not.
+/// both `Debug` forms must be equal, but for the mixer's settings and the PAD, which the frozen
+/// copy has not.
 fn to_legacy(s: &MasterRackSettings) -> old::MasterRackSettings {
     let mut o = old::MasterRackSettings {
         active: s.active,
@@ -193,8 +196,11 @@ fn to_legacy(s: &MasterRackSettings) -> old::MasterRackSettings {
             .unwrap();
     }
     let mixer = format!(", mixer: {:?}", s.mixer);
+    let pad = format!(", input_pad: {:?}", s.input_pad);
     assert_eq!(
-        format!("{s:?}").replacen(&mixer, "", 1),
+        format!("{s:?}")
+            .replacen(&mixer, "", 1)
+            .replacen(&pad, "", 1),
         format!("{o:?}"),
         "settings conversion"
     );

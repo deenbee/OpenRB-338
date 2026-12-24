@@ -41,9 +41,9 @@ free ports.
 - **Audio cables:** drag from jack to jack. One cable per port; a cable that would make a loop is
   refused (the jack shows a red ring). Right-click a jack > Disconnect.
 - **CV cables** (thinner) let ORB-LFO2000 turn other controls. Drag from one of its outputs to a
-  jack in a module's CV INPUT strip (MASTER IN has no strip: its TRIM jack is beside its AUDIO
-  IN). Every control of a module has such a jack, under its own short label (the "Jack on the
-  back" column below). Each jack has a trim knob, -100 to +100 %
+  jack in a module's CV INPUT strip (MASTER IN has no strip: its TRIM and PAD jacks are beside
+  its AUDIO IN). Every control of a module has such a jack, under its own short label (the "Jack on
+  the back" column below). Each jack has a trim knob, -100 to +100 %
   (+50 % at first): how far the signal moves the control, and in which direction. A switch flips
   while the signal is strong enough; a selector steps through its positions.
 
@@ -65,15 +65,18 @@ In the tables, **Default** is the setting of a module you have just added.
 
 ### MASTER IN
 
-Where ReBirth's mix enters the rack. Fixed at the top; its TRIM is a horizontal slider.
+Where ReBirth's mix enters the rack. Fixed at the top; its TRIM is a horizontal slider, and the PAD
+switch is at the right end of the plate.
 
 | Control | Jack on the back | Range | Default | What it does |
 |---|---|---|---|---|
 | TRIM | TRIM | -24 dB to +3 dB | 0 dB | Turns the level going into the rack down or up. |
+| PAD -10 dB | PAD | off, on | off | Takes a further 10 dB off the level going into the rack, on top of TRIM. |
 
-- **Audio:** MIX OUT (the song, after TRIM), 808 KEY OUT and 909 KEY OUT (each drum machine's
-  channel alone, not trimmed).
-- **Use:** turn TRIM down if the rest of the rack is hit too hard; patch 808 KEY OUT into a module
+- **Audio:** MIX OUT (the song, after TRIM and PAD), 808 KEY OUT and 909 KEY OUT (each drum
+  machine's channel alone, neither trimmed nor padded).
+- **Use:** turn TRIM down, or switch PAD on, if the rest of the rack is hit too hard; PAD keeps
+  TRIM where it is, so switching it off brings the level back. Patch 808 KEY OUT into a module
   to treat the 808 on its own, in parallel with the mix.
 
 ### ORB-METER 9700

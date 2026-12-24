@@ -346,6 +346,31 @@ fn a_modulated_saturation_does_not_depend_on_the_calls() {
     assert_eq!(render(1024), render(333));
 }
 
+/// task-268: PAD switched by hand or by a cable is as TRIM jumping by the same 10 dB: the
+/// corner of the gain's 10 ms glide, no step.
+#[test]
+fn the_pad_does_not_click() {
+    let pad = id("input.pad").param();
+    let trim = id("input.trim_db").param();
+    let at = |db: f64| trim.to_norm(db);
+    for (name, sig) in [("tone", tone()), ("mix", bass_mix())] {
+        let base = only(Unit::Input);
+        let quiet = still_worst(&sig, &base, pad, 0.0, 1.0);
+        let knob = jumps(&sig, &base, trim, (at(0.0), at(-10.0)));
+        for (what, got) in [
+            ("jumps", jumps(&sig, &base, pad, (0.0, 1.0))),
+            ("cable", cabled(&sig, &base, "input.pad", (0.0, 0.0))),
+        ] {
+            println!("{name:5} PAD {what} still {quiet:.6} moving {got:.6}, TRIM {knob:.6}");
+            assert!(
+                got <= 1.05 * knob.max(quiet),
+                "{name} {what}: {got}, TRIM {knob}"
+            );
+            assert!(got <= quiet + 0.001, "{name} {what}: {got}, still {quiet}");
+        }
+    }
+}
+
 /// What a move may add to the second difference: -70 dB of full scale.
 const CLICK: f64 = 0.0003;
 

@@ -329,7 +329,8 @@ jacks de CV). Cómo se usa: `docs/master_rack.md` secciones 3d y 5.
 - **MASTER IN** [U]: lo que sale de ReBirth. Salidas: `mix` (la mezcla por el INPUT TRIM, que
   está aquí por la decisión task-212, 1.2), `key808` y `key909` (los buses de los canales
   del TR-808 y del TR-909 que hoy llegan a `process_stereo_keyed` como `key`, sin trim). Su trim es
-  `input.trim_db` del banco 1.
+  `input.trim_db` del banco 1. El PAD (task-268, `input.pad`, apagado por defecto) resta otros
+  10 dB a `mix`, no a `key808` ni `key909`.
 - **METERS** [U fijo; D qué mide]: IN = la salida `mix` de MASTER IN (después del trim, como
   hoy `input_peak_*`); OUT, RMS, LUFS y correlación = la entrada de MASTER OUT (como hoy después
   del limitador). Sin puertos de audio.
@@ -735,10 +736,10 @@ instancia) no cuesta nada más que su tamaño (unos cientos de bytes por banco).
   control. `docs/master_rack.md` 3b tiene la lista de lo que se rechaza.
 - `params::refs()` y `params::refs_of(unit, inst)` recorren las instancias; el test de
   cobertura (`every_control_of_every_instance_has_a_key_and_reaches_its_bank`) prueba cada
-  control de cada instancia: 549 claves únicas que se leen de vuelta, las 138 de #1 las de
+  control de cada instancia: 550 claves únicas que se leen de vuelta, las 139 de #1 las de
   `FROZEN_KEYS`, y que los controles de la instancia `n` escriben solo el banco `n` y alcanzan
-  todos sus campos (salvo `NOT_CV_TARGETS`, y `input_trim_db` fuera del banco 1, que no lee
-  nadie: MASTER IN lee el banco 1).
+  todos sus campos (salvo `NOT_CV_TARGETS`, y `input_trim_db` e `input_pad` fuera del banco 1,
+  que no lee nadie: MASTER IN lee el banco 1).
 
 ### 7.3 CV por instancia [D]
 
@@ -1001,7 +1002,8 @@ código vivo** (sus propias copias de los ayudantes y su propio tipo de ajustes)
 conversión de `RackSettings` (banco 1 y cables de la instancia 1) a sus ajustes. Única excepción
 (task-265): el rango de `input.trim_db` en el registro de la copia es el del código vivo (-24 a
 +3 dB, antes ±12), para que un escenario ponga el mismo TRIM en los dos lados; el procesamiento de
-la copia no cambió.
+la copia no cambió. Los controles que la copia no tiene (los del mixer y `input.pad`, task-268)
+quedan fuera de los escenarios, en su posición por defecto.
 
 **Por qué una copia y no renders capturados antes.** Hashes capturados (como hace
 `the_rack_without_cables_sounds_as_before_cv`) cubren solo los casos elegidos ese día. Con el

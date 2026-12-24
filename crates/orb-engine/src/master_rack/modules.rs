@@ -155,7 +155,8 @@ pub fn smooth_k() -> f64 {
 // ---------------------------------------------------------------------------------------------
 // Fixed modules
 
-/// MASTER IN: the ReBirth mix through the INPUT TRIM (task-212), and the IN meter after it.
+/// MASTER IN: the ReBirth mix through the INPUT TRIM (task-212) and the PAD (task-268), and
+/// the IN meter after them.
 #[derive(Debug, Clone, Default)]
 pub struct MasterInModule {
     sm_trim: Smooth,
@@ -178,7 +179,9 @@ impl MasterInModule {
         out: &mut StereoBuf,
         peak: &mut [f32; 2],
     ) {
-        let trim_t = 10.0f64.powf(bank.input_trim_db as f64 / 20.0);
+        // one gain for both, so the PAD glides as TRIM does; off, it takes exactly 0 dB
+        let pad_db = if bank.input_pad { INPUT_PAD_DB } else { 0.0 };
+        let trim_t = 10.0f64.powf((bank.input_trim_db as f64 - pad_db as f64) / 20.0);
         if !self.primed {
             self.sm_trim.cur = trim_t;
             self.primed = true;

@@ -676,7 +676,7 @@ pub(super) fn strip_height(n: usize, width: f32) -> f32 {
     STRIP_HEAD + rows as f32 * ROW_H + STRIP_FOOT
 }
 
-/// The CV inputs in the strip of `plate`: all of them, but none on MASTER IN, whose one is in
+/// The CV inputs in the strip of `plate`: all of them, but none on MASTER IN, whose two are in
 /// the audio jacks' row ([`row_input_pos`]).
 fn strip_count(plate: Plate) -> usize {
     match plate {
@@ -712,22 +712,27 @@ fn input_pos(strip: Rect, k: usize) -> Pos2 {
     )
 }
 
-/// How far left of the middle of the AUDIO IN jacks the middle of MASTER IN's CV input is, the
-/// jack and its trim pot [`TRIM_DX`] apart around it.
+/// How far left of the middle of the AUDIO IN jacks the middle of MASTER IN's last CV input is,
+/// the jack and its trim pot [`TRIM_DX`] apart around it.
 const ROW_CELL_DX: f32 = 62.0;
+/// The width of each of MASTER IN's CV inputs in the audio jacks' row.
+const ROW_CELL_W: f32 = 48.0;
 
-/// Where MASTER IN's CV input jack is on its plate's upper part `upper`: in the audio jacks'
-/// row, at the left of AUDIO IN.
-fn row_input_pos(upper: Rect) -> Pos2 {
+/// Where the jack of MASTER IN's `k`-th CV input of `n` is on its plate's upper part `upper`:
+/// in the audio jacks' row, side by side at the left of AUDIO IN.
+fn row_input_pos(upper: Rect, k: usize, n: usize) -> Pos2 {
+    let after = (n - 1 - k) as f32 * ROW_CELL_W;
     pos2(
-        upper.left() + upper.width() * back::IN_X - ROW_CELL_DX - TRIM_DX / 2.0,
+        upper.left() + upper.width() * back::IN_X - ROW_CELL_DX - after - TRIM_DX / 2.0,
         upper.center().y + 6.0,
     )
 }
 
-/// The heading and the recess of MASTER IN's CV input, its jack at `c`.
-fn row_input_art(p: &Painter, c: Pos2) {
-    let mid = c + vec2(TRIM_DX / 2.0, 0.0);
+/// The heading and the recess of MASTER IN's `n` CV inputs.
+fn row_input_art(p: &Painter, upper: Rect, n: usize) {
+    let first = row_input_pos(upper, 0, n);
+    let last = row_input_pos(upper, n - 1, n);
+    let mid = first.lerp(last, 0.5) + vec2(TRIM_DX / 2.0, 0.0);
     p.text(
         mid - vec2(0.0, 22.0),
         Align2::CENTER_BOTTOM,
@@ -735,7 +740,8 @@ fn row_input_art(p: &Painter, c: Pos2) {
         FontId::proportional(8.0),
         CREAM,
     );
-    let well = Rect::from_center_size(mid + vec2(0.0, 2.0), vec2(48.0, 40.0));
+    let width = n as f32 * ROW_CELL_W;
+    let well = Rect::from_center_size(mid + vec2(0.0, 2.0), vec2(width, 40.0));
     p.rect_stroke(well, 3.0, Stroke::new(1.0, PLATE_EDGE), StrokeKind::Inside);
 }
 
@@ -894,13 +900,13 @@ pub(super) fn jacks_ui(
         let strip = strip_rect(plate, r);
         let in_row = plate == Plate::MasterIn;
         if in_row {
-            row_input_art(&p, row_input_pos(upper_rect(plate, r)));
+            row_input_art(&p, upper_rect(plate, r), inputs.len());
         } else {
             strip_art(&p, strip, "CV INPUT");
         }
         for (k, &id) in inputs.iter().enumerate() {
             let c = if in_row {
-                row_input_pos(upper_rect(plate, r))
+                row_input_pos(upper_rect(plate, r), k, inputs.len())
             } else {
                 input_pos(strip, k)
             };
@@ -1264,7 +1270,7 @@ mod tests {
         for p in [Plate::Header, Plate::Meters, Plate::MasterOut] {
             assert!(plate_inputs(p).is_empty());
         }
-        assert_eq!(plate_inputs(Plate::MasterIn).len(), 1);
+        assert_eq!(plate_inputs(Plate::MasterIn).len(), 2);
         assert_eq!(plate_inputs(module(ModuleKind::Lfo, 0)).len(), 19);
         assert_eq!(lfo_inst(module(ModuleKind::Lfo, 2)), Some(2));
         assert_eq!(lfo_inst(module(ModuleKind::Eq, 0)), None);

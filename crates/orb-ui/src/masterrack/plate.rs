@@ -4,7 +4,7 @@
 //! both whatever the patch. A module's plate is its kind's with its instance: the bank it
 //! edits, the meters it shows and the `#2` of its name.
 
-use eframe::egui::{Align2, FontId, RichText, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, FontId, RichText, Sense, Stroke, Ui, pos2, vec2};
 use orb_engine::master_rack::params::Unit;
 use orb_engine::master_rack::{
     INPUT_TRIM_MAX_DB, INPUT_TRIM_MIN_DB, MIXER_MAX_DB, MIXER_OFF_DB, ModuleKind, ModuleRef,
@@ -13,8 +13,9 @@ use orb_engine::master_rack::{
 
 use super::{
     AMBER, CELL, CREAM, LABEL, MasterRack, PLATE_EDGE, Spec, bitcrush_unit, classcomp,
-    compressor_unit, eq_unit, fmt_db, fmt_hz, header_unit, knob, led_switch, lfo, limiter_unit,
-    meters_unit, rotary, saturation_unit, slider, trim_slider_id, unit, unit_row, vinyl_unit,
+    compressor_unit, eq_unit, fmt_db, fmt_hz, header_unit, knob, led_switch, led_switch_tip, lfo,
+    limiter_unit, meters_unit, rotary, saturation_unit, slider, trim_slider_id, unit, unit_row,
+    vinyl_unit,
 };
 
 /// One plate of the rack. `Module` is a movable module of the patch; the others are fixed.
@@ -207,7 +208,7 @@ pub(super) fn module_front(ui: &mut Ui, rack: &mut MasterRack, m: ModuleRef) -> 
     }
 }
 
-/// MASTER IN: what comes out of ReBirth, through the input trim (task-212).
+/// MASTER IN: what comes out of ReBirth, through the input trim (task-212) and the PAD.
 fn master_in_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     let s = &mut rack.settings.banks[0];
     unit_row(ui, MASTER_IN, |ui| {
@@ -229,9 +230,17 @@ fn master_in_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
             FontId::monospace(10.5),
             AMBER,
         );
-        changed
+        // PAD at the right end of the row, as the ACTIVE switches are (task-268)
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        let pad = ui.with_layout(right, |ui| {
+            led_switch_tip(ui, PAD_LABEL, &mut s.input_pad, PAD_TIP)
+        });
+        changed | pad.inner
     })
 }
+
+const PAD_LABEL: &str = "PAD -10 dB";
+const PAD_TIP: &str = "Takes 10 dB off the level going into the rack, on top of TRIM.";
 
 /// The width of MASTER IN's slider, as a part of the plate's.
 const TRIM_SLIDER_W: f32 = 0.3;

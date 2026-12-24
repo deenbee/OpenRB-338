@@ -1,6 +1,6 @@
 //! MASTER IN as a low plate (task-265): one row with a horizontal TRIM slider on the front, and
-//! its CV input in the audio jacks' row on the back. Real pointer events on the rack as the
-//! window holds it.
+//! its CV inputs in the audio jacks' row on the back, and the PAD switch (task-268). Real
+//! pointer events on the rack as the window holds it.
 
 use eframe::egui::epaint::ClippedShape;
 use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Rect, Shape, Ui, pos2, vec2};
@@ -335,7 +335,11 @@ fn a_modulated_trim_is_marked_under_the_slider() {
 }
 
 fn trim_id() -> egui::Id {
-    let key = ParamRef::from_key("input.trim_db").unwrap().key();
+    cv_trim_id("input.trim_db")
+}
+
+fn cv_trim_id(key: &str) -> egui::Id {
+    let key = ParamRef::from_key(key).unwrap().key();
     egui::Id::unique(("master_rack_cv_trim", key))
 }
 
@@ -343,12 +347,16 @@ fn input() -> Jack {
     Jack::In(ParamRef::from_key("input.trim_db").unwrap())
 }
 
+fn pad_input() -> Jack {
+    Jack::In(ParamRef::from_key("input.pad").unwrap())
+}
+
 fn jack(ctx: &egui::Context, rack: &MasterRack, j: Jack) -> Pos2 {
     to_screen(ctx) * rack.cv.pos(j).expect("the jack is drawn")
 }
 
-/// AC #3: the CV input is in the audio jacks' row, at the left of AUDIO IN and clear of it, of
-/// the vents, the name and the serial sticker, at every skin and zoom.
+/// AC #3: the CV inputs of TRIM and PAD are in the audio jacks' row, at the left of AUDIO IN and
+/// clear of it, of the vents, the name and the serial sticker, at every skin and zoom.
 #[test]
 fn the_back_has_the_cv_input_in_the_jacks_row() {
     let _look = crate::art::LookGuard::take();
@@ -370,21 +378,35 @@ fn the_back_has_the_cv_input_in_the_jacks_row() {
             );
             assert!((at.y - mix_out.y).abs() < 0.5, "{name}: one row");
             assert!((pot.center().y - at.y).abs() < 0.5, "{name}");
-            // the recess around the jack and its pot
-            let well = Rect::from_center_size(at + vec2(8.0, 2.0) * zoom, vec2(48.0, 40.0) * zoom);
+            let pad_at = jack(&ctx, &rack, pad_input());
+            let pad_pot = widget(&ctx, cv_trim_id("input.pad"));
+            assert!((pad_at.y - at.y).abs() < 0.5, "{name}: one row");
+            assert!(
+                (pad_at.x - at.x - 48.0 * zoom).abs() < 0.5,
+                "{name}: beside TRIM"
+            );
+            // the recess around both jacks and their pots
+            let well = Rect::from_center_size(at + vec2(32.0, 2.0) * zoom, vec2(96.0, 40.0) * zoom);
             assert!(full.contains_rect(well), "{name}");
             assert!(well.expand(0.1).contains_rect(pot), "{name}");
+            assert!(well.expand(0.1).contains_rect(pad_pot), "{name}");
             let all = texts(&shapes, full);
             let audio = text(&all, "AUDIO IN");
             assert!(well.right() < audio.center().x - 32.0 * zoom, "{name}");
-            for s in ["CV INPUT", "TRIM"] {
+            for (s, x) in [
+                ("CV INPUT", well.center().x),
+                ("TRIM", at.x + 8.0 * zoom),
+                ("PAD", pad_at.x + 8.0 * zoom),
+            ] {
                 let r = text(&all, s);
                 assert!(full.contains_rect(r), "{name} {s}");
-                assert!((r.center().x - well.center().x).abs() < zoom, "{name} {s}");
+                assert!((r.center().x - x).abs() < zoom, "{name} {s}");
             }
             for (t, r) in &all {
-                if t != "CV INPUT" && t != "TRIM" {
-                    let taken = text(&all, "CV INPUT").union(text(&all, "TRIM"));
+                if !["CV INPUT", "TRIM", "PAD"].contains(&t.as_str()) {
+                    let taken = text(&all, "CV INPUT")
+                        .union(text(&all, "TRIM"))
+                        .union(text(&all, "PAD"));
                     assert!(!r.intersects(well.union(taken)), "{name}: over {t}");
                 }
             }
@@ -454,5 +476,85 @@ fn the_cv_input_takes_a_cable_a_trim_and_disconnect() {
             "zoom {zoom}: pulled out"
         );
         assert_eq!(cable(&rack), None, "zoom {zoom}");
+    }
+}
+
+/// The PAD switch's button and its label on the screen (task-268).
+fn pad_button(shapes: &[ClippedShape], inside: Rect, zoom: f32) -> (Rect, Rect) {
+    let label = text(&texts(shapes, inside), "PAD -10 dB");
+    let mut button = None;
+    walk(shapes, &mut |s| {
+        if let Shape::Rect(r) = s
+            && (r.rect.height() - 20.0 * zoom).abs() < 0.5
+            && r.rect.contains(label.center())
+        {
+            button = Some(r.rect);
+        }
+    });
+    (button.expect("the switch's button"), label)
+}
+
+/// task-268: PAD is at the right end of the row, where the other plates have ACTIVE, clear of
+/// the value, and the plate stays 78 points, at every skin and zoom; off at first.
+#[test]
+fn the_pad_is_at_the_right_end_of_the_row() {
+    let _look = crate::art::LookGuard::take();
+    for texture in SKINS {
+        for zoom in ZOOMS {
+            let name = format!("{texture:?} {zoom}");
+            let (ctx, mut rack) = rack(texture, zoom, false);
+            assert!(!rack.settings.banks[0].input_pad);
+            let shapes = frame(&ctx, &mut rack, vec![], Modifiers::default()).1;
+            let full = plate(&ctx, &rack);
+            assert!((full.height() - 78.0 * zoom).abs() < 0.5, "{name}");
+            let (button, label) = pad_button(&shapes, full, zoom);
+            // the frame's margin and stroke
+            let gap = (full.right() - button.right()) / zoom;
+            assert!((16.0..=18.0).contains(&gap), "{name}: {gap}");
+            let value = text(&texts(&shapes, full), "+0.0 dB");
+            assert!(value.right() + 20.0 * zoom < button.left(), "{name}");
+            let slider = widget(&ctx, trim_slider_id());
+            let dy = (label.center().y - slider.center().y).abs();
+            assert!(dy < 3.0 * zoom, "{name}: {dy}");
+            assert!(full.shrink(8.0 * zoom).contains_rect(button), "{name}");
+        }
+    }
+}
+
+/// task-268: a click switches PAD on and off, each a change the app sends to the player; TRIM
+/// stays.
+#[test]
+fn a_click_switches_the_pad() {
+    for zoom in ZOOMS {
+        let (ctx, mut rack) = rack(RackTexture::Off, zoom, false);
+        let shapes = frame(&ctx, &mut rack, vec![], Modifiers::default()).1;
+        let at = pad_button(&shapes, plate(&ctx, &rack), zoom).0.center();
+        let p = PointerButton::Primary;
+        for want in [true, false] {
+            let click = vec![
+                Event::PointerMoved(at),
+                button(at, p, true),
+                button(at, p, false),
+            ];
+            let changed = run(&ctx, &mut rack, click, Modifiers::default());
+            assert!(changed, "zoom {zoom}");
+            assert_eq!(rack.settings.banks[0].input_pad, want, "zoom {zoom}");
+            assert_eq!(rack.settings.banks[0].input_trim_db, 0.0);
+        }
+    }
+}
+
+/// task-268: PAD's CV input takes a cable.
+#[test]
+fn the_pads_cv_input_takes_a_cable() {
+    for zoom in ZOOMS {
+        let (ctx, mut rack) = rack(RackTexture::Off, zoom, true);
+        let from = CvSource::new(0, CvOutput::all().next().unwrap()).unwrap();
+        let out = jack(&ctx, &rack, Jack::Out(from));
+        let to = jack(&ctx, &rack, pad_input());
+        assert!(drag(&ctx, &mut rack, out, to, Modifiers::default()));
+        let id = ParamRef::from_key("input.pad").unwrap();
+        let cable = rack.settings.cv.cable_into(id).map(|c| c.from);
+        assert_eq!(cable, Some(from), "zoom {zoom}");
     }
 }

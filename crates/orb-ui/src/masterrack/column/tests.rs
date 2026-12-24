@@ -1534,8 +1534,8 @@ fn every_jack_of_the_back_is_clear_of_the_rest() {
                     let size = r.rect.size() / zoom;
                     let is = |w: f32, h: f32| (size - vec2(w, h)).length() < 0.5;
                     let stroked = r.stroke.color == super::super::PLATE_EDGE;
-                    // MASTER IN's CV input is no strip but a recess in the audio jacks' row
-                    if p == Plate::MasterIn && stroked && is(48.0, 40.0) {
+                    // MASTER IN's CV inputs are no strip but a recess in the audio jacks' row
+                    if p == Plate::MasterIn && stroked && is(96.0, 40.0) {
                         others.push(r.rect);
                         cv_wells += 1;
                         continue;

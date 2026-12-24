@@ -147,6 +147,7 @@ const FROZEN_KEYS: &[&str] = &[
     "mixer.ch3.pan",
     "mixer.ch4.level_db",
     "mixer.ch4.pan",
+    "input.pad",
 ];
 
 fn id(key: &str) -> ParamId {
@@ -158,6 +159,7 @@ fn varied() -> MasterRackSettings {
     let mut s = MasterRackSettings {
         active: true,
         input_trim_db: -3.5,
+        input_pad: true,
         ..Default::default()
     };
     s.sub_clean = super::super::SubCleanSettings {
@@ -843,7 +845,7 @@ fn every_control_of_every_instance_has_a_key_and_reaches_its_bank() {
     }
     let one = Unit::ALL.iter().filter(|u| u.copies() == 1);
     let single: usize = one.map(|&u| ids_of(u).count()).sum();
-    assert_eq!(single, 1, "only MASTER IN's trim");
+    assert_eq!(single, 2, "only MASTER IN's TRIM and PAD");
     assert_eq!(
         keys.len(),
         MAX_COPIES * params().len() - (MAX_COPIES - 1) * single
@@ -889,7 +891,8 @@ fn every_control_of_every_instance_has_a_key_and_reaches_its_bank() {
             reached.extend(mine);
         }
         for path in all.keys() {
-            let expected = !is_excluded(path) && (inst == 0 || path != "input_trim_db");
+            let master_in = ["input_trim_db", "input_pad"].contains(&path.as_str());
+            let expected = !is_excluded(path) && (inst == 0 || !master_in);
             assert_eq!(reached.contains(path), expected, "bank {inst}: {path}");
         }
     }
