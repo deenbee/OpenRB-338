@@ -449,7 +449,8 @@ fn the_colors_are_saved_in_the_rbr() {
     let read = from_text_colored(&odd).unwrap();
     assert!(read.colors.is_empty());
     assert_eq!(read.settings.cv, s.cv);
-    assert_eq!(read.report, Default::default());
+    // the three odd names are counted (task-221)
+    assert_eq!(read.report.note(), "3 invalid values ignored");
 }
 
 /// AC #4: STORE keeps the colors, and a new rack or a factory preset has none.

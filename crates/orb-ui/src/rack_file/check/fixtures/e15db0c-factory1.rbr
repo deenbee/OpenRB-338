@@ -1,0 +1,95 @@
+# OpenRB-F38 Master Rack preset (.rbr). Edit with care: values are clamped.
+format = "OpenRB-F38 Master Rack"
+input_trim_db = 0.0
+version = 1
+
+[compressor]
+attack_ms = 30.0
+enabled = true
+knee_db = 9.0
+makeup_db = 1.5
+mix = 1.0
+ratio = 2.0
+release_ms = -1.0
+sidechain_hpf = true
+sidechain_hz = 90.0
+threshold_db = -10.0
+
+[eq]
+enabled = true
+output_db = 0.0
+
+[[eq.bands]]
+enabled = true
+freq = 100.0
+gain_db = 2.0
+q = 0.6
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 250.0
+gain_db = 0.0
+q = 1.0
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 1200.0
+gain_db = -0.8
+q = 0.8
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 3000.0
+gain_db = 0.0
+q = 1.0
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 6500.0
+gain_db = 0.0
+q = 1.0
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 10000.0
+gain_db = 2.0
+q = 0.6
+target = "stereo"
+
+[eq.high_cut]
+enabled = false
+freq = 20000.0
+steep = false
+
+[eq.low_cut]
+enabled = false
+freq = 20.0
+steep = false
+
+[limiter]
+boost_db = 1.0
+ceiling_db = -0.1
+enabled = true
+release_ms = 50.0
+true_peak = true
+
+[saturation]
+drive = 3.5
+enabled = true
+mix = 0.5
+warmth = 0.6
+
+[stereo]
+bass_mono = true
+bass_mono_hz = 100.0
+enabled = true
+width = 1.0
+
+[sub_clean]
+cutoff_hz = 25.0
+enabled = true

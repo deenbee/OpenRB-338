@@ -1,0 +1,217 @@
+# OpenRB-F38 Master Rack preset (.rbr). Edit with care: values are clamped.
+active = true
+format = "OpenRB-F38 Master Rack"
+input_pad = false
+input_trim_db = 0.0
+rack = ["lfo", "eq", "stereo", "vinyl", "bitcrush", "rotary", "saturation", "compressor", "classcomp", "limiter"]
+version = 4
+
+[[audio]]
+from = "master_in.mix"
+to = "eq.in"
+
+[[audio]]
+from = "eq.out"
+to = "stereo.in"
+
+[[audio]]
+from = "stereo.out"
+to = "vinyl.in"
+
+[[audio]]
+from = "vinyl.out"
+to = "bitcrush.in"
+
+[[audio]]
+from = "bitcrush.out"
+to = "rotary.in"
+
+[[audio]]
+from = "rotary.out"
+to = "saturation.in"
+
+[[audio]]
+from = "saturation.out"
+to = "compressor.in"
+
+[[audio]]
+from = "compressor.out"
+to = "classcomp.in"
+
+[[audio]]
+from = "classcomp.out"
+to = "limiter.in"
+
+[[audio]]
+from = "limiter.out"
+to = "master_out.in"
+
+[bitcrush]
+bits = 8.0
+enabled = false
+level_db = 0.0
+mix = 0.5
+mode = "bitcrush"
+rate = 0.35
+
+[classcomp]
+adapt_release = false
+attack_ms = 10.0
+enabled = false
+input_db = 0.0
+key = "mix"
+output_db = 0.0
+ratio = 4.0
+release_ms = 200.0
+sidechain = false
+soft_knee = true
+solo = false
+threshold_db = -12.0
+
+[compressor]
+attack_ms = 30.0
+enabled = true
+knee_db = 9.0
+makeup_db = 1.5
+mix = 1.0
+ratio = 2.0
+release_ms = -1.0
+sidechain_hpf = true
+sidechain_hz = 90.0
+threshold_db = -10.0
+
+[eq]
+enabled = true
+output_db = 0.0
+
+[[eq.bands]]
+enabled = true
+freq = 100.0
+gain_db = 2.0
+q = 0.6
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 250.0
+gain_db = 0.0
+q = 1.0
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 1200.0
+gain_db = -0.8
+q = 0.8
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 3000.0
+gain_db = 0.0
+q = 1.0
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 6500.0
+gain_db = 0.0
+q = 1.0
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 10000.0
+gain_db = 2.0
+q = 0.6
+target = "stereo"
+
+[eq.high_cut]
+enabled = false
+freq = 20000.0
+steep = false
+
+[eq.low_cut]
+enabled = false
+freq = 20.0
+steep = false
+
+[eq.sub_clean]
+cutoff_hz = 25.0
+enabled = true
+
+[lfo]
+cross = 0.0
+
+[lfo.lfo1]
+division = 13
+lag = 0.0
+level = 1.0
+on = true
+phase_deg = 0.0
+rate_hz = 1.0
+shuffle = 0.0
+sync = false
+waveform = "sine"
+
+[lfo.lfo2]
+division = 13
+lag = 0.0
+level = 1.0
+on = true
+phase_deg = 0.0
+rate_hz = 1.0
+shuffle = 0.0
+sync = false
+waveform = "sine"
+
+[limiter]
+boost_db = 1.0
+ceiling_db = -0.1
+enabled = true
+release_ms = 50.0
+soft_clip = false
+soft_clip_amount = 0.5
+true_peak = true
+
+[rotary]
+accel = 0.5
+auto_s = 0.0
+blend = 0.5
+crunch = false
+doppler = 0.5
+drive = 0.2
+enabled = false
+fast = false
+fast_trim = 0.0
+mic_distance = 0.4
+mix = 1.0
+slow_trim = 0.0
+stop = false
+volume_db = 0.0
+xover_hz = 800.0
+
+[saturation]
+drive = 3.5
+enabled = true
+mix = 0.5
+warmth = 0.6
+
+[stereo]
+bass_mono = true
+bass_mono_hz = 100.0
+enabled = true
+width = 1.0
+
+[vinyl]
+cartridge = "moving_magnet"
+crackle = 0.4
+density = 0.4
+enabled = false
+flutter = 0.3
+hiss = 0.25
+mix = 1.0
+rpm45 = false
+rumble = 0.2
+wear = 0.2
+wow = 0.35

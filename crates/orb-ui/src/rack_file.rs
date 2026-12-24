@@ -40,10 +40,16 @@
 //! or `[[cv]]` table; the three fixed cables have theirs in `[fixed_cable_colors]`. The reader
 //! takes only the keys it knows, so older apps open such a file and the version stays 4; an
 //! unknown name is the automatic color.
+//!
+//! What a file holds that is not read as it is (a clamped number, a value of the wrong type, an
+//! unknown key or color name) is counted in [`CableReport`] for the status bar (task-221,
+//! `check.rs`).
 
+mod check;
 mod colors;
 mod migrate;
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 pub use colors::{Cable, CableColor, CableColors, FixedCable};
@@ -313,9 +319,17 @@ fn add_colors(cables: &mut Value, colors: impl Iterator<Item = Option<CableColor
 }
 
 /// The colors the file `root` gives to the cables of `rack` (as read from it). The first table
-/// of a cable wins; a color of no cable or of no name we know is left out.
-fn colors_from_root(root: &Table, rack: &RackSettings) -> CableColors {
+/// of a cable wins; a color of no cable or of no name we know is left out. A name we do not
+/// know on a plugged cable is counted in `report`, once per cable; not on an `audio` table of a
+/// file without a `rack` array (`has_rack`), whose cables are not read.
+fn colors_from_root(
+    root: &Table,
+    rack: &RackSettings,
+    has_rack: bool,
+    report: &mut CableReport,
+) -> CableColors {
     let mut colors = CableColors::default();
+    let mut counted = Vec::new();
     for (array, audio) in [("audio", true), ("cv", false)] {
         let Some(Value::Array(items)) = root.get(array) else {
             continue;
@@ -331,10 +345,22 @@ fn colors_from_root(root: &Table, rack: &RackSettings) -> CableColors {
                 let to = key("to").and_then(ParamRef::from_key);
                 from.zip(to).map(|(f, t)| Cable::Cv(f, t))
             };
-            if let Some(cable) = cable.filter(|c| c.plugged(rack))
-                && colors.get(cable).is_none()
-            {
+            let Some(cable) = cable.filter(|c| c.plugged(rack)) else {
+                continue;
+            };
+            if colors.get(cable).is_none() {
                 colors.set(cable, key("color").and_then(CableColor::from_key));
+            }
+            // a CV table whose trim is no number is a dropped cable, counted as one
+            let dropped = !audio
+                && item.get("trim").is_some_and(|t| match t {
+                    Value::Float(f) => f.is_nan(),
+                    Value::Integer(_) => false,
+                    _ => true,
+                });
+            if (has_rack || !audio) && !dropped && !counted.contains(&cable) {
+                counted.push(cable);
+                check::cable_color(item.get("color"), report);
             }
         }
     }
@@ -444,6 +470,8 @@ pub fn from_text_colored(text: &str) -> Result<RackRead, String> {
             }
         }
     }
+    check::skipped(&root, version, &patch, has_rack, &mut report);
+    let clamped = Cell::new(0);
     let mut rack = RackSettings::from_panel(&MasterRackSettings::default());
     // on unless a version 3 file says `active = false` (a song saved in bypass, task-220)
     rack.active = version < 3 || root.get("active").and_then(Value::as_bool).unwrap_or(true);
@@ -470,9 +498,10 @@ pub fn from_text_colored(text: &str) -> Result<RackRead, String> {
         }
         // a bank no module uses keeps the defaults
         if inst == 0 || patch.modules().iter().any(|m| m.inst as usize == inst) {
-            rack.banks[inst] = read_bank(&src, version)?;
+            rack.banks[inst] = read_bank(&src, version, &clamped)?;
         }
     }
+    report.values_clamped += clamped.get();
     let mut trims = RackCvTrims::default();
     if version >= 2 {
         let cv;
@@ -480,7 +509,7 @@ pub fn from_text_colored(text: &str) -> Result<RackRead, String> {
         rack.cv = cv;
         trims = cv_trims_from_value(root.get("cv_trim"), &mut report).with_cables(&rack.cv);
     }
-    let colors = colors_from_root(&root, &rack);
+    let colors = colors_from_root(&root, &rack, has_rack, &mut report);
     Ok(RackRead {
         settings: rack,
         trims,
@@ -490,13 +519,18 @@ pub fn from_text_colored(text: &str) -> Result<RackRead, String> {
 }
 
 /// One instance's settings from its tables (`src` holds them by unit key; `input_trim_db` and
-/// `input_pad` for instance #1), over the defaults.
-fn read_bank(root: &Table, version: i64) -> Result<MasterRackSettings, String> {
+/// `input_pad` for instance #1), over the defaults; the numbers clamped are counted in
+/// `clamped`.
+fn read_bank(
+    root: &Table,
+    version: i64,
+    clamped: &Cell<usize>,
+) -> Result<MasterRackSettings, String> {
     let mut s = MasterRackSettings {
         active: false,
         ..Default::default()
     };
-    let r = Reader(Some(root));
+    let r = Reader(Some(root), clamped);
     let (lo, hi) = (INPUT_TRIM_MIN_DB, INPUT_TRIM_MAX_DB);
     r.num("input_trim_db", &mut s.input_trim_db, lo, hi);
     r.flag("input_pad", &mut s.input_pad);
@@ -520,7 +554,7 @@ fn read_bank(root: &Table, version: i64) -> Result<MasterRackSettings, String> {
     }
     if let Some(Value::Array(bands)) = eq.0.and_then(|t| t.get("bands")) {
         for (band, v) in s.eq.bands.iter_mut().zip(bands).take(EQ_BANDS) {
-            let b = Reader(v.as_table());
+            let b = Reader(v.as_table(), clamped);
             b.flag("enabled", &mut band.enabled);
             b.num("freq", &mut band.freq, 20.0, 20000.0);
             b.num("gain_db", &mut band.gain_db, -12.0, 12.0);
@@ -616,6 +650,10 @@ fn read_bank(root: &Table, version: i64) -> Result<MasterRackSettings, String> {
     if s.compressor.release_ms < 0.0 {
         s.compressor.release_ms = -1.0;
     } else {
+        // the shortest release is 10 ms
+        if s.compressor.release_ms < 10.0 {
+            clamped.set(clamped.get() + 1);
+        }
         s.compressor.release_ms = s.compressor.release_ms.max(10.0);
     }
     c.flag("sidechain_hpf", &mut s.compressor.sidechain_hpf);
@@ -670,7 +708,7 @@ fn read_bank(root: &Table, version: i64) -> Result<MasterRackSettings, String> {
     if version >= 2
         && let Some(t) = r.sub("lfo").0
     {
-        s.lfo = lfo_from_table(Some(t), MasterRackSettings::default().lfo)?;
+        s.lfo = lfo_from_table(Some(t), MasterRackSettings::default().lfo, clamped)?;
     }
     Ok(s)
 }
@@ -684,8 +722,8 @@ pub fn lfo_off() -> LfoUnitSettings {
     unit
 }
 
-/// What reading the `[[cv]]` array did: cables that could not be plugged were dropped, trims
-/// out of range were clamped.
+/// What reading a file changed: what could not be used was dropped or ignored, what was out of
+/// range was clamped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CableReport {
     /// The cables dropped: an unknown output or control key, a trim that is not a number, or
@@ -702,10 +740,17 @@ pub struct CableReport {
     /// The `[[audio]]` cables dropped: an unknown port, a port that already has a cable, a
     /// cycle, a module that is not in the rack.
     pub audio_dropped: usize,
+    /// The numbers of the modules' controls clamped to their range.
+    pub values_clamped: usize,
+    /// The values ignored: of the wrong type, not finite, past the end of a list, or a cable
+    /// color with an unknown name.
+    pub values_ignored: usize,
+    /// The keys and tables ignored because the app does not know them.
+    pub unknown_keys: usize,
 }
 
 impl CableReport {
-    /// A sentence for the status bar, empty when nothing was dropped or clamped.
+    /// A sentence for the status bar, empty when the file was read as it is.
     pub fn note(&self) -> String {
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         let mut parts = Vec::new();
@@ -730,12 +775,25 @@ impl CableReport {
             let cv = if parts.is_empty() { "CV " } else { "" };
             parts.push(format!("{c} {cv}trim{} clamped", plural(c)));
         }
+        let v = self.values_clamped;
+        if v > 0 {
+            parts.push(format!("{v} value{} clamped", plural(v)));
+        }
+        let i = self.values_ignored;
+        if i > 0 {
+            parts.push(format!("{i} invalid value{} ignored", plural(i)));
+        }
+        let u = self.unknown_keys;
+        if u > 0 {
+            parts.push(format!("{u} unknown key{} ignored", plural(u)));
+        }
         parts.join(", ")
     }
 }
 
-/// The status message of a preset loaded from `path`, with the report's note when cables were
-/// dropped or clamped, and "in bypass" when the file says the rack was saved in bypass.
+/// The status message of a preset loaded from `path`, with the report's note when something
+/// was dropped, clamped or ignored, and "in bypass" when the file says the rack was saved in
+/// bypass.
 pub fn loaded_message(path: &Path, report: &CableReport, active: bool) -> String {
     let note = report.note();
     let state = if active { "" } else { " in bypass" };
@@ -785,10 +843,14 @@ pub fn lfo_to_table(unit: &LfoUnitSettings) -> Table {
 }
 
 /// ORB-LFO2000's controls from an `lfo` table over `base`: a missing key keeps `base`'s value,
-/// numbers are clamped; an unknown waveform is an error.
-pub fn lfo_from_table(t: Option<&Table>, base: LfoUnitSettings) -> Result<LfoUnitSettings, String> {
+/// numbers are clamped and counted in `clamped`; an unknown waveform is an error.
+fn lfo_from_table(
+    t: Option<&Table>,
+    base: LfoUnitSettings,
+    clamped: &Cell<usize>,
+) -> Result<LfoUnitSettings, String> {
     let mut unit = base;
-    let r = Reader(t);
+    let r = Reader(t, clamped);
     r.num("cross", &mut unit.cross, -1.0, 1.0);
     for (i, l) in unit.lfo.iter_mut().enumerate() {
         let r = r.sub(&format!("lfo{}", i + 1));
@@ -1158,12 +1220,14 @@ impl Writer {
     }
 }
 
-/// Reads a TOML table over a default: a missing or wrong-typed key leaves the default.
-struct Reader<'a>(Option<&'a Table>);
+/// Reads a TOML table over a default: a missing or wrong-typed key leaves the default
+/// (`check.rs` counts the wrong types). The second field counts the numbers clamped.
+struct Reader<'a>(Option<&'a Table>, &'a Cell<usize>);
 
 impl<'a> Reader<'a> {
     fn sub(&self, key: &str) -> Reader<'a> {
-        Reader(self.0.and_then(|t| t.get(key)).and_then(Value::as_table))
+        let t = self.0.and_then(|t| t.get(key)).and_then(Value::as_table);
+        Reader(t, self.1)
     }
 
     fn num(&self, key: &str, out: &mut f32, lo: f32, hi: f32) {
@@ -1174,6 +1238,9 @@ impl<'a> Reader<'a> {
         };
         if v.is_finite() {
             *out = v.clamp(lo, hi);
+            if *out != v {
+                self.1.set(self.1.get() + 1);
+            }
         }
     }
 

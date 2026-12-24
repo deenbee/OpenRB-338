@@ -864,34 +864,57 @@ fn a_copy_put_in_again_is_new() {
 }
 
 /// Review 1: the pictures are kept and painted again as they were drawn (the same shapes, in a
-/// scrolled column too), and drawn anew when the skin or the density changes, or in time.
+/// scrolled column too), and drawn anew when the skin or the density changes, or in time. At
+/// every SKIN of the rack, and at zoom 0.75, 1 and 1.5 (task-221).
 #[test]
 fn the_pictures_are_kept_between_frames() {
     // the shapes on the screen depend on the look, which other tests change
     let _look = art::LookGuard::take();
+    for texture in [RackTexture::Off, RackTexture::Grain, RackTexture::Desk] {
+        for zoom in [0.75, 1.0, 1.5] {
+            pictures_are_kept(texture, zoom);
+        }
+    }
+    // in time, well before their textures are dropped: it does not depend on skin or zoom
     let mut w = Win::new(1.0, RackTexture::Grain);
     w.toggle();
     w.frames(5);
-    let until = |w: &Win| ModuleKind::MOVABLE.map(|k| w.rack.column.drawn[&k].until);
-    let before = until(&w);
+    let first = drawn_until(&w);
+    w.frames(PICTURE_FRAMES as usize + 14);
+    assert!(drawn_until(&w).iter().zip(first).all(|(a, b)| *a > b));
+}
+
+/// The pass each kind's picture is drawn anew in.
+fn drawn_until(w: &Win) -> [u64; ModuleKind::MOVABLE.len()] {
+    ModuleKind::MOVABLE.map(|k| w.rack.column.drawn[&k].until)
+}
+
+fn pictures_are_kept(texture: RackTexture, zoom: f32) {
+    let at = format!("{texture:?} {zoom}");
+    let mut w = Win::new(zoom, texture);
+    w.toggle();
+    w.frames(5);
+    let before = drawn_until(&w);
     let kept = w.shapes.clone();
     w.frames(3);
-    assert_eq!(until(&w), before, "no front is drawn");
+    assert_eq!(drawn_until(&w), before, "{at}: no front is drawn");
     // painted from what was kept, and drawn anew: the same
-    assert_eq!(w.shapes.len(), kept.len());
+    assert_eq!(w.shapes.len(), kept.len(), "{at}");
     w.rack.column.drawn.clear();
     w.frame(vec![]);
-    assert!(until(&w).iter().zip(before).all(|(a, b)| *a > b));
-    assert!(w.shapes == kept, "the same picture");
-    // in time, well before their textures are dropped
-    let first = until(&w);
-    w.frames(PICTURE_FRAMES as usize + 14);
-    assert!(until(&w).iter().zip(first).all(|(a, b)| *a > b));
+    assert!(
+        drawn_until(&w).iter().zip(before).all(|(a, b)| *a > b),
+        "{at}"
+    );
+    assert!(w.shapes == kept, "{at}: the same picture");
     // the skin
-    let before = until(&w);
-    w.rack.texture = RackTexture::Off;
+    let before = drawn_until(&w);
+    w.rack.texture = texture.next();
     w.frame(vec![]);
-    assert!(until(&w).iter().zip(before).all(|(a, b)| *a > b));
+    assert!(
+        drawn_until(&w).iter().zip(before).all(|(a, b)| *a > b),
+        "{at}"
+    );
     // an emptied glyph atlas
     let mut full = w.rack.column.look.unwrap();
     let now = full;

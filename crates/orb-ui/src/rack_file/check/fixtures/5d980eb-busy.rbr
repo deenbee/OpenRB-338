@@ -1,0 +1,149 @@
+# OpenRB-F38 Master Rack preset (.rbr). Edit with care: values are clamped.
+format = "OpenRB-F38 Master Rack"
+input_trim_db = -1.5
+version = 1
+
+[bitcrush]
+bits = 5.5
+enabled = true
+level_db = -3.0
+mix = 0.5
+mode = "sine_crush"
+rate = 0.35
+
+[classcomp]
+adapt_release = true
+attack_ms = 10.0
+enabled = true
+input_db = 0.0
+key = "tr909"
+output_db = 3.5
+ratio = 100.0
+release_ms = 200.0
+sidechain = true
+soft_knee = false
+solo = false
+threshold_db = -12.0
+
+[compressor]
+attack_ms = 10.0
+enabled = true
+knee_db = 6.0
+makeup_db = 2.0
+mix = 1.0
+ratio = 2.0
+release_ms = -1.0
+sidechain_hpf = true
+sidechain_hz = 120.0
+threshold_db = -12.0
+
+[eq]
+enabled = true
+output_db = 0.5
+
+[[eq.bands]]
+enabled = true
+freq = 80.0
+gain_db = 0.0
+q = 0.71
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 310.0
+gain_db = -2.5
+q = 1.4
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 900.0
+gain_db = 0.0
+q = 1.0
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 3000.0
+gain_db = 1.5
+q = 1.0
+target = "side"
+
+[[eq.bands]]
+enabled = true
+freq = 6500.0
+gain_db = 0.0
+q = 1.0
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 11000.0
+gain_db = 0.0
+q = 0.71
+target = "stereo"
+
+[eq.high_cut]
+enabled = false
+freq = 20000.0
+steep = true
+
+[eq.low_cut]
+enabled = true
+freq = 35.0
+steep = false
+
+[limiter]
+boost_db = 0.0
+ceiling_db = -0.3
+enabled = true
+release_ms = 50.0
+soft_clip = false
+soft_clip_amount = 0.5
+true_peak = false
+
+[rotary]
+accel = 0.5
+auto_s = 12.0
+blend = 0.75
+crunch = true
+doppler = 0.5
+drive = 0.2
+enabled = true
+fast = true
+fast_trim = 0.0
+mic_distance = 0.4
+mix = 1.0
+slow_trim = -0.25
+stop = false
+volume_db = 0.0
+xover_hz = 650.0
+
+[saturation]
+drive = 4.5
+enabled = true
+mix = 0.5
+warmth = 0.7
+
+[stereo]
+bass_mono = true
+bass_mono_hz = 100.0
+enabled = true
+width = 1.2
+
+[sub_clean]
+cutoff_hz = 30.0
+enabled = true
+
+[vinyl]
+cartridge = "shellac"
+crackle = 0.75
+density = 0.4
+enabled = true
+flutter = 0.3
+hiss = 0.25
+mix = 1.0
+rpm45 = true
+rumble = 0.2
+wear = 0.6
+wow = 0.35

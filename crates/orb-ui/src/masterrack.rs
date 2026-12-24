@@ -264,9 +264,10 @@ impl MasterRack {
     /// Makes `settings` the rack's, the patch and every instance included. The trims of the CV
     /// inputs go back to the default, but for the plugged cables' (a file's are set after this,
     /// [`Self::set_rack_trims`]), and a module or a cable in the hand is let go: it was the
-    /// rack's of before.
+    /// rack's of before. Each ORB-EQ1 shows its band as a new rack's does (task-221).
     pub fn apply_rack(&mut self, settings: RackSettings) {
         self.settings = settings;
+        self.eq_band = [1; MAX_COPIES];
         self.bypass = !settings.active;
         self.selected_preset = CUSTOM;
         self.column.let_go();
@@ -3086,6 +3087,20 @@ mod tests {
     use orb_engine::master_rack::{ModuleKind, ModuleRef};
 
     use super::*;
+
+    /// task-221: the EQ band a new rack shows, whichever the rack before it showed.
+    #[test]
+    fn a_new_rack_shows_the_eq_bands_as_at_the_start() {
+        let mut rack = MasterRack::default();
+        let start = rack.eq_band;
+        rack.eq_band = [4; MAX_COPIES];
+        rack.apply_rack(crate::rack_file::default_rack());
+        assert_eq!(rack.eq_band, start);
+        // a factory preset too
+        rack.eq_band[0] = 5;
+        rack.apply(factory_presets()[1].settings);
+        assert_eq!(rack.eq_band, start);
+    }
 
     #[test]
     fn the_factory_presets_are_in_range_and_the_first_is_the_bypass() {

@@ -78,6 +78,29 @@ valores por defecto (una clave que falta los conserva), limita cada número al r
 control (un archivo editado a mano no puede sacar el rack de rango) e ignora los `NaN`. Una
 versión mayor que la que conoce la app se rechaza con un mensaje. Código: `crates/orb-ui/src/rack_file.rs` (con tests).
 
+**Lo que no se lee tal cual se cuenta (task-221)** en `rack_file::CableReport` y la barra de
+estado lo dice una vez por carga, entre paréntesis tras `Master Rack preset loaded`. Lo que se
+lee no cambia. Además de los módulos, cables y trims descartados o limitados (abajo):
+
+- `N value(s) clamped`: un número de un control fuera de rango (también el TRIM de MASTER IN por
+  encima de +3 dB de un archivo de antes de task-265, y un `compressor.release_ms` por debajo de
+  −1 o entre 0 y 10; de −1 a 0 es el release automático y no cuenta).
+- `N invalid value(s) ignored`: un valor de tipo equivocado, un número que no es finito, una
+  banda de EQ pasada la sexta o un **nombre de color desconocido** (se lee como automático, pero
+  se cuenta: al volver a guardar se pierde). El color se cuenta solo en un cable enchufado, una
+  vez por cable: un cable descartado ya cuenta como descartado. En las tablas `[[audio]]` de un
+  archivo sin `rack`, que no se leen, no se cuenta nada (aunque un color válido ahí se sigue
+  aplicando al cable de fábrica con los mismos extremos, como antes).
+- `N unknown key(s) ignored`: una clave o tabla que la app no conoce (`eq#5`, `eq#1`, un error
+  de escritura), incluida la tabla de una copia en un archivo sin `rack`. Con `rack`, la tabla
+  de un módulo que no está en él sigue contando como módulo descartado.
+
+Las claves que la app conoce nunca cuentan como desconocidas, aunque la versión del archivo no
+las lea (`active`, `lfo`, `[[cv]]` en las versiones viejas, `[[audio]]` sin `rack`). Los archivos
+escritos por versiones anteriores y los presets de fábrica cargan sin contar nada
+(`rack_file/check/fixtures`, escritos por los escritores de e15db0c, 5d980eb, b1170b3, b1cb187 y
+513b67a). Código: `rack_file/check.rs`.
+
 ### Formato `.rbr`, versión 2 (ORB-LFO2000 y cables CV, task-197)
 
 La versión 2 (la actual es la 3, abajo) añade la tabla `lfo` y el arreglo de tablas `[[cv]]`.
