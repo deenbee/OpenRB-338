@@ -1,10 +1,11 @@
 ---
 id: TASK-188
 title: 'Decide: the Master Rack vinyl unit''s first-version controls'
-status: To Do
+status: Done
 assignee:
   - '@pingw33n'
 created_date: '2026-12-02T00:29:52Z'
+updated_date: '2026-12-24T19:25:21Z'
 labels:
   - decision
   - engine
@@ -64,6 +65,12 @@ First version: crackle (with Density), hiss, rumble, four cartridges (moving mag
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The user has chosen the noise sources, cartridges, record and turntable controls and behaviors of the first version
-- [ ] #2 The final summary lists the chosen controls and the date
+- [x] #1 The user has chosen the noise sources, cartridges, record and turntable controls and behaviors of the first version
+- [x] #2 The final summary lists the chosen controls and the date
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Decided 2026-12-24 by the user ("Sí, cerralas"), who accepted the unit as it was built. Controls of the first version, the recommendation of the description plus the speed switch: ACTIVE; CARTRIDGE (MM, MC, CERAMIC, SHELLAC 78); RPM 33 or 45; CRACKLE with DENSITY; HISS; RUMBLE; WOW; FLUTTER; WEAR; MIX; the spinning record; a fixed noise seed; noise only while the transport plays. Left out: pops, the scratch loop, the worn stylus, the RIAA tilt and noise in silence.
+<!-- SECTION:FINAL_SUMMARY:END -->
