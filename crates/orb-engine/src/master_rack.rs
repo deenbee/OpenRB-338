@@ -39,8 +39,8 @@
 //! with cables ([`RackCvPatch`] in [`RackSettings::cv`]) into the controls of the
 //! registry. Per control block of [`LFO_BLOCK`] samples (a grid from the start of the
 //! render) the rack computes the LFOs, builds an effective copy of the settings with
-//! [`params::apply_cv`] on each patched control (the user's settings are never written), and
-//! recalculates only the filters whose parameters moved. With no cable the audio is the one of
+//! [`params::apply_cv`] on each patched control (the user's settings are never written); only
+//! the filters whose parameters moved are computed again. With no cable the audio is the one of
 //! the panel's settings, sample for sample as without the unit. A synced LFO follows the song
 //! position and tempo the caller sets per call ([`MasterRack::song_ticks`],
 //! [`MasterRack::song_tempo`]).
@@ -54,8 +54,9 @@
 //!
 //! [`MasterRack::process_stereo`] and [`MasterRack::update`] never allocate: every buffer is a
 //! fixed-size array (the module slots and the port buffers are reserved on the heap by
-//! [`MasterRack::new`]), and the user-facing gains are smoothed per sample so moving a knob
-//! does not click.
+//! [`MasterRack::new`]). Moving a control does not click (`moving.rs` measures it): the gains
+//! are smoothed per sample, the filters' knobs glide (`glide.rs`) and the switches fade
+//! ([`OnFade`]).
 //!
 //! # Latency
 //!
@@ -64,13 +65,16 @@
 //! The rack's latency is the delay of the audio at MASTER OUT's input, summed along the cables
 //! (see [`MasterRack::latency_samples`], docs/modular_rack.md 5). Where parallel paths (from a
 //! splitter) join at a mixer, each input waits on a compensation line until the latest one
-//! arrives, and ORB-ClassComp's key waits as long as its audio input.
+//! arrives, and ORB-ClassComp's key waits as long as its audio input. When a switch changes the
+//! rack's latency while the audio plays, every one of those waits crosses from the old to the
+//! new one in the same 10 ms ([`Crossing`]).
 
 use std::f64::consts::{LN_2, PI};
 
 mod classcomp;
 #[cfg(test)]
 mod equivalence;
+mod glide;
 #[cfg(test)]
 // the frozen copy's API is unused in part, and its `to_norm`/`from_norm` were public API
 // (exempt from clippy's naming lint) where they came from
@@ -87,6 +91,7 @@ mod rotary;
 pub use classcomp::{
     CLASSCOMP_KEY_HZ, CLASSCOMP_RATIO_INF, CLASSCOMP_SOFT_KNEE_DB, ClassCompSettings, KeySource,
 };
+use glide::{Filter, Glide, Section, Shape, Tone, glide_k, slow_glide_k};
 pub use lfo::{
     CV_DEFAULT_TRIM, CvCable, CvOutput, CvPatch, CvSource, LFO_BLOCK, LFO_LAG_MAX_S,
     LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ, LFO_SEED, LFO_SHUFFLE_MAX, LfoSettings, LfoUnitSettings,
@@ -95,7 +100,7 @@ pub use lfo::{
 };
 use modules::{
     BitcrushModule, ClassCompModule, CompressorModule, EqModule, LfoModule, LimiterModule,
-    MasterInModule, MetersModule, MixerModule, ModuleAcc, OutAcc, RackModule, RotaryModule,
+    MasterInModule, MetersModule, MixerModule, ModuleAcc, OutAcc, Path, RackModule, RotaryModule,
     SILENCE, SLICE, SaturationModule, SliceCtx, SplitterModule, StereoBuf, StereoModule,
     VinylModule, run_module,
 };
@@ -705,12 +710,78 @@ fn modulated_banks(cv: &RackCvPatch) -> [bool; MAX_COPIES] {
 /// long, 5.2), and per input `d = A - L_in`, how long that input waits on its compensation
 /// line so that paths of different latency meet in time (only where paths join, at the
 /// mixer); and the rack's latency, `L_in(MASTER OUT)`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Timeline {
     in_path: [bool; MAX_STEPS],
     at_input: [usize; MAX_STEPS],
     delay: [[usize; MAX_INPUTS]; MAX_STEPS],
     latency: usize,
+}
+
+/// The timeline the rack runs, and the change to another one (task-270).
+///
+/// The ACTIVE of a delaying unit, switched by hand, adds or takes away its delay: the audio
+/// after it, the other inputs of a mixer below and an ORB-ClassComp's key would all jump to
+/// another moment. Instead they cross together, in [`ON_FADE`] samples, from where the old
+/// timeline has them to where the new one does. (A duck, as a plan change's, would be 3 ms of
+/// silence.) A change that comes during a crossing waits for its end.
+#[derive(Debug, Clone, Default)]
+struct Crossing {
+    /// The timeline in use, or the new one during a crossing. `None` before the first sample
+    /// and after a plan change, which ducks: the next timeline is taken at once.
+    now: Option<Timeline>,
+    /// The old one during a crossing.
+    old: Option<Timeline>,
+    /// The samples left of the crossing.
+    left: usize,
+}
+
+impl Crossing {
+    /// Forgets the timeline: the next one is taken without a crossing.
+    fn forget(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether the rack runs another timeline than `want`.
+    fn differs(&self, want: &Timeline) -> bool {
+        self.now.as_ref() != Some(want)
+    }
+
+    /// Starts a slice of `n` samples; `want` is the timeline to go to, if it differs. During a
+    /// crossing `share` takes the new timeline's share of each sample.
+    fn slice(&mut self, want: &mut Option<&Timeline>, n: usize, share: &mut [f64; SLICE]) {
+        if self.left == 0 {
+            if self.old.is_some() {
+                self.old = None;
+            }
+            if let Some(&want) = want.take() {
+                self.old = self.now.replace(want);
+                self.left = if self.old.is_some() { ON_FADE } else { 0 };
+            }
+        }
+        if self.left > 0 {
+            for (i, s) in share[..n].iter_mut().enumerate() {
+                *s = fade_curve((ON_FADE - self.left + i + 1).min(ON_FADE));
+            }
+            self.left = self.left.saturating_sub(n);
+        }
+    }
+
+    /// What step `s` of the plan does with its delay.
+    fn path(&self, s: usize) -> Path {
+        match self.both(|t| t.in_path[s]) {
+            [true, true] => Path::In,
+            [true, false] => Path::Leaving,
+            [false, true] => Path::Entering,
+            [false, false] => Path::Out,
+        }
+    }
+
+    /// The old and the new value of `f` (equal at rest).
+    fn both<T: Copy + Default>(&self, f: impl Fn(&Timeline) -> T) -> [T; 2] {
+        let new = self.now.as_ref().map_or_else(T::default, &f);
+        [self.old.as_ref().map_or(new, &f), new]
+    }
 }
 
 impl Timeline {
@@ -1257,12 +1328,15 @@ const ON_FADE: usize = 441;
 struct OnFade {
     /// 0 off, to [`ON_FADE`] on.
     pos: usize,
+    /// Where the fade under way goes: a switch turned back in the middle waits for its end,
+    /// because turning the fade around there would be a corner (task-270).
+    up: bool,
     primed: bool,
 }
 
 impl OnFade {
-    /// Starts a slice with the switch at `on` (the first slice of a render does not fade).
-    /// Whether the unit comes on after being out of the signal: its state is stale.
+    /// Starts a slice with the switch at `on` (the first slice of a render does not fade), and
+    /// says whether the unit comes on after being out of the signal: its state is stale.
     fn begin(&mut self, on: bool) -> bool {
         let fresh = on && self.pos == 0;
         if !self.primed {
@@ -1275,17 +1349,51 @@ impl OnFade {
     /// The effect's share in the next sample: exactly 1.0 on and 0.0 off, else a smooth step.
     #[inline]
     fn step(&mut self, on: bool) -> f64 {
-        if on {
+        if self.pos == 0 || self.pos == ON_FADE {
+            self.up = on;
+        }
+        if self.up {
             self.pos = (self.pos + 1).min(ON_FADE);
         } else {
             self.pos = self.pos.saturating_sub(1);
         }
-        if self.pos == ON_FADE {
-            return 1.0;
-        }
-        let t = self.pos as f64 / ON_FADE as f64;
-        t * t * (3.0 - 2.0 * t)
+        fade_curve(self.pos)
     }
+
+    /// Whether no slice has begun yet.
+    fn is_unused(&self) -> bool {
+        !self.primed
+    }
+
+    /// Whether the effect is out of the signal.
+    fn is_out(&self) -> bool {
+        self.pos == 0
+    }
+
+    /// Whether the effect is all of the signal.
+    fn is_full(&self) -> bool {
+        self.pos == ON_FADE
+    }
+
+    /// Out of the signal at once, for a unit that is not heard.
+    fn cut(&mut self) {
+        *self = Self {
+            pos: 0,
+            up: false,
+            primed: true,
+        };
+    }
+}
+
+/// The share of what fades in at `pos` samples of [`ON_FADE`]: a smooth step, exactly 1.0 at
+/// its end.
+#[inline]
+fn fade_curve(pos: usize) -> f64 {
+    if pos == ON_FADE {
+        return 1.0;
+    }
+    let t = pos as f64 / ON_FADE as f64;
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// `dry` to `wet` by the share `w` ([`OnFade::step`]): exactly `wet` at 1.0.
@@ -1392,14 +1500,41 @@ impl IspFir {
     }
 }
 
+/// The knobs of an EQ band's filter (`None` for a band that is off or has no gain).
+fn band_tone(band: &EqBand) -> Option<Tone> {
+    (band.enabled && band.gain_db.abs() >= 0.01).then(|| Tone {
+        hz: (band.freq as f64).clamp(20.0, EQ_MAX_HZ),
+        db: band.gain_db as f64,
+        q: (band.q as f64).clamp(0.1, 18.0),
+    })
+}
+
+/// The knobs of a cut's filter (`None` for a cut that is off).
+fn cut_tone(cut: &CutSettings) -> Option<Tone> {
+    cut.enabled
+        .then(|| Tone::cut((cut.freq as f64).clamp(20.0, EQ_MAX_HZ)))
+}
+
+/// What EQ band `index` is: a low shelf, bells and a high shelf.
+fn band_shape(index: usize) -> Shape {
+    match index {
+        0 => Shape::LowShelf,
+        i if i + 1 == EQ_BANDS => Shape::HighShelf,
+        _ => Shape::Bell,
+    }
+}
+
 /// The filter of EQ band `index` (identity for a band that is off or has no gain).
 fn band_filter(index: usize, band: &EqBand) -> Biquad {
     let mut f = Biquad::default();
-    if !band.enabled || band.gain_db.abs() < 0.01 {
+    let Some(Tone {
+        hz: fc,
+        db: gain,
+        q,
+    }) = band_tone(band)
+    else {
         return f;
-    }
-    let fc = (band.freq as f64).clamp(20.0, EQ_MAX_HZ);
-    let (gain, q) = (band.gain_db as f64, (band.q as f64).clamp(0.1, 18.0));
+    };
     match index {
         0 => f.set_low_shelf(fc, gain, q),
         i if i + 1 == EQ_BANDS => f.set_high_shelf(fc, gain, q),
@@ -1479,6 +1614,10 @@ const WOW_MAX_DEV: f64 = 0.012;
 const FLUTTER_MAX_DEV: f64 = 0.006;
 /// The rate of the slow drift that makes the wow irregular, Hz.
 const DRIFT_HZ: f64 = 0.13;
+/// The time constant of each of the two one-poles the depths of the wow and the flutter glide
+/// through: a jump of WOW from a quarter to three quarters bends the pitch by 1.3 % at most,
+/// about what the wow itself does.
+const VINYL_DEPTH_SECONDS: f64 = 0.050;
 
 /// The vinyl unit's noise generator (xorshift64*): deterministic from [`VINYL_SEED`].
 #[derive(Debug, Clone, Copy)]
@@ -1535,6 +1674,8 @@ struct VinylParams {
     flutter2_depth: f64,
     flutter2_inc: f64,
     drift_inc: f64,
+    /// The cartridge's high-pass, resonance and low-pass.
+    cart: [Tone; 3],
     /// The cartridge's saturation gain (1 is clean).
     drive_gain: f64,
     mix: f64,
@@ -1570,6 +1711,15 @@ impl VinylParams {
             flutter2_depth: depth(0.3 * flutter_dev, FLUTTER2_HZ),
             flutter2_inc: 2.0 * PI * FLUTTER2_HZ / SAMPLE_RATE,
             drift_inc: 2.0 * PI * DRIFT_HZ / SAMPLE_RATE,
+            cart: [
+                Tone::cut(voice.hp_hz),
+                Tone {
+                    hz: voice.peak_hz,
+                    db: voice.peak_db,
+                    q: voice.peak_q,
+                },
+                Tone::cut((voice.lp_hz * (1.0 - 0.55 * wear)).clamp(1_000.0, EQ_MAX_HZ)),
+            ],
             drive_gain: 1.0 + 3.0 * (voice.drive + 0.5 * wear),
             mix: (v.mix as f64).clamp(0.0, 1.0),
             gate: if playing { 1.0 } else { 0.0 },
@@ -1594,8 +1744,12 @@ struct Vinyl {
     hiss_hp: [Biquad; 2],
     /// The rumble is the motor's: one signal for both channels.
     rumble_lp: [Biquad; 2],
-    /// Per channel: the cartridge's high-pass, resonance and low-pass.
-    cart: [[Biquad; 3]; 2],
+    /// The cartridge's high-pass, resonance and low-pass ([`VinylParams::cart`]), and its
+    /// saturation gain.
+    cart: [Filter; 3],
+    drive: Glide,
+    /// The depths of the wow, the flutter and its second part.
+    depths: [Glide; 3],
     sm_mix: Smooth,
     sm_gate: Smooth,
     primed: bool,
@@ -1615,7 +1769,9 @@ impl Default for Vinyl {
             click_hp: [Biquad::default(); 2],
             hiss_hp: [Biquad::default(); 2],
             rumble_lp: [Biquad::default(); 2],
-            cart: [[Biquad::default(); 3]; 2],
+            cart: [Shape::HighPass, Shape::Bell, Shape::LowPass].map(Filter::new),
+            drive: Glide::default(),
+            depths: [Glide::default(); 3],
             sm_mix: Smooth::default(),
             sm_gate: Smooth::default(),
             primed: false,
@@ -1634,16 +1790,23 @@ impl Default for Vinyl {
 }
 
 impl Vinyl {
-    /// Sets the cartridge's filters for `v` (the state is kept).
-    fn set_cartridge(&mut self, v: &VinylSettings) {
-        let voice = v.cartridge.voice();
-        let wear = (v.wear as f64).clamp(0.0, 1.0);
-        let lp = (voice.lp_hz * (1.0 - 0.55 * wear)).clamp(1_000.0, EQ_MAX_HZ);
-        for ch in &mut self.cart {
-            ch[0].set_highpass(voice.hp_hz);
-            ch[1].set_peaking(voice.peak_hz, voice.peak_db, voice.peak_q);
-            ch[2].set_lowpass(lp);
+    /// Takes the first `n` samples of `inp` into the delay line, while the unit is off: it
+    /// comes on with what went before, not with silence.
+    fn feed(&mut self, inp: &StereoBuf, n: usize) {
+        for (&l, &r) in inp[0][..n].iter().zip(&inp[1][..n]) {
+            self.buf[0][self.pos] = l;
+            self.buf[1][self.pos] = r;
+            self.pos = (self.pos + 1) & (VINYL_BUF - 1);
         }
+    }
+
+    /// A unit switched on: as new, but for the delay line, which goes on.
+    fn start_warm(&mut self) {
+        *self = Self {
+            buf: self.buf,
+            pos: self.pos,
+            ..Self::default()
+        };
     }
 
     /// The sample `delay` samples (fractional) before the one written last in channel `ch`.
@@ -1665,14 +1828,70 @@ impl Vinyl {
         )
     }
 
-    #[inline]
-    fn process(&mut self, l: f64, r: f64, p: &VinylParams, k: f64, k_gate: f64) -> (f64, f64) {
-        if !self.primed {
+    /// The first `n` samples of `inp` into `out`. The depths of the wow and the flutter glide
+    /// slowly ([`VINYL_DEPTH_SECONDS`]): they are a delay, so their speed is a pitch.
+    fn process(
+        &mut self,
+        inp: &StereoBuf,
+        out: &mut StereoBuf,
+        n: usize,
+        p: &VinylParams,
+        k: f64,
+        k_gate: f64,
+    ) {
+        let depths = [p.wow_depth, p.flutter_depth, p.flutter2_depth];
+        // the first sample primes it, not an empty call
+        if !self.primed && n > 0 {
             self.sm_mix.cur = p.mix;
             self.sm_gate.cur = p.gate;
+            self.drive = Glide::at(p.drive_gain);
+            self.depths = depths.map(Glide::at);
+            for (f, t) in self.cart.iter_mut().zip(p.cart) {
+                f.start(t, None);
+            }
             self.primed = true;
         }
-        let mix = self.sm_mix.step(p.mix, k);
+        let k_depth = slow_glide_k(VINYL_DEPTH_SECONDS);
+        let k_drive = glide_k();
+        let mut mix = [0.0; SLICE];
+        let mut wet = SILENCE;
+        for i in 0..n {
+            let x = [inp[0][i], inp[1][i]];
+            mix[i] = self.sm_mix.step(p.mix, k);
+            let mut d = depths;
+            for (g, d) in self.depths.iter_mut().zip(&mut d) {
+                *d = g.step(*d, k_depth);
+            }
+            let (dry, groove) = self.groove(x, d, p, k_gate);
+            for ch in 0..2 {
+                out[ch][i] = dry[ch];
+                wet[ch][i] = groove[ch];
+            }
+        }
+        // the cartridge picks up the groove: the music and the noise alike
+        let [wl, wr] = &mut wet;
+        for (f, t) in self.cart.iter_mut().zip(p.cart) {
+            f.run(t, [&mut wl[..n], &mut wr[..n]]);
+        }
+        for i in 0..n {
+            let drive = self.drive.step(p.drive_gain, k_drive);
+            for (out, wet) in out.iter_mut().zip(&wet) {
+                let wet = (drive * wet[i]).tanh() / drive;
+                out[i] += mix[i] * (wet - out[i]);
+            }
+        }
+    }
+
+    /// One sample `[l, r]` into the record: the dry signal and the groove's, with the noise,
+    /// both [`VINYL_DELAY`] late. `depths` are the wow's, the flutter's and its second part's.
+    #[inline]
+    fn groove(
+        &mut self,
+        [l, r]: [f64; 2],
+        [wow_depth, flutter_depth, flutter2_depth]: [f64; 3],
+        p: &VinylParams,
+        k_gate: f64,
+    ) -> ([f64; 2], [f64; 2]) {
         let gate = self.sm_gate.step(p.gate, k_gate);
         self.buf[0][self.pos] = l;
         self.buf[1][self.pos] = r;
@@ -1686,9 +1905,9 @@ impl Vinyl {
         self.flutter2_phase = (self.flutter2_phase + p.flutter2_inc * gate) % tau;
         self.drift_phase = (self.drift_phase + p.drift_inc * gate) % tau;
         let wow = (self.wow_phase.sin() + 0.3 * self.drift_phase.sin()) / 1.3;
-        let flutter = p.flutter_depth * self.flutter_phase.sin()
-            + p.flutter2_depth * self.flutter2_phase.sin();
-        let m = (p.wow_depth * wow + flutter) * gate;
+        let flutter =
+            flutter_depth * self.flutter_phase.sin() + flutter2_depth * self.flutter2_phase.sin();
+        let m = (wow_depth * wow + flutter) * gate;
         let d = VINYL_DELAY as f64 + m.clamp(-VINYL_MAX_MOD, VINYL_MAX_MOD);
         let wl = self.read(0, d);
         let wr = self.read(1, d);
@@ -1712,19 +1931,7 @@ impl Vinyl {
             *n = (click + hiss + rumble) * gate;
         }
 
-        // the cartridge picks up the groove: the music and the noise alike
-        let mut wet = [wl + noise[0], wr + noise[1]];
-        for (x, ch) in wet.iter_mut().zip(self.cart.iter_mut()) {
-            let mut y = *x;
-            for b in ch.iter_mut() {
-                y = b.process(y);
-            }
-            *x = (p.drive_gain * y).tanh() / p.drive_gain;
-        }
-        (
-            dry_l + mix * (wet[0] - dry_l),
-            dry_r + mix * (wet[1] - dry_r),
-        )
+        ([dry_l, dry_r], [wl + noise[0], wr + noise[1]])
     }
 }
 
@@ -1964,6 +2171,8 @@ pub struct MasterRack {
     /// A plan change waiting for the end of the duck's fade out (docs/modular_rack.md 6.3).
     next: Option<RackUpdate>,
     duck: Duck,
+    /// The timeline in use, and the change of a delaying unit's switch.
+    crossing: Crossing,
 
     // The modules (docs/modular_rack.md section 1): the fixed MASTER IN and METERS, the slots
     // of the movable ones, and a buffer per output of a step
@@ -1990,6 +2199,7 @@ impl Default for MasterRack {
             plan: RunPlan::default(),
             next: None,
             duck: Duck::None,
+            crossing: Crossing::default(),
             master_in: MasterInModule::default(),
             metering: MetersModule::default(),
             slots: Slots::new(),
@@ -2095,6 +2305,7 @@ impl MasterRack {
     fn swap_in(&mut self, u: &RackUpdate) {
         let entering = u.plan.occupied() & !self.plan.occupied();
         self.plan = u.plan;
+        self.crossing.forget();
         self.take_settings(&u.settings);
         for m in self.plan.modules() {
             if entering & (1 << m.node()) != 0 {
@@ -2132,6 +2343,7 @@ impl MasterRack {
             self.swap_in(&u);
         }
         self.duck = Duck::None;
+        self.crossing.forget();
         self.master_in.reset();
         for kind in ModuleKind::MOVABLE {
             for inst in 0..MAX_COPIES as u8 {
@@ -2287,6 +2499,8 @@ impl MasterRack {
     ) {
         assert_eq!(left.len(), right.len());
         if !self.settings.active {
+            // back on, the rack starts on the timeline of then
+            self.crossing.forget();
             return;
         }
         debug_assert_eq!(
@@ -2421,6 +2635,7 @@ impl MasterRack {
             slots,
             bufs,
             transport_playing,
+            crossing,
             ..
         } = self;
         // the panel's banks without cables running, else the control block's with its cables
@@ -2433,7 +2648,10 @@ impl MasterRack {
         // the modules in the path (on, or switched by a cable: a cable never changes the delay)
         // and the latency at each input, ORB-ClassComp's key delay
         let timeline = Timeline::new(plan, banks, cv);
+        // compared once per call: it is some KB
+        let mut want = crossing.differs(&timeline).then_some(&timeline);
         let smooth_k = modules::smooth_k();
+        let mut share = [1.0; SLICE];
 
         let n = left.len();
         let mut o = 0;
@@ -2441,6 +2659,7 @@ impl MasterRack {
         // setup, as the fixed chain did before its loop
         loop {
             let m = SLICE.min(n - o);
+            crossing.slice(&mut want, m, &mut share);
             // MASTER IN's key buses (silence past a short key's end)
             let mut key_buf = SILENCE;
             if let Some(k) = key {
@@ -2457,10 +2676,11 @@ impl MasterRack {
                     n: m,
                     transport_playing: *transport_playing,
                     smooth_k,
-                    in_path: timeline.in_path[s],
+                    path: crossing.path(s),
+                    share: &share,
                     key: &key_buf,
-                    key_delay: timeline.at_input[s],
-                    in_delay: timeline.delay[s],
+                    key_delay: crossing.both(|t| t.at_input[s]),
+                    in_delay: crossing.both(|t| t.delay[s]),
                 };
                 // a step's inputs come from earlier steps, whose buffers are below its own
                 let (done, own) = bufs.split_at_mut(step.out_base as usize);

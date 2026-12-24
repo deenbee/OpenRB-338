@@ -5,22 +5,32 @@
 //! before task-235. The expected hashes are of renders made with the code of main before the
 //! change (def4686), with the same signal; a debug `cargo test` runs it (a few seconds).
 
-use orb_engine::master_rack::{RackSettings, SongTransport, process_interleaved_f32_keyed};
+use orb_engine::master_rack::{
+    RackCvPatch, RackSettings, SongTransport, process_interleaved_f32_keyed,
+};
 use orb_ui::rack_file::{CableReport, read_rack};
 
 /// Each old file and the FNV-1a 64 hash of its render (the little-endian bytes of the f32
-/// samples) with the code before task-235.
+/// samples) with the code before task-235; the two of [`STILL`] with that of task-270, which
+/// took the clicks out of the SUB CLEAN controls their cables move.
 const FILES: [(&str, u64); 10] = [
     ("a_default_order.rbr", 0xfe01_1317_7f25_de84),
     ("b_copies_custom_order.rbr", 0x6eb1_14d0_1133_0bf6),
     ("c_no_eq_after.rbr", 0x88f8_d622_e5ff_d5d4),
     ("d_sub_last.rbr", 0xdf18_689b_1826_8e17),
-    ("e_cv_cables.rbr", 0xbe28_7907_d2ed_c5dc),
+    ("e_cv_cables.rbr", 0x63c3_16a4_7710_222b),
     ("g_sub_chain.rbr", 0x004c_7229_b254_85c6),
     ("h_no_audio.rbr", 0x1600_a8fd_3bcb_2116),
-    ("i_v2.rbr", 0x9f31_73d9_99c7_4091),
+    ("i_v2.rbr", 0x3040_248b_eea2_e82a),
     ("j_v1.rbr", 0x9135_d26f_16d3_f6a5),
     ("k_disabled_sub_default.rbr", 0x8601_32e1_c6dc_d670),
+];
+
+/// The files whose CV cables move SUB CLEAN's switch and cutoff, with the cables pulled out,
+/// and the hash with the code before task-270: the controls still, they sound as ever.
+const STILL: [(&str, u64); 2] = [
+    ("e_cv_cables.rbr", 0xbfba_6849_6230_c329),
+    ("i_v2.rbr", 0x82be_b01a_46ec_5df6),
 ];
 
 /// The factory presets, in their order, and the hash of each one's render before task-235.
@@ -75,6 +85,16 @@ fn the_old_rack_files_and_the_factory_presets_sound_as_before_task_235() {
         let got = render_hash(&rack, &signal, t);
         if got != want {
             bad.push(format!("{name}: {got:#018x}, want {want:#018x}"));
+        }
+        if let Some((_, want)) = STILL.iter().find(|(n, _)| *n == name) {
+            let still = RackSettings {
+                cv: RackCvPatch::default(),
+                ..rack
+            };
+            let got = render_hash(&still, &signal, t);
+            if got != *want {
+                bad.push(format!("{name} still: {got:#018x}, want {want:#018x}"));
+            }
         }
     }
     let presets = orb_ui::masterrack::factory_presets();

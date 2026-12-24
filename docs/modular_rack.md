@@ -531,8 +531,15 @@ en el banco **o** un cable de CV en su ON (`vinyl.enabled`, `rotary.enabled`,
 `limiter.enabled` de esa instancia: `vinyl#2.enabled` para la #2). Mientras el cable la apaga,
 sigue en el camino con la señal seca por el mismo retardo (como hoy: vinilo con MIX a 0,
 ORB-Rotary con DRY/WET a 0 y VOLUME a 0 dB, el limitador sin ganancia). Así `L_out`, las `d` y
-la latencia del rack no cambian al conmutar. Conmutar el ON desde el **panel** sí cambia la
-latencia, como hoy (la línea de tiempo salta; es un cambio de ajustes, sin atenuación, 6.3).
+la latencia del rack no cambian al conmutar. Conmutar el ON desde el **panel** (o enchufar y
+desenchufar un cable en un ON apagado) sí cambia la latencia. Desde task-270 la línea de tiempo
+no salta: el rack guarda la que corre (`Crossing`) y pasa de la vieja a la nueva con un fundido de
+10 ms (441 muestras, `t²(3 − 2t)`; `latency_samples` ya informa la nueva), a la vez en los tres
+lugares que esperan: el módulo (seco contra retrasado), las líneas de compensación del Mixer y la
+llave de cada ORB-ClassComp. No hay *duck*: medido con ruido blanco en ventanas de 64 muestras, el
+nivel baja a lo sumo 2,3 dB más que en la señal quieta, y con el *duck* de 6.3 baja 12 dB. Lo que
+se oye es un peine de 10 ms. Un cambio que llega durante un cruce espera a que termine. Un cambio
+de plan, `reset()` y el bypass olvidan la línea de tiempo: la siguiente se toma en el acto.
 
 ### 5.4 Dónde se calcula [D]
 
@@ -673,7 +680,8 @@ pub struct RackUpdate { pub settings: RackSettings, pub plan: RunPlan }
 
   **Regla de no-clic:** un cambio de topología hace un *duck* de 2 × 64 muestras (unos 2,9 ms)
   en la salida del rack; un cambio solo de ajustes no atenúa nada. El *duck* tapa también el
-  salto de la línea de tiempo cuando cambia la latencia.
+  salto de la línea de tiempo cuando cambia la latencia. (Si la cambia un ON, sin cambio de
+  plan, la línea de tiempo cruza sin *duck*: 5.3, task-270.)
 - **La basura.** La caja guardada en `next` se tira después de sacar la cola (como lo de hoy,
   o en el paso 4): mientras hay un `next`, `Audio::call` deja libre un hueco más en la cola de
   basura (deja de sacar comandos con menos de `GARBAGE_PER_COMMAND + 1` libres). Un comando que

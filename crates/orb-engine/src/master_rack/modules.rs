@@ -27,6 +27,17 @@ pub type StereoBuf = [[f64; SLICE]; 2];
 /// A silent port.
 pub const SILENCE: StereoBuf = [[0.0; SLICE]; 2];
 
+/// Whether a delaying module is in the signal path ([`ModuleKind::in_path`]): one off by a
+/// cable still delays (docs/modular_rack.md 5.3). While its switch changes that, the rack
+/// crosses between its two timelines ([`Crossing`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Path {
+    Out,
+    Entering,
+    In,
+    Leaving,
+}
+
 /// What is the same for every module in a slice.
 pub struct SliceCtx<'a> {
     /// The samples of the slice, 1..=[`SLICE`].
@@ -34,19 +45,53 @@ pub struct SliceCtx<'a> {
     pub transport_playing: bool,
     /// `1 - exp(-1 / (SMOOTH_SECONDS * SAMPLE_RATE))`.
     pub smooth_k: f64,
-    /// Whether the module of this step is in the signal path ([`ModuleKind::in_path`]): a
-    /// delaying module off by a cable still delays (docs/modular_rack.md 5.3).
-    pub in_path: bool,
+    /// Where the module of this step is, if it delays.
+    pub path: Path,
+    /// During a crossing, the share of the new timeline in each sample.
+    pub share: &'a [f64; SLICE],
     /// MASTER IN's key buses (channel 0 the TR-808's, 1 the TR-909's) for ORB-ClassComp's
     /// internal key (docs/modular_rack.md 2.3), silence where the caller gave none.
     pub key: &'a StereoBuf,
     /// How long ORB-ClassComp's key waits: the latency of the audio at its input, `A` of
-    /// docs/modular_rack.md 5.2.
-    pub key_delay: usize,
+    /// docs/modular_rack.md 5.2: on the old and on the new timeline, equal but in a crossing.
+    pub key_delay: [usize; 2],
     /// How long each input waits on its compensation line, `d = A - L_in` of
-    /// docs/modular_rack.md 5.1 (0 for an input without a cable): only the mixer's differ from
-    /// 0, where paths join.
-    pub in_delay: [usize; MAX_INPUTS],
+    /// docs/modular_rack.md 5.1 (0 for an input without a cable), on the old and on the new
+    /// timeline: only the mixer's differ from 0, where paths join.
+    pub in_delay: [[usize; MAX_INPUTS]; 2],
+}
+
+impl SliceCtx<'_> {
+    /// The end of a delaying module: `out` holds what it makes of `inp`, delayed, unless it is
+    /// out of the path. Out, `inp` passes; coming in or leaving, the two cross.
+    fn cross_path(&self, inp: &StereoBuf, out: &mut StereoBuf) {
+        if self.path == Path::In {
+            return;
+        }
+        for (out, inp) in out.iter_mut().zip(inp) {
+            for (i, (out, &dry)) in out.iter_mut().zip(inp).take(self.n).enumerate() {
+                *out = match self.path {
+                    Path::Entering => fade_to(dry, *out, self.share[i]),
+                    Path::Leaving => fade_to(*out, dry, self.share[i]),
+                    _ => dry,
+                };
+            }
+        }
+    }
+}
+
+/// `dry` into `wet` by a unit's switch over a slice of `n` samples: all of `wet` when it is
+/// fully on.
+fn fade_unit(on: &mut OnFade, enabled: bool, n: usize, dry: &StereoBuf, wet: &mut StereoBuf) {
+    if enabled && on.is_full() {
+        return;
+    }
+    for i in 0..n {
+        let share = on.step(enabled);
+        for (wet, dry) in wet.iter_mut().zip(dry) {
+            wet[i] = fade_to(dry[i], wet[i], share);
+        }
+    }
 }
 
 /// What a module adds to its meter over a call: the largest gain reduction (compressor,
@@ -111,15 +156,16 @@ pub trait RackModule: Default {
     /// `MasterRack::reset` always did): the next slice primes it again.
     ///
     /// It runs on the audio thread (a module coming in with a plan change). The default builds
-    /// the module on the stack and moves it in: at most 8960 bytes (ORB-Vinyl; ORB-Rotary
-    /// 4440, ORB-LIMAX 2520, the others under 1.3 KiB), the size the fixed chain already
-    /// builds there when a vinyl or rotary unit switches on (`Vinyl::default()` in
-    /// `VinylModule::process`). ORB-ClassComp (about 32 KiB, its key line) resets in place.
+    /// the module on the stack and moves it in: at most 9600 bytes (ORB-Vinyl; ORB-Rotary
+    /// 5520, ORB-EQ1 4304, ORB-LIMAX 3120, the others under 0.8 KiB), about the size the fixed
+    /// chain already built there when a vinyl or rotary unit switched on. ORB-ClassComp (about 32
+    /// KiB, its key line) resets in place.
     fn reset(&mut self) {
         *self = Self::default();
     }
     /// Sets the coefficients of its filters from `bank`, keeping their state: all of them with
-    /// `force`, else only those whose parameters moved since the last call.
+    /// `force`, else only those whose parameters moved since the last call. Not of the filters
+    /// that glide ([`Section`], [`Filter`]), which take their knobs as they run.
     fn set_filters(&mut self, _bank: &MasterRackSettings, _force: bool) {}
     /// Processes `ctx.n` samples from `ins` into `outs` with the settings `bank` (the panel's or
     /// a control block's effective ones), adding to its meter in `acc`.
@@ -377,64 +423,52 @@ impl RackModule for LfoModule {
     }
 }
 
-/// SUB CLEAN: a 24 dB/oct infrasonic high-pass, ORB-EQ1's input stage (task-235; task-212 had
-/// made it a module of its own, whose code this is, unchanged). Its settings are the bank's
-/// `sub_clean`.
-#[derive(Debug, Clone, Default)]
-struct SubCleanStage {
-    // two cascaded sections per channel
-    l: [Biquad; 2],
-    r: [Biquad; 2],
-    /// The cutoff the filters were computed for.
-    filters_for: f32,
-}
-
-impl SubCleanStage {
-    fn reset(&mut self) {
-        for b in self.l.iter_mut().chain(self.r.iter_mut()) {
-            b.reset();
-        }
-    }
-
-    fn set_filters(&mut self, bank: &MasterRackSettings, force: bool) {
-        let cutoff = bank.sub_clean.cutoff_hz;
-        if force || self.filters_for != cutoff {
-            let sub_fc = cutoff as f64;
-            for b in self.l.iter_mut().chain(self.r.iter_mut()) {
-                b.set_highpass(sub_fc);
-            }
-        }
-        self.filters_for = cutoff;
-    }
-}
-
-/// ORB-EQ1: SUB CLEAN at its input (task-235), then the cuts, six bands (stereo, mid or side)
-/// and the output gain. SUB CLEAN has its own ON switch: it works with the EQ off too.
+/// ORB-EQ1: SUB CLEAN at its input (task-235: a 24 dB/oct infrasonic high-pass, the bank's
+/// `sub_clean`), then the cuts, six bands (stereo, mid or side) and the output gain. SUB CLEAN
+/// has its own ON switch: it works with the EQ off too.
+///
+/// The filters' knobs glide and their switches fade ([`Section`]); a band whose GAIN is at 0 dB
+/// is off, and one that changes between STEREO, MID and SIDE fades out of the one and into the
+/// other. ACTIVE fades the whole EQ.
 #[derive(Debug, Clone)]
 pub struct EqModule {
-    sub_clean: SubCleanStage,
-    // the cut filters per channel (two sections each); per band the filter of the left or mid
-    // path (`[0]`) and of the right or side path (`[1]`)
-    low_cut: [[Biquad; 2]; 2],
-    high_cut: [[Biquad; 2]; 2],
-    bands: [[Biquad; 2]; EQ_BANDS],
+    // two cascaded sections each; a cut's second one is in at 24 dB/oct
+    sub_clean: [Section; 2],
+    low_cut: [Section; 2],
+    high_cut: [Section; 2],
+    /// Per band its filter and the signal it is on: a band on the mid or the side filters that
+    /// one alone.
+    bands: [(Section, EqTarget); EQ_BANDS],
     sm_out: Smooth,
+    on: OnFade,
     primed: bool,
-    /// The settings the filters were computed for.
-    filters_for: MasterEqSettings,
 }
 
 impl Default for EqModule {
     fn default() -> Self {
         Self {
-            sub_clean: SubCleanStage::default(),
-            low_cut: [[Biquad::default(); 2]; 2],
-            high_cut: [[Biquad::default(); 2]; 2],
-            bands: [[Biquad::default(); 2]; EQ_BANDS],
+            sub_clean: [Section::new(Shape::HighPass); 2],
+            low_cut: [Section::new(Shape::HighPass); 2],
+            high_cut: [Section::new(Shape::LowPass); 2],
+            bands: std::array::from_fn(|i| (Section::new(band_shape(i)), EqTarget::Stereo)),
             sm_out: Smooth::default(),
+            on: OnFade::default(),
             primed: false,
-            filters_for: MasterEqSettings::default(),
         }
+    }
+}
+
+/// `[l, r]` to `[mid, side]` over the first `n` samples.
+fn to_mid_side([l, r]: &mut StereoBuf, n: usize) {
+    for (l, r) in l[..n].iter_mut().zip(&mut r[..n]) {
+        (*l, *r) = (0.5 * (*l + *r), 0.5 * (*l - *r));
+    }
+}
+
+/// `[mid, side]` to `[l, r]` over the first `n` samples.
+fn from_mid_side([m, s]: &mut StereoBuf, n: usize) {
+    for (m, s) in m[..n].iter_mut().zip(&mut s[..n]) {
+        (*m, *s) = (*m + *s, *m - *s);
     }
 }
 
@@ -447,51 +481,6 @@ impl RackModule for EqModule {
         bank.eq.enabled || bank.sub_clean.enabled || on_cabled
     }
 
-    fn reset(&mut self) {
-        self.sub_clean.reset();
-        for b in self
-            .low_cut
-            .iter_mut()
-            .chain(self.high_cut.iter_mut())
-            .flatten()
-            .chain(self.bands.iter_mut().flatten())
-        {
-            b.reset();
-        }
-        self.primed = false;
-    }
-
-    fn set_filters(&mut self, bank: &MasterRackSettings, force: bool) {
-        self.sub_clean.set_filters(bank, force);
-        let eq = bank.eq;
-        let old = self.filters_for;
-        if force || old.low_cut != eq.low_cut {
-            for ch in 0..2 {
-                set_cut(&mut self.low_cut[ch], &eq.low_cut, true);
-            }
-        }
-        if force || old.high_cut != eq.high_cut {
-            for ch in 0..2 {
-                set_cut(&mut self.high_cut[ch], &eq.high_cut, false);
-            }
-        }
-        for (i, (pair, band)) in self.bands.iter_mut().zip(&eq.bands).enumerate() {
-            // the target (stereo, mid, side) picks the path, not the coefficients
-            let b = &old.bands[i];
-            let same = (b.enabled, b.freq, b.gain_db, b.q)
-                == (band.enabled, band.freq, band.gain_db, band.q);
-            if !force && same {
-                continue;
-            }
-            let f = band_filter(i, band);
-            for b in pair {
-                // keep the state, take the new coefficients
-                (b.b0, b.b1, b.b2, b.a1, b.a2) = (f.b0, f.b1, f.b2, f.a1, f.a2);
-            }
-        }
-        self.filters_for = eq;
-    }
-
     fn process(
         &mut self,
         ctx: &SliceCtx,
@@ -501,80 +490,105 @@ impl RackModule for EqModule {
         _acc: &mut ModuleAcc,
     ) {
         let (inp, out) = (ins[0], &mut outs[0]);
-        let sub_enabled = bank.sub_clean.enabled;
+        let n = ctx.n;
         let s = &bank.eq;
-        let enabled = s.enabled;
-        let low_cut = s.low_cut.enabled;
-        let high_cut = s.high_cut.enabled;
         let out_t = 10.0f64.powf(s.output_db as f64 / 20.0);
-        let mut target = [None; EQ_BANDS];
-        for (t, band) in target.iter_mut().zip(&s.bands) {
-            if band.enabled && band.gain_db.abs() >= 0.01 {
-                *t = Some(band.target);
-            }
-        }
-        let ms = target
-            .iter()
-            .any(|t| matches!(t, Some(EqTarget::Mid | EqTarget::Side)));
         if !self.primed {
             self.sm_out.cur = out_t;
             self.primed = true;
         }
-        for i in 0..ctx.n {
-            let gain = self.sm_out.step(out_t, ctx.smooth_k);
-            let mut l = inp[0][i];
-            let mut r = inp[1][i];
-            // SUB CLEAN, then the cuts, stereo bands, mid/side bands, output gain
-            if sub_enabled {
-                l = cascade(&mut self.sub_clean.l, l);
-                r = cascade(&mut self.sub_clean.r, r);
-            }
-            if enabled {
-                if low_cut {
-                    l = cascade(&mut self.low_cut[0], l);
-                    r = cascade(&mut self.low_cut[1], r);
-                }
-                if high_cut {
-                    l = cascade(&mut self.high_cut[0], l);
-                    r = cascade(&mut self.high_cut[1], r);
-                }
-                for (pair, target) in self.bands.iter_mut().zip(&target) {
-                    if *target == Some(EqTarget::Stereo) {
-                        l = pair[0].process(l);
-                        r = pair[1].process(r);
-                    }
-                }
-                if ms {
-                    let mut mid = 0.5 * (l + r);
-                    let mut side = 0.5 * (l - r);
-                    for (pair, target) in self.bands.iter_mut().zip(&target) {
-                        match target {
-                            Some(EqTarget::Mid) => mid = pair[0].process(mid),
-                            Some(EqTarget::Side) => side = pair[1].process(side),
-                            _ => {}
-                        }
-                    }
-                    l = mid + side;
-                    r = mid - side;
-                }
-                l *= gain;
-                r *= gain;
-            }
-            out[0][i] = l;
-            out[1][i] = r;
+        let mut gain = [0.0; SLICE];
+        for g in &mut gain[..n] {
+            *g = self.sm_out.step(out_t, ctx.smooth_k);
         }
+        for (out, inp) in out.iter_mut().zip(inp) {
+            out[..n].copy_from_slice(&inp[..n]);
+        }
+
+        // SUB CLEAN, then the cuts, stereo bands, mid/side bands, output gain
+        let sub = bank.sub_clean;
+        let sub = sub.enabled.then(|| Tone::cut(sub.cutoff_hz as f64));
+        for f in &mut self.sub_clean {
+            let [l, r] = &mut *out;
+            f.run(sub, [&mut l[..n], &mut r[..n]]);
+        }
+        let back = !self.on.is_unused();
+        if self.on.begin(s.enabled) && back {
+            let cuts = self.low_cut.iter_mut().chain(&mut self.high_cut);
+            for f in cuts.chain(self.bands.iter_mut().map(|(f, _)| f)) {
+                f.restart();
+            }
+        }
+        if !s.enabled && self.on.is_out() {
+            return;
+        }
+        let dry = *out;
+        for (cut, pair) in [
+            (&s.low_cut, &mut self.low_cut),
+            (&s.high_cut, &mut self.high_cut),
+        ] {
+            let tone = cut_tone(cut);
+            for (f, tone) in pair.iter_mut().zip([tone, tone.filter(|_| cut.steep)]) {
+                let [l, r] = &mut *out;
+                f.run(tone, [&mut l[..n], &mut r[..n]]);
+            }
+        }
+        let mut tones = [None; EQ_BANDS];
+        let mut ms = false;
+        for ((tone, (f, on)), band) in tones.iter_mut().zip(&mut self.bands).zip(&s.bands) {
+            // a band that is out goes where it is wanted; one that is not leaves first
+            if f.is_out() {
+                *on = band.target;
+            }
+            *tone = band_tone(band).filter(|_| *on == band.target);
+            if *on == EqTarget::Stereo {
+                let [l, r] = &mut *out;
+                f.run(*tone, [&mut l[..n], &mut r[..n]]);
+            } else {
+                ms |= tone.is_some() || !f.is_out();
+            }
+        }
+        if ms {
+            to_mid_side(out, n);
+        }
+        for ((f, on), tone) in self.bands.iter_mut().zip(tones) {
+            match on {
+                EqTarget::Stereo => {}
+                EqTarget::Mid => f.run(tone, [&mut out[0][..n]]),
+                EqTarget::Side => f.run(tone, [&mut out[1][..n]]),
+            }
+        }
+        if ms {
+            from_mid_side(out, n);
+        }
+        for ch in out.iter_mut() {
+            for (x, g) in ch[..n].iter_mut().zip(&gain) {
+                *x *= g;
+            }
+        }
+        fade_unit(&mut self.on, s.enabled, n, &dry, out);
     }
 }
 
 /// STEREO: bass mono and width (task-212: its own module).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct StereoModule {
     // Bass mono: a 24 dB/oct high-pass (two cascaded sections) on the side signal
-    side_hp: [Biquad; 2],
+    side_hp: [Section; 2],
     sm_width: Smooth,
+    on: OnFade,
     primed: bool,
-    /// The crossover the filters were computed for.
-    filters_for: f32,
+}
+
+impl Default for StereoModule {
+    fn default() -> Self {
+        Self {
+            side_hp: [Section::new(Shape::HighPass); 2],
+            sm_width: Smooth::default(),
+            on: OnFade::default(),
+            primed: false,
+        }
+    }
 }
 
 impl RackModule for StereoModule {
@@ -586,24 +600,6 @@ impl RackModule for StereoModule {
         bank.stereo.enabled || on_cabled
     }
 
-    fn reset(&mut self) {
-        for b in &mut self.side_hp {
-            b.reset();
-        }
-        self.primed = false;
-    }
-
-    fn set_filters(&mut self, bank: &MasterRackSettings, force: bool) {
-        let freq = bank.stereo.bass_mono_freq;
-        if force || self.filters_for != freq {
-            let cross_fc = freq as f64;
-            for b in &mut self.side_hp {
-                b.set_highpass(cross_fc);
-            }
-        }
-        self.filters_for = freq;
-    }
-
     fn process(
         &mut self,
         ctx: &SliceCtx,
@@ -613,37 +609,51 @@ impl RackModule for StereoModule {
         _acc: &mut ModuleAcc,
     ) {
         let (inp, out) = (ins[0], &mut outs[0]);
-        let enabled = bank.stereo.enabled;
-        let bass_mono = bank.stereo.bass_mono_enabled;
-        let width_t = bank.stereo.width as f64;
+        let n = ctx.n;
+        let s = &bank.stereo;
+        let width_t = s.width as f64;
         if !self.primed {
             self.sm_width.cur = width_t;
             self.primed = true;
         }
-        for i in 0..ctx.n {
-            let width = self.sm_width.step(width_t, ctx.smooth_k);
-            let mut l = inp[0][i];
-            let mut r = inp[1][i];
-            // Bass mono high-passes the side signal (24 dB/oct), so what is below the
-            // crossover is mono and a mono input passes untouched. (Subtracting a low-passed
-            // copy instead cannot cancel: the low-pass lags in phase, and at 40 Hz with a 100 Hz
-            // crossover it removes almost nothing.)
-            if enabled {
-                if bass_mono {
-                    let mid = 0.5 * (l + r);
-                    let side = cascade(&mut self.side_hp, 0.5 * (l - r)) * width;
-                    l = mid + side;
-                    r = mid - side;
-                } else if (width - 1.0).abs() > 0.001 {
-                    let mid = 0.5 * (l + r);
-                    let side = 0.5 * (l - r) * width;
-                    l = mid + side;
-                    r = mid - side;
-                }
-            }
-            out[0][i] = l;
-            out[1][i] = r;
+        let mut width = [0.0; SLICE];
+        for w in &mut width[..n] {
+            *w = self.sm_width.step(width_t, ctx.smooth_k);
         }
+        for (out, inp) in out.iter_mut().zip(inp) {
+            out[..n].copy_from_slice(&inp[..n]);
+        }
+        let back = !self.on.is_unused();
+        if self.on.begin(s.enabled) && back {
+            for f in &mut self.side_hp {
+                f.restart();
+            }
+        }
+        if !s.enabled && self.on.is_out() {
+            return;
+        }
+        // Bass mono high-passes the side signal (24 dB/oct), so what is below the crossover is
+        // mono and a mono input passes untouched. (Subtracting a low-passed copy instead cannot
+        // cancel: the low-pass lags in phase, and at 40 Hz with a 100 Hz crossover it removes
+        // almost nothing.)
+        let tone = s
+            .bass_mono_enabled
+            .then(|| Tone::cut(s.bass_mono_freq as f64));
+        let bass_mono = tone.is_some() || !self.side_hp[0].is_out();
+        let mut ms = *out;
+        to_mid_side(&mut ms, n);
+        for f in &mut self.side_hp {
+            f.run(tone, [&mut ms[1][..n]]);
+        }
+        for i in 0..n {
+            // at a width of 1 without bass mono the input passes untouched
+            if bass_mono || (width[i] - 1.0).abs() > 0.001 {
+                let (mid, side) = (ms[0][i], ms[1][i] * width[i]);
+                out[0][i] = mid + side;
+                out[1][i] = mid - side;
+            }
+        }
+        fade_unit(&mut self.on, s.enabled, n, inp, out);
     }
 }
 
@@ -672,55 +682,100 @@ impl RackModule for VinylModule {
         _acc: &mut ModuleAcc,
     ) {
         let (inp, out) = (ins[0], &mut outs[0]);
-        let enabled = ctx.in_path;
-        // switched off by a cable: still in the path, all dry (the mix glides to 0)
+        // switched off by a cable: still in the path, all dry (the mix glides to 0); by hand
+        // the crossing takes it out
         let mut vs = bank.vinyl;
-        if !vs.enabled {
+        if !vs.enabled && ctx.path != Path::Leaving {
             vs.mix = 0.0;
         }
         let p = VinylParams::new(&vs, ctx.transport_playing);
         // the record starts and stops in about 150 ms
         let gate_k = 1.0 - (-1.0 / (0.150 * SAMPLE_RATE)).exp();
-        if enabled && !self.was_on {
-            // a unit switched on starts clean: no stale audio in its delay line
-            self.vinyl = Vinyl::default();
-        }
-        self.was_on = enabled;
-        if enabled {
-            self.vinyl.set_cartridge(&vs);
-        }
-        for i in 0..ctx.n {
-            let mut l = inp[0][i];
-            let mut r = inp[1][i];
-            if enabled {
-                (l, r) = self.vinyl.process(l, r, &p, ctx.smooth_k, gate_k);
+        let on = ctx.path != Path::Out;
+        if on && !self.was_on {
+            // a unit switched on starts clean; its delay line has the signal up to now, for the
+            // crossing, but after a bypass or a plan change, when that is stale
+            if ctx.path == Path::Entering {
+                self.vinyl.start_warm();
+            } else {
+                self.vinyl = Vinyl::default();
             }
-            out[0][i] = l;
-            out[1][i] = r;
         }
+        self.was_on = on;
+        if on {
+            self.vinyl
+                .process(inp, out, ctx.n, &p, ctx.smooth_k, gate_k);
+        } else {
+            self.vinyl.feed(inp, ctx.n);
+        }
+        ctx.cross_path(inp, out);
     }
 }
 
-/// F38-BCSH: sample and hold at the RATE, then the bit depth.
+/// The crusher in one MODE: the held samples, and the high crush's crossover low-pass.
+#[derive(Debug, Clone, Copy, Default)]
+struct Crusher {
+    mode: CrushMode,
+    hold: [f64; 2],
+    low: [f64; 2],
+}
+
+impl Crusher {
+    /// The crushed sample of `dry`; `take` is whether the hold takes a new one.
+    #[inline]
+    fn process(&mut self, dry: [f64; 2], take: bool, levels: f64, lp_k: f64) -> [f64; 2] {
+        // high crush crushes only what is above the crossover (a one-pole split, which sums
+        // back to the input exactly)
+        let mut src = dry;
+        if self.mode == CrushMode::HighCrush {
+            for ch in 0..2 {
+                self.low[ch] += lp_k * (dry[ch] - self.low[ch]);
+                src[ch] = dry[ch] - self.low[ch];
+            }
+        }
+        if take {
+            let sine = self.mode == CrushMode::SineCrush;
+            for (hold, x) in self.hold.iter_mut().zip(src) {
+                *hold = crush_sample(x, levels, sine);
+            }
+        }
+        let mut wet = self.hold;
+        if self.mode == CrushMode::HighCrush {
+            for (w, low) in wet.iter_mut().zip(self.low) {
+                *w += low;
+            }
+        }
+        wet
+    }
+}
+
+/// F38-BCSH: sample and hold at the RATE, then the bit depth. ACTIVE fades; a new MODE runs
+/// beside the old one while the two cross ([`ON_FADE`]). RATE and BITS are not smoothed: the
+/// steps they make are the unit's sound.
 #[derive(Debug, Clone)]
 pub struct BitcrushModule {
-    // the held samples, the hold phase, the high crush's crossover low-pass
-    hold: [f64; 2],
+    crusher: Crusher,
+    /// The crusher in the MODE before, and the samples left of the crossing from it.
+    old: Crusher,
+    cross: usize,
+    /// The hold phase, both crushers'.
     phase: f64,
-    low: [f64; 2],
     sm_mix: Smooth,
     sm_level: Smooth,
+    on: OnFade,
     primed: bool,
 }
 
 impl Default for BitcrushModule {
     fn default() -> Self {
         Self {
-            hold: [0.0; 2],
+            crusher: Crusher::default(),
+            old: Crusher::default(),
+            cross: 0,
             phase: 1.0,
-            low: [0.0; 2],
             sm_mix: Smooth::default(),
             sm_level: Smooth::default(),
+            on: OnFade::default(),
             primed: false,
         }
     }
@@ -749,7 +804,6 @@ impl RackModule for BitcrushModule {
         let enabled = s.enabled;
         let step = s.rate_hz() / SAMPLE_RATE;
         let levels = 2.0f64.powf((s.bits as f64).clamp(1.0, 16.0));
-        let mode = s.mode;
         let mix_t = (s.mix as f64).clamp(0.0, 1.0);
         let level_t = 10.0f64.powf((s.level_db as f64).clamp(-24.0, 6.0) / 20.0);
         let lp_k = 1.0 - (-2.0 * PI * HIGH_CRUSH_HZ / SAMPLE_RATE).exp();
@@ -758,42 +812,59 @@ impl RackModule for BitcrushModule {
             self.sm_level.cur = level_t;
             self.primed = true;
         }
+        let back = !self.on.is_unused();
+        let now = [inp[0][0], inp[1][0]];
+        if self.on.begin(enabled) {
+            // the hold takes the next sample
+            self.crusher = Crusher {
+                mode: s.mode,
+                hold: [0.0; 2],
+                low: if back { now } else { [0.0; 2] },
+            };
+            self.phase = 1.0;
+            self.cross = 0;
+        }
+        if enabled && self.cross == 0 && s.mode != self.crusher.mode {
+            // the new MODE starts holding the signal as it is
+            self.old = self.crusher;
+            self.crusher = Crusher {
+                mode: s.mode,
+                hold: [0.0; 2],
+                low: now,
+            };
+            // the loop takes this sample again: `low` moves twice on it, while the fade is at 0
+            self.crusher.process(now, true, levels, lp_k);
+            self.cross = ON_FADE;
+        }
         for i in 0..ctx.n {
+            let on = self.on.step(enabled);
             let mix = self.sm_mix.step(mix_t, ctx.smooth_k);
             let level = self.sm_level.step(level_t, ctx.smooth_k);
-            let mut l = inp[0][i];
-            let mut r = inp[1][i];
-            if enabled {
-                let dry = [l, r];
-                // high crush crushes only what is above the crossover (a one-pole split, which
-                // sums back to the input exactly)
-                let mut src = dry;
-                if mode == CrushMode::HighCrush {
-                    for ch in 0..2 {
-                        self.low[ch] += lp_k * (dry[ch] - self.low[ch]);
-                        src[ch] = dry[ch] - self.low[ch];
-                    }
-                }
+            let dry = [inp[0][i], inp[1][i]];
+            let mut wet = dry;
+            if on > 0.0 {
                 self.phase += step;
-                if self.phase >= 1.0 {
+                let take = self.phase >= 1.0;
+                if take {
                     self.phase -= self.phase.floor();
-                    let sine = mode == CrushMode::SineCrush;
-                    for (hold, x) in self.hold.iter_mut().zip(src) {
-                        *hold = crush_sample(x, levels, sine);
-                    }
                 }
-                let mut wet = self.hold;
-                if mode == CrushMode::HighCrush {
-                    for (w, low) in wet.iter_mut().zip(self.low) {
-                        *w += low;
-                    }
+                wet = self.crusher.process(dry, take, levels, lp_k);
+                if self.cross > 0 {
+                    self.cross -= 1;
+                    let share = fade_curve(ON_FADE - self.cross);
+                    let old = self.old.process(dry, take, levels, lp_k);
+                    wet = [0, 1].map(|ch| fade_to(old[ch], wet[ch], share));
                 }
                 acc.max = acc.max.max(wet[0].abs().max(wet[1].abs()) as f32);
-                l = (dry[0] + mix * (wet[0] - dry[0])) * level;
-                r = (dry[1] + mix * (wet[1] - dry[1])) * level;
             }
-            out[0][i] = l;
-            out[1][i] = r;
+            for ch in 0..2 {
+                let y = (dry[ch] + mix * (wet[ch] - dry[ch])) * level;
+                out[ch][i] = if on > 0.0 {
+                    fade_to(dry[ch], y, on)
+                } else {
+                    dry[ch]
+                };
+            }
         }
     }
 }
@@ -823,31 +894,31 @@ impl RackModule for RotaryModule {
         _acc: &mut ModuleAcc,
     ) {
         let (inp, out) = (ins[0], &mut outs[0]);
-        let enabled = ctx.in_path;
-        // switched off by a cable: still in the path, dry at unity (mix and volume glide)
+        // switched off by a cable: still in the path, dry at unity (mix and volume glide); by
+        // hand the crossing takes it out
         let mut rs = bank.rotary;
-        if !rs.enabled {
+        if !rs.enabled && ctx.path != Path::Leaving {
             rs.mix = 0.0;
             rs.volume_db = 0.0;
         }
         let p = RotaryParams::new(&rs);
-        if enabled && !self.was_on {
-            // a unit switched on starts clean: no stale audio in its delay lines
-            self.rotary = Rotary::default();
-        }
-        self.was_on = enabled;
-        if enabled {
-            self.rotary.prepare(&p);
-        }
-        for i in 0..ctx.n {
-            let mut l = inp[0][i];
-            let mut r = inp[1][i];
-            if enabled {
-                (l, r) = self.rotary.process(l, r, &p, ctx.smooth_k);
+        let on = ctx.path != Path::Out;
+        if on && !self.was_on {
+            // a unit switched on starts clean; for the crossing its delay lines have the signal
+            // up to now, but after a bypass or a plan change, when that is stale
+            if ctx.path == Path::Entering {
+                self.rotary.start_warm(&p, ctx.smooth_k);
+            } else {
+                self.rotary = Rotary::default();
             }
-            out[0][i] = l;
-            out[1][i] = r;
         }
+        self.was_on = on;
+        if on {
+            self.rotary.process(inp, out, ctx.n, &p, ctx.smooth_k);
+        } else {
+            self.rotary.feed(inp, ctx.n);
+        }
+        ctx.cross_path(inp, out);
     }
 }
 
@@ -1004,7 +1075,12 @@ impl RackModule for CompressorModule {
             self.sm_mix.cur = mix_t;
             self.primed = true;
         }
-        self.on.begin(enabled);
+        if self.on.begin(enabled) {
+            // the gain reduction and the sidechain of when it was switched off are stale
+            (self.gr, self.slow) = (0.0, 0.0);
+            self.sidechain_l.reset();
+            self.sidechain_r.reset();
+        }
         for i in 0..ctx.n {
             let on = self.on.step(enabled);
             let makeup = self.sm_makeup.step(makeup_t, ctx.smooth_k);
@@ -1104,11 +1180,6 @@ impl RackModule for ClassCompModule {
         acc: &mut ModuleAcc,
     ) {
         let (inp, out) = (ins[0], &mut outs[0]);
-        let key_ch = match bank.classcomp.key {
-            KeySource::Mix => None,
-            KeySource::Tr808 => Some(0),
-            KeySource::Tr909 => Some(1),
-        };
         let enabled = bank.classcomp.enabled;
         let cc = ClassCompParams::new(&bank.classcomp);
         if !self.primed {
@@ -1116,14 +1187,24 @@ impl RackModule for ClassCompModule {
             self.sm_out.cur = cc.output_target();
             self.primed = true;
         }
-        self.on.begin(enabled);
+        if self.on.begin(enabled) {
+            // the gain reduction of when it was switched off is stale
+            self.classcomp = ClassComp::default();
+        }
+        self.classcomp.begin(&cc);
+        let [old_delay, new_delay] = ctx.key_delay;
         for i in 0..ctx.n {
             let on = self.on.step(enabled);
             // the sidechain key: in, and out delayed
             self.key_line[self.key_pos] = [ctx.key[0][i], ctx.key[1][i]];
-            let kout = self.key_line[(self.key_pos + COMP_LINE - ctx.key_delay) % COMP_LINE];
+            let at = |d: usize| self.key_line[(self.key_pos + COMP_LINE - d) % COMP_LINE];
+            let mut ext_key = at(new_delay);
+            if old_delay != new_delay {
+                for (k, old) in ext_key.iter_mut().zip(at(old_delay)) {
+                    *k = fade_to(old, *k, ctx.share[i]);
+                }
+            }
             self.key_pos = (self.key_pos + 1) % COMP_LINE;
-            let ext_key = key_ch.map(|c| kout[c]);
 
             let cc_in = self.sm_in.step(cc.input_target(), ctx.smooth_k);
             let cc_out = self.sm_out.step(cc.output_target(), ctx.smooth_k);
@@ -1142,11 +1223,23 @@ impl RackModule for ClassCompModule {
 }
 
 /// ORB-LIMAX: the lookahead brickwall limiter and maximizer.
+///
+/// Its switch has two halves, one after the other, so the BOOST is never heard without the
+/// limiter: on, the gain stage fades in first and then the BOOST and the soft clip; off, those
+/// go first. CEILING and the soft clip's amount glide.
 #[derive(Debug, Clone)]
 pub struct LimiterModule {
     audio_l: [f64; LOOKAHEAD_SAMPLES + 1],
     audio_r: [f64; LOOKAHEAD_SAMPLES + 1],
+    /// The ceiling each sample of the audio line came in with.
+    ceilings: [f64; LOOKAHEAD_SAMPLES + 1],
     audio_pos: usize,
+    /// The share of the gain stage, and of the BOOST and the soft clip.
+    limit: OnFade,
+    push: OnFade,
+    clip: OnFade,
+    ceiling: Glide,
+    clip_amount: Glide,
     target: [f64; LIMITER_WINDOW],
     smooth: [f64; LIMITER_WINDOW],
     pos: usize,
@@ -1163,7 +1256,13 @@ impl Default for LimiterModule {
         Self {
             audio_l: [0.0; LOOKAHEAD_SAMPLES + 1],
             audio_r: [0.0; LOOKAHEAD_SAMPLES + 1],
+            ceilings: [1.0; LOOKAHEAD_SAMPLES + 1],
             audio_pos: 0,
+            limit: OnFade::default(),
+            push: OnFade::default(),
+            clip: OnFade::default(),
+            ceiling: Glide::default(),
+            clip_amount: Glide::default(),
             target: [1.0; LIMITER_WINDOW],
             smooth: [1.0; LIMITER_WINDOW],
             pos: 0,
@@ -1212,41 +1311,60 @@ impl RackModule for LimiterModule {
     ) {
         let (inp, out) = (ins[0], &mut outs[0]);
         let s = &bank.limiter;
-        let enabled = s.enabled;
-        // switched off by a cable: the lookahead delay stays, without the gain
-        let in_path = ctx.in_path;
+        // off by a cable, the lookahead delay stays, without the gain; out of the path the
+        // switch has nothing to fade
+        let enabled = s.enabled && ctx.path != Path::Out;
+        if ctx.path == Path::Out {
+            self.limit.cut();
+            self.push.cut();
+        }
         let true_peak = s.true_peak;
         let boost_t = 10.0f64.powf(s.boost_db as f64 / 20.0);
-        let ceiling = 10.0f64.powf(s.ceiling_db as f64 / 20.0);
+        let ceiling_t = 10.0f64.powf(s.ceiling_db as f64 / 20.0);
         let rel = (-1.0 / ((s.release_ms as f64).max(5.0) * 0.001 * SAMPLE_RATE)).exp();
-        let clip = s.soft_clip.then_some(s.soft_clip_amount as f64);
+        let amount_t = s.soft_clip_amount as f64;
+        let k = glide_k();
         if !self.primed {
             self.sm_boost.cur = boost_t;
+            self.ceiling = Glide::at(ceiling_t);
+            self.clip_amount = Glide::at(amount_t);
+            self.ceilings.fill(ceiling_t);
             self.primed = true;
         }
+        if self.limit.begin(enabled) {
+            self.start_gain();
+        }
+        self.push.begin(enabled);
+        self.clip.begin(s.soft_clip);
         for i in 0..ctx.n {
+            let limit = self.limit.step(enabled || !self.push.is_out());
+            let push = self.push.step(enabled && self.limit.is_full());
+            let clip = self.clip.step(s.soft_clip) * push;
             let lim_boost = self.sm_boost.step(boost_t, ctx.smooth_k);
-            let mut l = inp[0][i];
-            let mut r = inp[1][i];
+            let ceiling = self.ceiling.step(ceiling_t, k);
+            let amount = self.clip_amount.step(amount_t, k);
 
-            let boost = if enabled { lim_boost } else { 1.0 };
-            let mut boosted_l = l * boost;
-            let mut boosted_r = r * boost;
-            if enabled && let Some(amount) = clip {
-                boosted_l = soft_clip(boosted_l, ceiling, amount);
-                boosted_r = soft_clip(boosted_r, ceiling, amount);
+            let boost = fade_to(1.0, lim_boost, push);
+            let mut boosted_l = inp[0][i] * boost;
+            let mut boosted_r = inp[1][i] * boost;
+            if clip > 0.0 {
+                boosted_l = fade_to(boosted_l, soft_clip(boosted_l, ceiling, amount), clip);
+                boosted_r = fade_to(boosted_r, soft_clip(boosted_r, ceiling, amount), clip);
             }
 
             let pa = self.audio_pos;
             self.audio_l[pa] = boosted_l;
             self.audio_r[pa] = boosted_r;
+            self.ceilings[pa] = ceiling;
             let next = (pa + 1) % (LOOKAHEAD_SAMPLES + 1);
             self.audio_pos = next;
             // the oldest entry: the sample from LOOKAHEAD_SAMPLES steps ago
             let delayed_l = self.audio_l[next];
             let delayed_r = self.audio_r[next];
+            let mut l = delayed_l;
+            let mut r = delayed_r;
 
-            if enabled {
+            if limit > 0.0 {
                 self.hist_l.rotate_left(1);
                 self.hist_r.rotate_left(1);
                 self.hist_l[ISP_TAPS - 1] = boosted_l;
@@ -1284,16 +1402,30 @@ impl RackModule for LimiterModule {
                 let gr_db = -20.0 * (gain + EPSILON).log10();
                 acc.max = acc.max.max(gr_db as f32);
 
-                // Absolute safety ceiling clamp
-                l = (delayed_l * gain).clamp(-ceiling, ceiling);
-                r = (delayed_r * gain).clamp(-ceiling, ceiling);
-            } else if in_path {
-                // off by a cable: the same delay, so the timeline does not move
-                l = delayed_l;
-                r = delayed_r;
+                // Absolute safety ceiling clamp. While CEILING glides down, the sample was rated
+                // against the one it came in with: the lower one of now would cut its top off.
+                let top = ceiling.max(self.ceilings[next]);
+                l = fade_to(l, (delayed_l * gain).clamp(-top, top), limit);
+                r = fade_to(r, (delayed_r * gain).clamp(-top, top), limit);
             }
             out[0][i] = l;
             out[1][i] = r;
+        }
+        ctx.cross_path(inp, out);
+    }
+}
+
+impl LimiterModule {
+    /// The gain stage as new, with the signal up to now for its peaks.
+    fn start_gain(&mut self) {
+        self.target.fill(1.0);
+        self.smooth.fill(1.0);
+        self.pos = 0;
+        self.env = 1.0;
+        let len = LOOKAHEAD_SAMPLES + 1;
+        for (i, (l, r)) in self.hist_l.iter_mut().zip(&mut self.hist_r).enumerate() {
+            let at = (self.audio_pos + len - ISP_TAPS + i) % len;
+            (*l, *r) = (self.audio_l[at], self.audio_r[at]);
         }
     }
 }
@@ -1415,11 +1547,11 @@ impl RackModule for MixerModule {
         // the longest path is shorter than a line (the const assert by `COMP_LINE`): a wait
         // past it is a broken bound, loud in the tests, clamped in a release build
         debug_assert!(
-            ctx.in_delay.iter().all(|&d| d < COMP_LINE),
+            ctx.in_delay.iter().flatten().all(|&d| d < COMP_LINE),
             "a compensation wait past the line: {:?}",
             ctx.in_delay
         );
-        let delays = ctx.in_delay.map(|d| d.min(COMP_LINE - 1));
+        let [old_delays, delays] = ctx.in_delay.map(|d| d.map(|d| d.min(COMP_LINE - 1)));
         for i in 0..ctx.n {
             let mut g = [[0.0f64; 2]; MIXER_CHANNELS];
             let mut x = [[0.0f64; 2]; MIXER_CHANNELS];
@@ -1431,6 +1563,10 @@ impl RackModule for MixerModule {
                 let line = &mut self.lines[c * COMP_LINE..(c + 1) * COMP_LINE];
                 line[self.pos] = [ins[c][0][i], ins[c][1][i]];
                 x[c] = line[(self.pos + COMP_LINE - delays[c]) % COMP_LINE];
+                if old_delays[c] != delays[c] {
+                    let old = line[(self.pos + COMP_LINE - old_delays[c]) % COMP_LINE];
+                    x[c] = [0, 1].map(|side| fade_to(old[side], x[c][side], ctx.share[i]));
+                }
             }
             self.pos = (self.pos + 1) % COMP_LINE;
             for side in 0..2 {

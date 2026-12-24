@@ -103,32 +103,85 @@ fn frozen_params() -> Vec<&'static params::Param> {
 }
 
 /// The controls whose moves click in the frozen copy and glide or fade in the live rack since
-/// task-269 (`master_rack/moving.rs` tests their moves). They have a random position in every
-/// scenario, and hold it: with them still, every sample is still the fixed chain's.
-const HELD: [&str; 7] = [
+/// task-269 and task-270 (`master_rack/moving.rs` tests their moves). They have a random
+/// position in every scenario, and hold it: with them still, every sample is still the fixed
+/// chain's. The bands' controls (`eq.band*`) are held too ([`is_held`]).
+const HELD: [&str; 36] = [
+    "eq.enabled",
+    "eq.sub_clean.enabled",
+    "eq.sub_clean.cutoff_hz",
+    "eq.low_cut.enabled",
+    "eq.low_cut.freq",
+    "eq.low_cut.steep",
+    "eq.high_cut.enabled",
+    "eq.high_cut.freq",
+    "eq.high_cut.steep",
+    "stereo.enabled",
+    "stereo.bass_mono",
+    "stereo.bass_mono_hz",
+    "vinyl.enabled",
+    "vinyl.cartridge",
+    "vinyl.rpm45",
+    "vinyl.wow",
+    "vinyl.flutter",
+    "vinyl.wear",
+    "bitcrush.enabled",
+    "bitcrush.mode",
+    "rotary.enabled",
+    "rotary.drive",
+    "rotary.crunch",
+    "rotary.xover_hz",
+    "rotary.blend",
+    "rotary.mic_distance",
     "saturation.enabled",
     "saturation.drive",
     "saturation.warmth",
     "compressor.enabled",
     "classcomp.enabled",
-    "rotary.blend",
-    "rotary.mic_distance",
+    "classcomp.solo",
+    "limiter.enabled",
+    "limiter.ceiling_db",
+    "limiter.soft_clip",
+    "limiter.soft_clip_amount",
 ];
 
-/// A random cable: a random jack into a random control but for [`HELD`]'s, a delaying unit's
-/// ON a quarter of the time; a taken jack or input plugs nothing.
+/// Whether the control `key` holds still within a scenario with the settings `s`.
+/// ORB-ClassComp's KEY and HPF do with SOLO on, which lets hear them change.
+fn is_held(key: &str, s: &MasterRackSettings) -> bool {
+    let heard = matches!(key, "classcomp.key" | "classcomp.sidechain") && s.classcomp.solo;
+    heard || key.starts_with("eq.band") || HELD.contains(&key)
+}
+
+/// A random cable: a random jack into a random control that is not held, a delaying unit's ON
+/// a quarter of the time; a taken jack or input plugs nothing.
+///
+/// The ON of ORB-Vinyl and of ORB-Rotary toggles by the cable as in the frozen copy (it was
+/// clean there) in a unit that is in the path already. ORB-LIMAX's clicked, so its cable has no
+/// trim: the unit stays as it is, on or off, and in the path. A cable that takes a delaying unit
+/// in or out of the path is not compared here; moving.rs measures it.
 fn plug_random(s: &mut MasterRackSettings, rng: &mut Rng) {
     let from = CvOutput::from_index(rng.below(CvOutput::COUNT)).unwrap();
     let to = if rng.chance(0.25) {
         id(DELAY_SWITCH_KEYS[rng.below(3)])
     } else {
         let all: Vec<ParamId> = params::ids()
-            .filter(|id| in_frozen(id.param()) && !HELD.contains(&id.key()))
+            .filter(|id| in_frozen(id.param()) && !is_held(id.key(), s))
             .collect();
         all[rng.below(all.len())]
     };
-    let trim = (rng.uniform() * 2.0 - 1.0) as f32;
+    let mut trim = (rng.uniform() * 2.0 - 1.0) as f32;
+    if to.key() == "limiter.enabled" {
+        trim = 0.0;
+    }
     let _ = s.cables.plug(CvCable { from, to, trim });
+}
+
+/// Which of the delaying units are in the path: on, or with a cable on their ON.
+fn in_path(s: &MasterRackSettings) -> [bool; 3] {
+    DELAY_SWITCH_KEYS.map(|key| {
+        let to = id(key);
+        to.param().get(s) >= 0.5 || s.cables.cable_into(to).is_some()
+    })
 }
 
 /// Every control at a random position, the rack on, `0..=17` random cables.
@@ -151,14 +204,17 @@ fn random_settings(rng: &mut Rng, all_on: bool) -> MasterRackSettings {
     s
 }
 
-/// A change between calls: a few controls moved (none of [`HELD`]), and sometimes the cables
-/// changed or all pulled out.
+/// A change between calls: a few controls moved (none that is held), and sometimes the cables
+/// changed or all pulled out. A change of the cables that would take a delaying unit into or
+/// out of the path is not made: the live rack crosses to the other latency (task-270), the
+/// frozen copy jumps.
 fn mutate(s: &mut MasterRackSettings, rng: &mut Rng) {
     let mut all = frozen_params();
-    all.retain(|p| !HELD.contains(&p.key));
+    all.retain(|p| !is_held(p.key, s));
     for _ in 0..1 + rng.below(4) {
         all[rng.below(all.len())].set_norm(s, rng.uniform());
     }
+    let before = *s;
     match rng.below(6) {
         0 => s.cables = CvPatch::default(),
         1 | 2 => plug_random(s, rng),
@@ -169,6 +225,9 @@ fn mutate(s: &mut MasterRackSettings, rng: &mut Rng) {
             }
         }
         _ => {}
+    }
+    if in_path(s) != in_path(&before) {
+        s.cables = before.cables;
     }
 }
 

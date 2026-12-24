@@ -367,23 +367,55 @@ de esta lista) en trozos de hasta `SLICE` = 32 muestras: MASTER IN, los diez mó
 despachados con un `match` sobre `ModuleKind` (dos búferes f64 que se alternan), METERS y
 MASTER OUT, que guarda los `f32`. Da las mismas muestras y medidores, bit a bit, que la cadena
 fija de main `e4fcb4f`: lo prueba `master_rack/equivalence.rs` contra la copia congelada
-`master_rack/legacy/` (200 escenarios de 3 s y 40 exportaciones). Desde task-269 los
-controles que en la copia congelada chasquean y en el rack ya no (`HELD`: ACTIVE, DRIVE y WARMTH
-de SATURATION, ACTIVE de ORB-VCA200 y de ORB-ClassComp, BLEND y MIC DISTANCE de ORB-Rotary)
-toman una posición al azar por escenario y se quedan quietos; los demás se siguen moviendo.
+`master_rack/legacy/` (200 escenarios de 3 s y 40 exportaciones). Desde task-269 y task-270 los
+controles que en la copia congelada chasquean y en el rack ya no (`HELD` y las bandas de
+ORB-EQ1: los de la tabla de «Controles sin clics») toman una posición al azar por escenario y se
+quedan quietos; los demás se siguen moviendo.
 
 El PAD de MASTER IN (task-268) resta 10 dB al destino del suavizado del TRIM (una sola
 ganancia, antes del medidor IN y sin tocar las salidas KEY): conmutarlo suena como un salto del
 TRIM de 10 dB, sin clic, y apagado no cambia ningún bit.
 
-Los niveles y mezclas del rack (TRIM, MIX, MAKE-UP y similares) se suavizan por muestra, sin
-clics; también BLEND y MIC DISTANCE de ORB-Rotary desde task-269. **No todos los controles están
-suavizados**: las bandas de ORB-EQ1 (GAIN, FREQ y Q), sus cortes e interruptores, los
-interruptores de STEREO, los ACTIVE con latencia, el SOLO de
-ORB-ClassComp y algunas perillas de ORB-Vinyl, ORB-Rotary y ORB-LIMAX saltan al moverse. Se mide
-con `cargo test --release -p orb-engine --lib -- --ignored --nocapture survey`, que mueve cada
-control a mano, de un salto y con un cable, e imprime la mayor segunda diferencia de la salida
-contra la del control quieto. `process_stereo` no reserva
+**Controles sin clics (task-269 y task-270).** Mover un control mientras suena no chasquea, y con
+los controles quietos cada muestra es la de siempre. Los niveles y mezclas (TRIM, MIX, MAKE-UP y
+similares, BLEND y MIC DISTANCE) se suavizan por muestra con un polo; en un salto grande de una
+ganancia ese polo deja una esquina leve (la mayor, el OUTPUT de ORB-EQ1: 0,0046 en el tono y
+0,010 en la mezcla, contra 0,2 a 4 de los clics que había). Los demás:
+
+| Unidad | Controles | Cómo |
+|---|---|---|
+| ORB-EQ1 | FREQ, GAIN y Q de las bandas; FREQ de los cortes; CUTOFF de SUB CLEAN | el filtro se desliza (`Filter`) |
+| ORB-EQ1 | ACTIVE; SUB CLEAN; cortes y su pendiente (la segunda sección); banda encendida, su GAIN al pasar por 0 dB (a menos de 0,01 dB está fuera) y su Estéreo-Mid-Side (sale de una señal y entra en la otra) | fundido de 10 ms (`OnFade`, `Section`) |
+| STEREO | ACTIVE, BASS MONO; su frecuencia | fundido; el filtro se desliza |
+| ORB-Vinyl | cartucho, WEAR | sus tres filtros y su ganancia se deslizan |
+| ORB-Vinyl | WOW, FLUTTER, 45 RPM | la profundidad del retardo se desliza en unos 0,1 s: se oye la aguja acomodarse, no un salto |
+| F38-BCSH | ACTIVE, MODE | fundido; al cambiar de modo corren los dos 10 ms |
+| ORB-Rotary | DRIVE, CRUNCH; X-OVER | la ganancia se desliza y CRUNCH se funde; el filtro se desliza |
+| ORB-ClassComp | SOLO; con SOLO puesto, KEY y HPF | fundido entre la mezcla y la llave, y entre la llave vieja y la nueva (solo en lo que se oye: el detector cambia en el acto) |
+| ORB-LIMAX | CEILING, la cantidad de SOFT CLIP; SOFT CLIP | se deslizan (el recorte de seguridad usa el techo de cuando la muestra entró); fundido |
+| ORB-Vinyl, ORB-Rotary, ORB-LIMAX | ACTIVE a mano | cruce de 10 ms entre las dos latencias, sin hueco (`Crossing`, abajo en Latencia) |
+
+- *Deslizar* (`master_rack/glide.rs`) son dos polos de 5 ms seguidos: uno solo deja una esquina
+  al empezar que se mide. `Filter`, quieto, es el bicuadrático de siempre bit a bit; mientras se
+  mueve corre en forma directa 1, cuyo estado son las últimas entradas y salidas y vale para
+  cualquier coeficiente. La frecuencia y Q van en logaritmo y la ganancia en dB, a un paso cada
+  32 muestras de una rejilla propia, con los coeficientes en línea recta dentro del paso.
+- *Fundir*: un filtro o una unidad que está fuera no gasta nada, y al volver arranca desde la
+  señal del momento. Un interruptor dado vuelta en medio de su fundido espera el final (dar la
+  vuelta ahí sería una esquina): a lo sumo 10 ms.
+- ORB-LIMAX entra en dos partes (primero la etapa que limita, después BOOST y SOFT CLIP) y sale
+  al revés, para que BOOST nunca suene sin limitar: tarda 20 ms.
+- ORB-VCA200 y ORB-ClassComp vuelven a encenderse **sin la reducción de ganancia** que tenían al
+  apagarse (task-270). Con 8:1 a −24 dB, apagado en una parte fuerte y vuelto a encender en una
+  suave, la vieja dejaba el sonido 13 a 14 dB abajo y seguía a más de 1 dB medio segundo
+  después; ahora coincide desde el principio. El precio: encendido en una parte fuerte, entra
+  5 dB alto y tarda 30 ms (su ataque) en llegar a menos de 1 dB.
+- **Lo que sigue saltando, porque es su sonido**: RATE y BITS de F38-BCSH (escalones de una
+  retención y de una grilla).
+
+Se mide con `cargo test --release -p orb-engine --lib -- --ignored --nocapture survey`, que mueve
+cada control a mano, de un salto y con un cable, e imprime la mayor segunda diferencia de la salida
+contra la del control quieto. `... rack_cost` mide el costo. `process_stereo` no reserva
 memoria (todo son arreglos de tamaño fijo): el test `no_alloc` del reproductor lo comprueba con
 el rack activo desde task-203 (cada unidad encendida, cables de CV, ajustes nuevos mientras
 toca).
@@ -391,7 +423,9 @@ toca).
 **Latencia:** con el limitador activo el rack retrasa la salida 64 muestras (≈1,45 ms a
 44,1 kHz), con el simulador de vinilo encendido 192 más (`VINYL_DELAY`, ≈4,35 ms) y con
 ORB-Rotary encendido 40 más (`ROTARY_DELAY`). Con el rack en bypass
-es cero. `process_interleaved_i16` compensa la suma (`latency_samples`).
+es cero. `process_interleaved_i16` compensa la suma (`latency_samples`). Al encender o apagar a
+mano una de esas unidades mientras suena, el rack cruza en 10 ms de la latencia vieja a la nueva
+(`Crossing`, `docs/modular_rack.md` 5.3): se oye un peine muy corto y ningún hueco.
 
 ### Los medidores master de ReBirth (task-211)
 

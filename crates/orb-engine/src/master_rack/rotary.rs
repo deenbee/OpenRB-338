@@ -14,7 +14,10 @@
 
 use std::f64::consts::PI;
 
-use super::{Biquad, DcBlock, SAMPLE_RATE, Smooth, hermite};
+use super::{
+    DcBlock, Filter, Glide, OnFade, SAMPLE_RATE, SILENCE, SLICE, Shape, Smooth, StereoBuf, Tone,
+    fade_to, glide_k, hermite,
+};
 
 /// The average delay of the unit, in samples (the middle of the rotors' Doppler swing).
 pub const ROTARY_DELAY: usize = 40;
@@ -189,9 +192,13 @@ fn read(buf: &[f64; BUF], pos: usize, d: f64) -> f64 {
 /// The state of ORB-Rotary.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Rotary {
-    lp: [Biquad; 2],
-    hp: [Biquad; 2],
-    xover: f64,
+    // the crossover's two sections each, which glide with X-OVER FREQ
+    lp: [Filter; 2],
+    hp: [Filter; 2],
+    /// The preamp: its DRIVE, its share (it is out at DRIVE 0) and CRUNCH's share in it.
+    drive: Glide,
+    preamp: OnFade,
+    crunch: OnFade,
     dc: DcBlock,
     horn_buf: [f64; BUF],
     drum_buf: [f64; BUF],
@@ -222,10 +229,12 @@ pub(super) struct Rotary {
 
 impl Default for Rotary {
     fn default() -> Self {
-        let mut r = Self {
-            lp: [Biquad::default(); 2],
-            hp: [Biquad::default(); 2],
-            xover: 0.0,
+        Self {
+            lp: [Filter::new(Shape::LowPass); 2],
+            hp: [Filter::new(Shape::HighPass); 2],
+            drive: Glide::default(),
+            preamp: OnFade::default(),
+            crunch: OnFade::default(),
             dc: DcBlock::default(),
             horn_buf: [0.0; BUF],
             drum_buf: [0.0; BUF],
@@ -247,20 +256,19 @@ impl Default for Rotary {
             auto_seen: RotorSpeed::Slow,
             rng: 0x9e37_79b9_7f4a_7c15,
             fast: false,
-        };
-        r.set_xover(RotarySettings::default().xover_hz as f64);
-        r
+        }
     }
 }
 
 /// What ORB-Rotary does in one block, from its settings.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RotaryParams {
-    xover: f64,
+    xover: Tone,
     crunch: bool,
     use_preamp: bool,
-    g: f64,
-    norm: f64,
+    drive: f64,
+    /// [`preamp_gain`] at `drive`, of SMOOTH and of CRUNCH.
+    gains: [(f64, f64); 2],
     /// The speeds the rotors head for, slow and fast (both 0 with STOP).
     slow_target: (f64, f64),
     fast_target: (f64, f64),
@@ -280,18 +288,17 @@ pub(super) struct RotaryParams {
 impl RotaryParams {
     pub(super) fn new(s: &RotarySettings) -> Self {
         let drive = (s.drive as f64).clamp(0.0, 1.0);
-        let (g, norm) = preamp_gain(drive, s.crunch);
         let accel = 2.0f64.powf((0.5 - (s.accel as f64).clamp(0.0, 1.0)) * 2.0);
         let dist = (s.mic_distance as f64).clamp(0.0, 1.0);
         // the mics' angles from the cabinet's front: wide when close, narrower when far
         let spread = PI * (1.0 - 0.5 * dist);
         let blend = (s.blend as f64).clamp(0.0, 1.0);
         Self {
-            xover: (s.xover_hz as f64).clamp(200.0, 2_000.0),
+            xover: Tone::cut((s.xover_hz as f64).clamp(200.0, 2_000.0)),
             crunch: s.crunch,
             use_preamp: drive > 0.001,
-            g,
-            norm,
+            drive,
+            gains: [false, true].map(|crunch| preamp_gain(drive, crunch)),
             slow_target: s.target_hz_at(RotorSpeed::Slow),
             fast_target: s.target_hz_at(RotorSpeed::Fast),
             speed: s.speed,
@@ -314,22 +321,45 @@ impl RotaryParams {
 }
 
 impl Rotary {
-    fn set_xover(&mut self, fc: f64) {
-        for b in &mut self.lp {
-            b.set_lowpass(fc);
+    /// Takes the first `n` samples of `inp` into the dry line, while the unit is off
+    /// ([`Rotary::start_warm`]).
+    pub(super) fn feed(&mut self, inp: &StereoBuf, n: usize) {
+        for (&l, &r) in inp[0][..n].iter().zip(&inp[1][..n]) {
+            self.dry_buf[0][self.pos] = l;
+            self.dry_buf[1][self.pos] = r;
+            self.pos = (self.pos + 1) & MASK;
         }
-        for b in &mut self.hp {
-            b.set_highpass(fc);
-        }
-        self.xover = fc;
     }
 
-    /// Takes a block's parameters: the crossover's coefficients, the smoothers' start.
-    pub(super) fn prepare(&mut self, p: &RotaryParams) {
-        if p.xover != self.xover {
-            self.set_xover(p.xover);
+    /// A unit switched on in the middle of a signal: as new, then through what the dry line
+    /// has of it, so that the rotors' lines and the crossover are full when it is first heard.
+    pub(super) fn start_warm(&mut self, p: &RotaryParams, smooth_k: f64) {
+        let Self { dry_buf, pos, .. } = *self;
+        *self = Self::default();
+        let mut inp = SILENCE;
+        let mut out = SILENCE;
+        for block in 0..BUF / SLICE {
+            for (inp, line) in inp.iter_mut().zip(&dry_buf) {
+                for (i, x) in inp.iter_mut().enumerate() {
+                    *x = line[(pos + block * SLICE + i) & MASK];
+                }
+            }
+            self.process(&inp, &mut out, SLICE, p, smooth_k);
+        }
+    }
+
+    /// Takes a block's parameters: the smoothers' and the switches' start.
+    fn prepare(&mut self, p: &RotaryParams) {
+        if self.preamp.begin(p.use_preamp) {
+            self.drive = Glide::at(p.drive);
+        }
+        if self.crunch.begin(p.crunch) {
+            self.dc = DcBlock::default();
         }
         if !self.primed {
+            for f in self.lp.iter_mut().chain(&mut self.hp) {
+                f.start(p.xover, None);
+            }
             self.sm_mix.cur = p.mix_t;
             self.sm_vol.cur = p.vol_t;
             self.sm_doppler.cur = p.doppler_t;
@@ -374,29 +404,77 @@ impl Rotary {
         self.auto_fast
     }
 
-    /// One stereo sample.
+    /// One sample through the preamp. While DRIVE glides its gains are computed per sample
+    /// (`k` is [`glide_k`]); CRUNCH and SMOOTH cross, each at its own gain.
     #[inline]
+    fn preamp(&mut self, x: f64, p: &RotaryParams, k: f64) -> f64 {
+        let on = self.preamp.step(p.use_preamp);
+        let crunch = self.crunch.step(p.crunch);
+        let drive = self.drive.step(p.drive, k);
+        if on <= 0.0 {
+            return x;
+        }
+        let gain = |crunch: bool| {
+            if drive == p.drive {
+                p.gains[usize::from(crunch)]
+            } else {
+                preamp_gain(drive, crunch)
+            }
+        };
+        let mut y = 0.0;
+        if crunch < 1.0 {
+            let (g, norm) = gain(false);
+            y = preamp(x, g, false, norm);
+        }
+        if crunch > 0.0 {
+            let (g, norm) = gain(true);
+            y = fade_to(y, self.dc.process(preamp(x, g, true, norm)), crunch);
+        }
+        fade_to(x, y, on)
+    }
+
+    /// The first `n` samples of `inp` into `out`.
     pub(super) fn process(
+        &mut self,
+        inp: &StereoBuf,
+        out: &mut StereoBuf,
+        n: usize,
+        p: &RotaryParams,
+        smooth_k: f64,
+    ) {
+        self.prepare(p);
+        // the cabinet has one input: the preamp gets the mono sum
+        let k = glide_k();
+        let mut low = [0.0; SLICE];
+        for i in 0..n {
+            low[i] = self.preamp(0.5 * (inp[0][i] + inp[1][i]), p, k);
+        }
+        let mut high = low;
+        for (band, pair) in [(&mut low, &mut self.lp), (&mut high, &mut self.hp)] {
+            for f in pair {
+                f.run(p.xover, [&mut band[..n]]);
+            }
+        }
+        for i in 0..n {
+            let (l, r) = (inp[0][i], inp[1][i]);
+            (out[0][i], out[1][i]) = self.cabinet(l, r, low[i], high[i], p, smooth_k);
+        }
+    }
+
+    /// One stereo sample: the dry `l` and `r`, and the drum's and the horn's band.
+    #[inline]
+    fn cabinet(
         &mut self,
         l: f64,
         r: f64,
+        low: f64,
+        high: f64,
         p: &RotaryParams,
         smooth_k: f64,
     ) -> (f64, f64) {
         let mix = self.sm_mix.step(p.mix_t, smooth_k);
         let vol = self.sm_vol.step(p.vol_t, smooth_k);
         let doppler = self.sm_doppler.step(p.doppler_t, smooth_k);
-
-        // the cabinet has one input: the preamp gets the mono sum
-        let mut x = 0.5 * (l + r);
-        if p.use_preamp {
-            x = preamp(x, p.g, p.crunch, p.norm);
-            if p.crunch {
-                x = self.dc.process(x);
-            }
-        }
-        let low = super::cascade(&mut self.lp, x);
-        let high = super::cascade(&mut self.hp, x);
         let pos = self.pos;
         self.horn_buf[pos] = high;
         self.drum_buf[pos] = low;

@@ -4,7 +4,9 @@
 //! TR-808's or the TR-909's whole channel, with a key filter and SOLO), and output gain.
 //! Feed-forward, stereo linked, log-domain detector; zero latency.
 
-use super::{Biquad, EPSILON, SAMPLE_RATE, gain_reduction_db};
+use super::{
+    Biquad, EPSILON, ON_FADE, OnFade, SAMPLE_RATE, fade_curve, fade_to, gain_reduction_db,
+};
 
 /// The ratio the RATIO knob reads as ∞:1 (a limiter): at or above it the slope is 1.
 pub const CLASSCOMP_RATIO_INF: f32 = 100.0;
@@ -159,6 +161,23 @@ pub(super) struct ClassComp {
     gr: f64,
     /// A slow average of the gain reduction, for the adaptive release.
     slow: f64,
+    /// The share of what SOLO lets hear.
+    solo: OnFade,
+    heard: Heard,
+}
+
+/// The key as SOLO lets it be heard. When KEY or the filter's switch changes, the detector
+/// takes the new key at once and this crosses to it in [`ON_FADE`] samples (task-270); a change
+/// during a crossing waits for its end.
+#[derive(Debug, Clone, Copy, Default)]
+struct Heard {
+    /// The key and whether it is filtered, now (or where a crossing goes) and before it.
+    now: (KeySource, bool),
+    old: (KeySource, bool),
+    /// The samples left of the crossing.
+    left: usize,
+    /// The filters of the TR-808's and the TR-909's key, which run while SOLO is heard.
+    ext: [Biquad; 2],
 }
 
 impl Default for ClassComp {
@@ -174,20 +193,67 @@ impl Default for ClassComp {
             key_ext,
             gr: 0.0,
             slow: 0.0,
+            solo: OnFade::default(),
+            heard: Heard::default(),
         }
     }
 }
 
+impl Heard {
+    /// The sample SOLO lets hear, of the mix `mix`, plain and filtered, or of the drum
+    /// machines' keys `ext`, with the settings `s`.
+    #[inline]
+    fn step(&mut self, s: &ClassCompSettings, mix: [[f64; 2]; 2], ext: [f64; 2]) -> [f64; 2] {
+        let filtered = [self.ext[0].process(ext[0]), self.ext[1].process(ext[1])];
+        if self.left == 0 && self.now != (s.key, s.sidechain) {
+            self.old = self.now;
+            self.now = (s.key, s.sidechain);
+            self.left = ON_FADE;
+        }
+        let key = |(key, filter): (KeySource, bool)| {
+            let of = |i: usize| [if filter { filtered[i] } else { ext[i] }; 2];
+            match key {
+                KeySource::Mix => mix[usize::from(filter)],
+                KeySource::Tr808 => of(0),
+                KeySource::Tr909 => of(1),
+            }
+        };
+        let now = key(self.now);
+        if self.left == 0 {
+            return now;
+        }
+        self.left -= 1;
+        let old = key(self.old);
+        let share = fade_curve(ON_FADE - self.left);
+        [
+            fade_to(old[0], now[0], share),
+            fade_to(old[1], now[1], share),
+        ]
+    }
+}
+
 impl ClassComp {
+    /// Starts a slice.
+    pub(super) fn begin(&mut self, p: &ClassCompParams) {
+        if self.solo.begin(p.s.solo) {
+            // SOLO fades in what the key is now, its filters from silence
+            self.heard = Heard {
+                now: (p.s.key, p.s.sidechain),
+                ext: [Self::default().key_ext; 2],
+                ..Heard::default()
+            };
+        }
+    }
+
     /// One stereo sample with the smoothed input and output gains: returns the output and the
-    /// gain reduction in dB. `ext` is the external key's sample (a drum machine's channel) when
-    /// [`ClassCompSettings::key`] picks one; `None` listens to the mix.
+    /// gain reduction in dB. `ext` has the samples of the external keys (the TR-808's and the
+    /// TR-909's channel), of which [`ClassCompSettings::key`] picks one, or the mix.
     #[inline]
     pub(super) fn process(
         &mut self,
         l: f64,
         r: f64,
-        ext: Option<f64>,
+        ext: [f64; 2],
         p: &ClassCompParams,
         input: f64,
         output: f64,
@@ -197,10 +263,15 @@ impl ClassComp {
         // the key filters run all the time, so switching the filter on does not click
         let kl = self.key[0].process(l);
         let kr = self.key[1].process(r);
-        let (sl, sr) = match ext {
+        // the external keys, scaled by the input gain like the mix
+        let ext = ext.map(|k| k * input);
+        let picked = match p.s.key {
+            KeySource::Mix => None,
+            KeySource::Tr808 => Some(ext[0]),
+            KeySource::Tr909 => Some(ext[1]),
+        };
+        let (sl, sr) = match picked {
             Some(k) => {
-                // the external key, scaled by the input gain like the mix
-                let k = k * input;
                 let kf = self.key_ext.process(k);
                 let k = if p.s.sidechain { kf } else { k };
                 (k, k)
@@ -218,10 +289,21 @@ impl ClassComp {
             self.gr = rel * self.gr + (1.0 - rel) * target;
         }
         self.slow += (self.gr - self.slow) * p.slow_k;
-        if p.s.solo {
-            return (sl * output, sr * output, self.gr);
+        let solo = self.solo.step(p.s.solo);
+        let key = if solo > 0.0 {
+            let k = self.heard.step(&p.s, [[l, r], [kl, kr]], ext);
+            k.map(|k| k * output)
+        } else {
+            [0.0; 2]
+        };
+        if solo >= 1.0 {
+            return (key[0], key[1], self.gr);
         }
         let gain = 10.0f64.powf(-self.gr / 20.0) * output;
-        (l * gain, r * gain, self.gr)
+        let (l, r) = (l * gain, r * gain);
+        if solo > 0.0 {
+            return (fade_to(l, key[0], solo), fade_to(r, key[1], solo), self.gr);
+        }
+        (l, r, self.gr)
     }
 }
