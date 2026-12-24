@@ -1,10 +1,11 @@
 ---
 id: TASK-272
 title: 'Decide: do Master Rack edits mark the song as modified'
-status: To Do
+status: Done
 assignee:
   - '@pingw33n'
 created_date: '2026-12-24T18:15:14Z'
+updated_date: '2026-12-24T19:31:57Z'
 labels:
   - decision
   - ui
@@ -29,3 +30,9 @@ Options:
 
 Recommendation: 1, because the rack is saved with the song and an unsaved edit is lost silently.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Decided by the user on 2026-12-24: option 1, every Master Rack edit marks the song as modified, so the app asks to save before it is lost. Built in task-274.
+<!-- SECTION:FINAL_SUMMARY:END -->
