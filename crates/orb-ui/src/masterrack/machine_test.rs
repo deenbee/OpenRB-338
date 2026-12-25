@@ -10,7 +10,7 @@ use orb_player::{Audio, CALL_FRAMES};
 
 use super::super::zoomed_rack_ui;
 use super::*;
-use crate::app::App;
+use crate::app::{AUTOMATED, App};
 use crate::link::{Link, Msg};
 use crate::rack_file::{self, RackCvTrims};
 use crate::settings::{RackTexture, Settings};
@@ -23,12 +23,17 @@ struct Harness {
     app: App,
     audio: Audio,
     time: f64,
+    /// The keys held.
+    keys: Modifiers,
     shapes: Vec<ClippedShape>,
+    /// The app sets the process-wide wood and desk, which other tests change.
+    _look: crate::art::LookGuard,
 }
 
 impl Harness {
     /// The app on a new song with the rack open.
     fn new() -> Self {
+        let look = crate::art::LookGuard::take();
         let tables = Arc::new(orb_engine::tables::Tables::new());
         let (mut link, audio) = Link::new(tables, Some(rbm::standard::builtin_samples()));
         link.log = Some(vec![]);
@@ -40,7 +45,9 @@ impl Harness {
             app,
             audio,
             time: 0.0,
+            keys: NONE,
             shapes: vec![],
+            _look: look,
         };
         for _ in 0..3 {
             h.calls(1);
@@ -51,7 +58,7 @@ impl Harness {
 
     fn frame(&mut self, events: Vec<Event>) {
         self.time += 0.016;
-        let mut all = vec![Event::ModifiersChanged(NONE)];
+        let mut all = vec![Event::ModifiersChanged(self.keys)];
         all.extend(events);
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
@@ -94,8 +101,94 @@ impl Harness {
             pos: at,
             button,
             pressed,
-            modifiers: NONE,
+            modifiers: self.keys,
         }]);
+    }
+
+    /// A click with `keys` held, then what it did.
+    fn click(&mut self, at: Pos2, button: PointerButton, keys: Modifiers) {
+        self.keys = keys;
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.press(at, button, true);
+        self.press(at, button, false);
+        self.keys = NONE;
+        self.settle();
+    }
+
+    /// The frames in which a window that opens is measured and fades in.
+    fn settle(&mut self) {
+        for _ in 0..20 {
+            self.frame(vec![]);
+        }
+    }
+
+    /// Whether a green frame of an automated control is around `r`.
+    fn framed(&self, r: Rect) -> bool {
+        fn go(s: &Shape, r: Rect) -> bool {
+            match s {
+                Shape::Vec(all) => all.iter().any(|s| go(s, r)),
+                Shape::Rect(f) => {
+                    f.stroke.color == AUTOMATED
+                        && f.rect.contains_rect(r)
+                        && f.rect.center().distance(r.center()) < 1.0
+                        && (f.rect.size() - r.size()).max_elem() < 30.0
+                }
+                _ => false,
+            }
+        }
+        self.shapes.iter().any(|c| go(&c.shape, r))
+    }
+
+    /// Which LEVEL and PAN have the frame: on the plates, and on the panel's mixer.
+    fn frames(&self) -> [[[bool; 2]; MACHINES]; 2] {
+        let both = [Control::Level, Control::Pan];
+        let ctls = crate::layout::controls_for(self.app.settings.ui_variant);
+        let panel = |id: String| {
+            let c = ctls.iter().find(|c| c.id == id).expect("on the panel");
+            self.widget(egui::Id::unique(("hit", &c.kind, &c.id)))
+        };
+        [
+            std::array::from_fn(|k| both.map(|c| self.framed(self.plate(k, c)))),
+            std::array::from_fn(|k| both.map(|c| self.framed(panel(c.id(k))))),
+        ]
+    }
+
+    /// Puts an event of LEVEL or PAN of machine `k` in the song.
+    fn automate(&mut self, k: usize, c: Control, tick: i32) {
+        let link = self.app.link.as_mut().unwrap();
+        let (device, ctrl) = link.resolve_control(&c.id(k)).unwrap();
+        let e = orb_engine::seq::Event {
+            tick,
+            ctrl,
+            value: 90,
+        };
+        link.insert_track_events(device.id() as usize, vec![e]);
+    }
+
+    /// The ticks after 0 of the events of LEVEL or PAN of machine `k`.
+    fn events(&self, k: usize, c: Control) -> Vec<i32> {
+        let link = self.app.link.as_ref().unwrap();
+        let (device, ctrl) = link.resolve_control(&c.id(k)).unwrap();
+        link.loaded_tracks()[device.id() as usize]
+            .iter()
+            .filter(|e| e.ctrl == ctrl && e.tick > 0)
+            .map(|e| e.tick)
+            .collect()
+    }
+
+    /// The window `id` is seen, whole on the screen and in front of the rack's: a point of it over
+    /// the rack is its own. Its rectangle.
+    fn in_front(&self, id: egui::Id) -> Rect {
+        let area = |id| self.ctx.memory(|m| m.area_rect(id)).expect("the window");
+        let (r, rack) = (area(id), area(super::super::window_id()));
+        assert!(Rect::from_min_size(Pos2::ZERO, SCREEN).contains_rect(r));
+        let over = r.intersect(rack);
+        assert!(over.is_positive(), "{r:?} {rack:?}");
+        for at in [over.center(), over.lerp_inside(vec2(0.1, 0.9))] {
+            let top = self.ctx.layer_id_at(at).expect("a window there");
+            assert_eq!(top.id, id, "{at:?}");
+        }
+        r
     }
 
     fn drag(&mut self, from: Pos2, to: Pos2) {
@@ -309,6 +402,146 @@ fn a_move_is_recorded_and_the_automation_moves_the_plate() {
     }
     // where it was, the move, and back where the recording stopped or the song started over
     assert_eq!(seen[..2], [start, moved], "{seen:?}");
+}
+
+/// task-279 AC #1: LEVEL and PAN of a plate have the green frame exactly when the panel's have:
+/// with the option on and an event after the start, as the song changes.
+#[test]
+fn an_automated_control_has_the_panels_frame() {
+    const OFF: [[bool; 2]; MACHINES] = [[false; 2]; MACHINES];
+    let mut h = Harness::new();
+    h.settle();
+    let check = |h: &mut Harness, want: [[bool; 2]; MACHINES], what: &str| {
+        h.frame(vec![]);
+        assert_eq!(h.frames(), [want; 2], "{what}: the plates, the panel");
+    };
+    h.app.settings.show_automation = true;
+    // the song's starting values are no automation
+    for k in 0..MACHINES {
+        h.automate(k, Control::Level, 0);
+    }
+    check(&mut h, OFF, "a new song");
+    let mut want = OFF;
+    for (k, c) in [
+        (0, Control::Level),
+        (1, Control::Pan),
+        (3, Control::Level),
+        (3, Control::Pan),
+        (2, Control::Pan),
+    ] {
+        h.automate(k, c, 480);
+        want[k][usize::from(c == Control::Pan)] = true;
+        check(&mut h, want, &format!("{k} {c:?}"));
+    }
+    h.app.settings.show_automation = false;
+    check(&mut h, OFF, "the option off");
+    h.app.settings.show_automation = true;
+    check(&mut h, want, "the option on");
+    // in bypass and at another zoom too
+    h.app.master_rack.bypass = !h.app.master_rack.bypass;
+    h.app.master_rack.zoom = 0.75;
+    h.frame(vec![]);
+    check(&mut h, want, "zoom 0.75");
+    // another song: ReBirth's own files with a sweep of a level or a pan
+    let songs = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/songs/diag/songs/mixer_"
+    );
+    for (song, k, c) in [
+        ("level_sweep_808", 2, Control::Level),
+        ("pan_sweep_909", 3, Control::Pan),
+    ] {
+        h.app.doc.modified = false;
+        h.app
+            .open_song(std::path::Path::new(&format!("{songs}{song}.rbs")));
+        assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
+        h.app.master_rack.open = true;
+        h.calls(2);
+        h.settle();
+        let mut want = OFF;
+        want[k][usize::from(c == Control::Pan)] = true;
+        check(&mut h, want, song);
+    }
+}
+
+/// task-279 AC #2: a right click on LEVEL or PAN opens the automation editor of that machine's own
+/// parameter in front of the rack at its full height, also with the editor already open behind
+/// it, and the mouse is the editor's; Ctrl+right click shows all the automation, and the middle
+/// button clears the control's in the bar, or in the song with Ctrl.
+#[test]
+fn the_automation_editor_opens_in_front_of_the_rack() {
+    let (right, middle) = (PointerButton::Secondary, PointerButton::Middle);
+    let mut h = Harness::new();
+    h.app.panel.press("transport.mode", 0.0);
+    h.frame(vec![]);
+    assert!(h.app.panel.transport.song_mode);
+    h.app.settings.show_automation = true;
+    let area = |h: &Harness, id| h.ctx.memory(|m| m.area_rect(id)).unwrap();
+    let rack = area(&h, super::super::window_id());
+    assert!(rack.height() > 1000.0, "{rack:?}");
+    for k in 0..MACHINES {
+        for c in [Control::Level, Control::Pan] {
+            let run = format!("{k} {c:?}");
+            // the last one's editor is still open: a click on the rack puts it behind
+            let at = h.plate(k, c).center();
+            if h.ctx.layer_id_at(at).unwrap().id != super::super::window_id() {
+                h.app.auto_editor = None;
+                h.frame(vec![]);
+            }
+            let before = h.value(k, c);
+            h.click(at, right, NONE);
+            let editor = h.app.auto_editor.as_ref().expect("the editor");
+            assert_eq!(editor.control_id, c.id(k), "{run}");
+            // and its title says which machine's
+            let machine = ["TB-303 I", "TB-303 II", "TR-808", "TR-909"][k];
+            assert_eq!(editor.title, format!("{machine} Mixer {c:?}"));
+            let id = egui::Id::unique(("orb_auto_editor", editor.serial));
+            let r = h.in_front(id);
+            // a click on its curve, over the rack, draws there and does nothing on the rack
+            let file = to_text(&h.app.master_rack.settings);
+            assert!(h.events(k, c).is_empty(), "{run}");
+            h.click(r.center(), PointerButton::Primary, NONE);
+            assert_eq!(h.events(k, c).len(), 1, "{run}");
+            assert_eq!(h.value(k, c), before, "{run}");
+            assert_eq!(to_text(&h.app.master_rack.settings), file, "{run}");
+            h.in_front(id);
+            let pan = usize::from(c == Control::Pan);
+            assert!(h.frames()[0][k][pan], "{run}: the new automation's frame");
+        }
+    }
+    // the rack in front of the editor again, and a right click there
+    let old = h.app.auto_editor.as_ref().unwrap().serial;
+    let bar = area(&h, super::super::window_id()).center_top() + vec2(0.0, 8.0);
+    h.click(bar, PointerButton::Primary, NONE);
+    let behind = area(&h, egui::Id::unique(("orb_auto_editor", old))).center();
+    let top = h.ctx.layer_id_at(behind).unwrap().id;
+    assert_eq!(top, super::super::window_id(), "the rack covers the editor");
+    let at = h.plate(1, Control::Pan).center();
+    h.click(at, right, NONE);
+    let serial = h.app.auto_editor.as_ref().unwrap().serial;
+    assert_ne!(serial, old);
+    h.in_front(egui::Id::unique(("orb_auto_editor", serial)));
+    h.app.auto_editor = None;
+    h.frame(vec![]);
+    // Ctrl+right click
+    assert!(h.app.all_auto_editor.is_none());
+    h.click(at, right, Modifiers::CTRL);
+    assert!(h.app.auto_editor.is_none());
+    let serial = h.app.all_auto_editor.as_ref().expect("all of it").serial;
+    h.in_front(egui::Id::unique(("orb_all_automation", serial)));
+    h.app.all_auto_editor = None;
+    h.frame(vec![]);
+    // the middle button, on the panel's rule: this bar, and with Ctrl the song
+    let later = 3 * crate::model::BAR;
+    h.automate(1, Control::Pan, later);
+    h.app.doc.modified = false;
+    h.click(at, middle, NONE);
+    assert_eq!(h.events(1, Control::Pan), [later]);
+    assert!(h.app.doc.modified && h.frames()[0][1][1]);
+    h.click(at, middle, Modifiers::CTRL);
+    assert!(h.events(1, Control::Pan).is_empty());
+    assert!(!h.frames()[0][1][1]);
+    assert_eq!(h.events(1, Control::Level).len(), 1, "only that control's");
 }
 
 /// The texts of a frame with the rectangles of their ink.

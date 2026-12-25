@@ -139,7 +139,11 @@ pub fn control_title(id: &str) -> String {
         "dist" => "Distortion",
         "comp" => "Compressor",
         "pcf" => "PCF",
-        s if s.starts_with("mixer") => "Mixer",
+        "mixer1" => "TB-303 I Mixer",
+        "mixer2" => "TB-303 II Mixer",
+        "mixer3" => "TR-808 Mixer",
+        "mixer4" => "TR-909 Mixer",
+        "mixer" => "Mixer",
         "master" => "Master",
         _ => dev_part,
     };

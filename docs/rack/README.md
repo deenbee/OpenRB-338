@@ -107,6 +107,10 @@ without a cable: until you plug one, nothing changes.
   automation moves both, and a move here is recorded as one on the panel is. They work with POWER
   in bypass too. They belong to the song, not to the rack: they are not in the `.rbr`, and they have
   no jack on the back.
+- **Their automation** is the panel's too. With Options > Show Automated Controls on, a LEVEL or PAN
+  that the song automates has the green frame. Right-click one to open its automation curve;
+  Ctrl/Cmd+right-click shows all the automation of the song. In song mode, middle-click clears the
+  control's automation in the current bar, and Ctrl/Cmd+middle-click in the whole song.
 - **Audio:** AUDIO OUT, the machine alone, through its level, pan and mute and ReBirth's master
   level. ReBirth's master compressor and MASTER IN's TRIM and PAD act on the mix only.
 - **Plug a cable** into an AUDIO OUT and that machine, only that one, leaves MASTER IN's MIX OUT with

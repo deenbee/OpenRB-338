@@ -23,7 +23,7 @@ use super::{
     GREEN, MasterRack, PLATE_GAP, RED, ScrewHead, YELLOW, min_height_id, part_plate, patch, screw,
     widget_id,
 };
-use crate::app::{paint_art, paint_part};
+use crate::app::{automated_frame, paint_art, paint_part};
 use crate::art;
 use crate::behavior::{self, FADER_MAX};
 use crate::model::Panel;
@@ -46,6 +46,8 @@ const METER: [f32; 4] = [374.0, 23.0, 140.0, 9.0];
 /// Where the values are read, at the right of their controls.
 const LEVEL_TEXT_X: f32 = 275.0;
 const PAN_TEXT_X: f32 = 343.0;
+/// The knob with the ticks around it, the same on the four plates.
+const DIAL: Vec2 = vec2(27.6, 27.6);
 /// The fader's cap.
 const CAP: Vec2 = vec2(11.0, 15.0);
 
@@ -153,6 +155,8 @@ pub(crate) struct MachineStrips {
     pan: [i32; MACHINES],
     /// The mixer's meter bytes (0 to 127).
     meter: [u8; MACHINES],
+    /// Whether LEVEL and PAN have the panel's green frame of an automated control.
+    automated: [[bool; 2]; MACHINES],
     /// What the plates ask of the panel since the last [`Self::take_moves`].
     moves: Vec<(usize, Control, Move)>,
     /// The control in the hand: the engine's value does not move it (`Panel::adopt`).
@@ -160,11 +164,14 @@ pub(crate) struct MachineStrips {
 }
 
 impl MachineStrips {
-    /// Takes the panel's positions and meters, before the rack is drawn.
-    pub(crate) fn follow(&mut self, panel: &Panel) {
+    /// Takes the panel's positions and meters, and which of its controls (by id) have the frame
+    /// of an automated one, before the rack is drawn.
+    pub(crate) fn follow(&mut self, panel: &Panel, automated: impl Fn(&str) -> bool) {
         for k in 0..MACHINES {
-            self.level[k] = panel.fader(&Control::Level.id(k));
-            self.pan[k] = panel.knob(&Control::Pan.id(k));
+            let (level, pan) = (Control::Level.id(k), Control::Pan.id(k));
+            self.level[k] = panel.fader(&level);
+            self.pan[k] = panel.knob(&pan);
+            self.automated[k] = [automated(&level), automated(&pan)];
         }
         self.meter = panel.channel_bytes;
         self.held = None;
@@ -431,6 +438,9 @@ fn level(ui: &Ui, s: &mut MachineStrips, k: usize, places: &Places) {
         ui.painter()
             .rect_stroke(cap.expand(1.5), 3.0, ring, StrokeKind::Outside);
     }
+    if s.automated[k][0] {
+        mark_automated(ui, track);
+    }
     let v = behavior::fader_send(p);
     value(
         ui,
@@ -475,6 +485,9 @@ fn pan(ui: &Ui, s: &mut MachineStrips, k: usize, places: &Places) {
         ui.painter()
             .circle_stroke(r.center(), 10.6 * places.k, ring);
     }
+    if s.automated[k][1] {
+        mark_automated(ui, places.around(KNOB_X, ROW_Y, DIAL));
+    }
     let v = fmt_pan(behavior::knob_send(p));
     value(ui, k, places.pos(PAN_TEXT_X, ROW_Y), places.k, v.clone());
     resp.on_hover_cursor(CursorIcon::ResizeVertical)
@@ -482,6 +495,15 @@ fn pan(ui: &Ui, s: &mut MachineStrips, k: usize, places: &Places) {
             "{} PAN: {v}\n{TIP}\nShift: fine. Double click: reset.",
             LOOKS[k].name
         ));
+}
+
+/// The panel's green frame, with a dark line inside it: the green alone is weak on the silver
+/// plates and the pale one.
+fn mark_automated(ui: &Ui, r: Rect) {
+    let dark = Stroke::new(1.5, Color32::from_black_alpha(200));
+    ui.painter()
+        .rect_stroke(r.expand(1.5), 2.0, dark, StrokeKind::Inside);
+    automated_frame(ui, r);
 }
 
 /// Whether the control is marked: under the pointer or in the hand.

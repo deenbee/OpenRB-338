@@ -6,6 +6,7 @@
 //! scale change gives a new, crisp raster. The panel keeps its 624 x 510 aspect ratio; the
 //! space around it is the desk of `backdrop` (task-179).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -1491,9 +1492,9 @@ impl App {
         }
         self.drum_strips(ui, &view);
         self.instrument_selection(ui, &view);
-        if self.settings.show_automation {
-            self.automated_frames(ui, &view);
-        }
+        // once a frame: the rack's plates below take the same
+        let automated = self.automated_controls();
+        self.automated_frames(ui, &view, &automated);
 
         // Send what was done, take what the engine did (the panel follows playback).
         self.note_edits();
@@ -1538,7 +1539,9 @@ impl App {
             panel_area.min.y += MENU_H;
         }
         let panel = View::fit(panel_area, ctx.pixels_per_point()).rect(0.0, 0.0, PANEL_W, PANEL_H);
-        self.master_rack.machines.follow(&self.panel);
+        let mut machines = std::mem::take(&mut self.master_rack.machines);
+        machines.follow(&self.panel, |id| self.is_automated(&automated, id));
+        self.master_rack.machines = machines;
         if crate::masterrack::show(&ctx, &mut self.master_rack, panel) {
             self.send_rack();
         }
@@ -1771,15 +1774,14 @@ impl App {
         }
     }
 
-    /// Options > Show Automated Controls: a green frame on each control that the song automates
-    /// somewhere. An event at tick 0 is the song's starting value, not automation (as ORB-TKR
-    /// counts it).
-    fn automated_frames(&self, ui: &Ui, view: &View) {
-        let Some(link) = &self.link else {
-            return;
+    /// Options > Show Automated Controls: what the song automates somewhere, as (track,
+    /// controller); nothing with the option off. An event at tick 0 is the song's starting value,
+    /// not automation (as ORB-TKR counts it).
+    fn automated_controls(&self) -> HashSet<(usize, u8)> {
+        let Some(link) = self.link.as_ref().filter(|_| self.settings.show_automation) else {
+            return HashSet::new();
         };
-        let automated: std::collections::HashSet<(usize, u8)> = link
-            .loaded_tracks()
+        link.loaded_tracks()
             .iter()
             .enumerate()
             .flat_map(|(track, events)| {
@@ -1788,22 +1790,27 @@ impl App {
                     .filter(|e| e.tick > 0)
                     .map(move |e| (track, e.ctrl))
             })
-            .collect();
-        if automated.is_empty() {
-            return;
-        }
-        let stroke = egui::Stroke::new(1.5, Color32::from_rgb(0x3c, 0xe8, 0x4a));
+            .collect()
+    }
+
+    /// Whether the panel's control `id` is one of `automated` ([`Self::automated_controls`]).
+    fn is_automated(&self, automated: &HashSet<(usize, u8)>, id: &str) -> bool {
+        !automated.is_empty()
+            && self
+                .link
+                .as_ref()
+                .and_then(|l| l.resolve_control(id))
+                .is_some_and(|(device, ctrl)| automated.contains(&(device.id() as usize, ctrl)))
+    }
+
+    /// A green frame on each automated control of the panel. The Master Rack's machine plates
+    /// draw theirs ([`automated_frame`]).
+    fn automated_frames(&self, ui: &Ui, view: &View, automated: &HashSet<(usize, u8)>) {
         for c in &self.ctls {
-            if matches!(c.kind.as_str(), "area" | "steps" | "modview") {
-                continue;
-            }
-            let Some((device, ctrl)) = link.resolve_control(&c.id) else {
-                continue;
-            };
-            if automated.contains(&(device.id() as usize, ctrl)) {
-                let rect = view.rect(c.x, c.y, c.w, c.h).expand(1.5);
-                ui.painter()
-                    .rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Outside);
+            if !matches!(c.kind.as_str(), "area" | "steps" | "modview")
+                && self.is_automated(automated, &c.id)
+            {
+                automated_frame(ui, view.rect(c.x, c.y, c.w, c.h));
             }
         }
     }
@@ -2781,6 +2788,16 @@ impl App {
             }));
         }
     }
+}
+
+/// The color of the frame on an automated control.
+pub(crate) const AUTOMATED: Color32 = Color32::from_rgb(0x3c, 0xe8, 0x4a);
+
+/// The frame on an automated control that takes `r`, just outside it.
+pub(crate) fn automated_frame(ui: &Ui, r: Rect) {
+    let stroke = egui::Stroke::new(1.5, AUTOMATED);
+    ui.painter()
+        .rect_stroke(r.expand(1.5), 2.0, stroke, egui::StrokeKind::Outside);
 }
 
 /// The size of a background part: its rectangle (a missing part has none and draws nothing).

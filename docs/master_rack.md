@@ -888,11 +888,15 @@ PAN (balance, se lee `C`, `L 30`, `R 40`), separadas por una línea fina.
 `docs/modular_rack.md` 13). Una fila cada una: el nombre, la luz MASTER / DIRECT, LEVEL
 (deslizante horizontal, 0 a 127), PAN (perilla, `L 64` a `C` a `R 63`) y el medidor. LEVEL y PAN son
 los del mixer del panel, no del rack: mover uno mueve el otro, la automatización de la canción
-los mueve y un movimiento se graba igual. Actúan también con POWER en bypass y no se guardan en
-el `.rbr`. Cada placa tiene el aspecto de la sección de su máquina en el panel por defecto y no
-cambia con SKIN. Atrás tienen `AUDIO OUT`, que viene sin cable: conectarla saca esa máquina de la
-mezcla (`MIX OUT`) y la da limpia, sin sus efectos. Por ejemplo, las cuatro a `IN 1`..`IN 4` de un
-MIXER.
+los mueve y un movimiento se graba igual. Con *Show Automated Controls* encendido, LEVEL y PAN
+llevan el marco verde de los controles automatizados cuando lo lleva el control del panel
+(task-279). El clic derecho abre el editor de automatización de ese parámetro de ReBirth, delante del
+rack; `Ctrl` + clic derecho, toda la automatización, y el botón del medio la borra en el compás
+(con `Ctrl`, en toda la canción), en modo canción y como en el panel. Actúan también con POWER en
+bypass y no se guardan en el `.rbr`. Cada placa tiene el aspecto de la sección de su máquina en
+el panel por defecto y no cambia con SKIN. Atrás tienen `AUDIO OUT`, que viene sin cable:
+conectarla saca esa máquina de la mezcla (`MIX OUT`) y la da limpia, sin sus efectos. Por
+ejemplo, las cuatro a `IN 1`..`IN 4` de un MIXER.
 
 **La columna de módulos (`MODULES`, barra superior; `masterrack/column.rs`):** se muestra u oculta
 a la **izquierda** del rack. Mientras se ve, la ventana es `COLUMN_W` (224 puntos) más ancha,
