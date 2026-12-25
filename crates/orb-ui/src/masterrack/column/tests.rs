@@ -482,7 +482,8 @@ fn a_module_goes_out_by_the_column_or_remove() {
     }
 }
 
-/// AC #3: the header, the meters, MASTER IN and MASTER OUT cannot be taken.
+/// AC #3: the header, the meters, MASTER IN, the machines (task-275) and MASTER OUT cannot be
+/// taken.
 #[test]
 fn the_fixed_plates_stay() {
     let mut w = Win::new(1.0, RackTexture::Off);
@@ -492,6 +493,10 @@ fn the_fixed_plates_stay() {
         Plate::Header,
         Plate::Meters,
         Plate::MasterIn,
+        Plate::Machine(0),
+        Plate::Machine(1),
+        Plate::Machine(2),
+        Plate::Machine(3),
         Plate::MasterOut,
     ] {
         let from = w.plate(plate).left_top() + vec2(60.0, 18.0);
@@ -571,12 +576,14 @@ fn the_back_is_aligned_with_the_front_for_any_patch() {
 #[test]
 fn a_held_module_scrolls_the_rack_at_its_edge() {
     let mut w = Win::new(1.5, RackTexture::Off);
-    // the window short again
+    // the window 1400 points high: the first modules show under the machines, and the rack is
+    // still longer than the view, so there is somewhere to scroll
     let r = w.rect();
     let edge = pos2(r.center().x, r.bottom());
-    w.drag(edge, pos2(edge.x, r.top() + 900.0));
+    w.drag(edge, pos2(edge.x, r.top() + 1400.0));
     w.frames(3);
     let view = w.rack.column.view;
+    assert!(w.plate(Plate::MasterOut).bottom() > view.bottom() + 100.0);
     let top = w.plate(Plate::Header).top();
     let lfo = ModuleRef::new(ModuleKind::Lfo, 0);
     w.pick(w.handle(lfo), pos2(view.center().x, view.bottom() - 5.0));
@@ -1225,11 +1232,14 @@ fn the_arrows_are_off_while_something_is_held() {
 fn repeated_clicks_keep_moving_the_same_module() {
     for zoom in [1.0, 1.5] {
         let mut w = back(zoom, RackTexture::Off);
-        // the window short, so the rack scrolls
+        // the window 1400 points high: the first module's arrows show under the machines, and
+        // the rack is still longer than the view, so it scrolls
         let r = w.rect();
         let edge = pos2(r.center().x, r.bottom());
-        w.drag(edge, pos2(edge.x, r.top() + 900.0));
+        w.drag(edge, pos2(edge.x, r.top() + 1400.0));
         w.frames(3);
+        let end = w.plate(Plate::MasterOut).bottom();
+        assert!(end > w.rack.column.view.bottom() + 100.0, "zoom {zoom}");
         let m = w.modules()[0];
         let top = w.plate(Plate::Header).top();
         for (up, places) in [(false, [1, 2, 3]), (true, [2, 1, 0])] {
@@ -1487,6 +1497,7 @@ fn jack_wells(plate: Plate) -> usize {
         Plate::Header => 0,
         Plate::Meters => 1,
         Plate::MasterIn => 4,
+        Plate::Machine(_) => 1,
         Plate::MasterOut => 3,
         Plate::Module(m) => match m.kind {
             ModuleKind::Lfo => 5,
@@ -1806,7 +1817,7 @@ fn every_default_height_is_the_drawn_fronts() {
         w.frames(3);
         let drawn = &w.rack.unit_heights;
         let kinds = plates(&w.rack.settings.patch);
-        assert_eq!(kinds.len(), 16);
+        assert_eq!(kinds.len(), 20);
         let wrong: Vec<String> = kinds
             .iter()
             .filter(|p| drawn[p] != p.default_height())

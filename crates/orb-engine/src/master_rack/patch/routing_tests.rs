@@ -166,6 +166,97 @@ fn the_splitter_and_the_mixer_auto_route_on_their_main_ports() {
     assert_eq!(p.source(mx.input(1)), Some(sp.output(SPLITTER_OUT_B)));
 }
 
+/// The machines (docs/modular_rack.md 13): in every rack, fixed, without a cable, and no edit
+/// of the modules gives them one.
+#[test]
+fn the_machines_are_fixed_and_never_cabled_by_themselves() {
+    let kinds: Vec<K> = K::MOVABLE.into_iter().collect();
+    for mut p in [RackPatch::default(), RackPatch::empty()] {
+        for c in 0..MACHINES {
+            let k = ModuleRef::machine(c);
+            assert!(p.contains(k) && k.kind.is_fixed() && k.kind.unit().is_none());
+            assert_eq!((k.kind.inputs(), k.kind.outputs()), (0, 1));
+            assert_eq!(p.remove(k), Err(PatchError::Fixed));
+            assert_eq!(p.move_to(k, 0), Err(PatchError::Fixed));
+            assert_eq!(p.reorder(k, 0), Err(PatchError::Fixed));
+            assert_eq!(p.place_unrouted(k), Err(PatchError::Fixed));
+            assert!(!p.modules().contains(&k));
+        }
+        assert_eq!(p.insert(K::Machine, 0), Err(PatchError::Fixed));
+        for step in 0..60usize {
+            let at = step * 7 % (p.len() + 1);
+            match step % 3 {
+                0 | 1 => drop(p.insert(kinds[step % kinds.len()], at)),
+                _ if !p.is_empty() => {
+                    let k = p.modules()[at.min(p.len() - 1)];
+                    if step % 2 == 0 {
+                        p.move_to(k, step % p.len()).unwrap();
+                    } else {
+                        p.remove(k).unwrap();
+                    }
+                }
+                _ => {}
+            }
+            assert_eq!(p.machines(), [false; MACHINES], "step {step}");
+        }
+    }
+}
+
+/// A machine's cable obeys the rules of the others, and adds nothing to the plan but a source.
+#[test]
+fn a_machine_is_a_source_of_the_plan() {
+    let (mut p, mx) = mixer_patch();
+    let before = RunPlan::compile(&p).unwrap();
+    let a = ModuleRef::machine(0).output(0);
+    assert_eq!(p.connect(a, mx.input(0)), Err(PatchError::InputTaken));
+    p.disconnect(mx.input(2)).unwrap();
+    let free = RunPlan::compile(&p).unwrap();
+    p.connect(a, mx.input(2)).unwrap();
+    let mut two = p;
+    two.disconnect(mx.input(3)).unwrap();
+    assert_eq!(two.connect(a, mx.input(3)), Err(PatchError::OutputTaken));
+    assert_eq!(p.machines(), [true, false, false, false]);
+    assert!(p.is_heard(ModuleRef::machine(0)) && !p.is_heard(ModuleRef::machine(1)));
+    let plan = RunPlan::compile(&p).unwrap();
+    let step = plan.steps().iter().find(|s| s.module == mx).unwrap();
+    assert_eq!(step.inputs[2], Some((MACHINE_STEP, 0)));
+    // the steps and their buffers are the same: such a change needs no duck
+    assert_eq!(plan.steps().len(), before.steps().len());
+    assert!(plan.differs_in_machines_only(&free) && free.differs_in_machines_only(&plan));
+    // but one that puts another source in the machine's place does
+    assert!(!plan.differs_in_machines_only(&before));
+    p.disconnect(mx.input(2)).unwrap();
+    p.connect(ModuleRef::machine(1).output(0), mx.input(2))
+        .unwrap();
+    let other = RunPlan::compile(&p).unwrap();
+    assert!(!plan.differs_in_machines_only(&other));
+}
+
+/// Taking away the mixer the four machines go into leaves the rack with the mix, and them in
+/// it; a unit in a machine's cable leaves the cable.
+#[test]
+fn removing_what_a_machine_goes_into_silences_nothing() {
+    let mut p = RackPatch::empty();
+    let mx = p.insert(K::Mixer, 0).unwrap().module;
+    p.disconnect(mx.input(0)).unwrap();
+    for c in 0..MACHINES {
+        p.connect(ModuleRef::machine(c).output(0), mx.input(c as u8))
+            .unwrap();
+    }
+    let eq = p.insert(K::Eq, 0).unwrap().module;
+    // ORB-EQ1 went into the cable of the first one (MIX OUT is free: rule 3)
+    assert_eq!(p.source(eq.input(0)), Some(ModuleRef::machine(0).output(0)));
+    assert_eq!(p.machines(), [true; MACHINES]);
+    p.remove(eq).unwrap();
+    assert_eq!(p.source(mx.input(0)), Some(ModuleRef::machine(0).output(0)));
+    p.remove(mx).unwrap();
+    assert_eq!(p.machines(), [false; MACHINES]);
+    assert_eq!(
+        p.source(ModuleRef::MASTER_OUT.input(0)),
+        Some(ModuleRef::MASTER_IN.output(MASTER_IN_MIX))
+    );
+}
+
 /// docs/modular_rack.md 4, rule 4, its example as written: ORB-EQ1 above ORB-LIMAX,
 /// `limiter.out -> splitter.in` and `splitter.out_a -> eq.in` by hand, the limiter's input
 /// free. SATURATION inserted between ORB-EQ1 and ORB-LIMAX gets `eq.out -> saturation.in`, and

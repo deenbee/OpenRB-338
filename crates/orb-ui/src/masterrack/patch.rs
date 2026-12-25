@@ -522,13 +522,17 @@ pub(super) fn port_label(p: PortRef, output: bool) -> String {
 }
 
 /// An audio port by its module and its name: `ORB-EQ1 #2 AUDIO IN`.
-fn port_name(p: PortRef, output: bool) -> String {
+pub(super) fn port_name(p: PortRef, output: bool) -> String {
     format!("{} {}", module_name(p.module), port_label(p, output))
 }
 
 /// The text of an audio jack's tooltip: where its cable goes or comes from.
 pub(super) fn audio_tip(s: &RackSettings, jack: Jack) -> String {
     match jack {
+        // a machine's says where the machine is heard, as its light on the front
+        Jack::AudioOut(p) if p.module.kind == ModuleKind::Machine => {
+            super::machine::light_tip(s, p.module.inst)
+        }
         Jack::AudioOut(p) => match s.patch.target(p) {
             Some(to) => format!("{}: audio to {}", port_name(p, true), port_name(to, false)),
             None => format!("{}: no cable, drag to an audio input", port_name(p, true)),

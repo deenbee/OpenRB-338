@@ -184,6 +184,14 @@ position p of `docs/ui_spec.md` section 2. There is no value arc (task-179).
   with a white line and a soft shadow, bleed 4.5). The handle's top is at `(1 - v) * 43` px
   from the track's top (`v` = position / 999). Used by the mixer levels, the master and the four
   PCF faders.
+- The Master Rack's four machine plates (`parts/machines.rs`, docs/modular_rack.md 13), after each
+  machine's section: `rack_face_303`, `rack_face_808` and `rack_face_909` 640 x 49 are the
+  faces, cut to the plate's size; `rack_plate_303a`, `_303b`, `_808` and `_909` 528 x 49 go
+  over them with all that does not move (the name, the unlit lights, the fader's slot, the
+  lettering, the meter's window); `rack_light_master` (green) and `rack_light_direct` (red) are the
+  lit lights, `rack_fader_cap` 11 x 15 the horizontal fader's cap. A plate is drawn at 1.6 points a
+  px, times the rack's zoom. The app always takes these from the default panel, so a mod or a skin
+  does not change them.
 - Two-position switches, `_0` / `_1` (0 = left or top): `switch_wave_` 16 x 12 (303 waveform,
   a slide between the printed saw and square: 0 saw, 1 square), `switch_808_` 11 x 17 (the
   shared slots: 0 the upper label, 1 the legend's), `switch_fx_` 9 x 18 (PCF BP/LP; delay

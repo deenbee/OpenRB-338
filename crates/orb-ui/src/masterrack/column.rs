@@ -195,7 +195,10 @@ fn reset_settings(bank: &mut MasterRackSettings, kind: ModuleKind) {
         ModuleKind::ClassComp => bank.classcomp = d.classcomp,
         ModuleKind::Limiter => bank.limiter = d.limiter,
         ModuleKind::Mixer => bank.mixer = d.mixer,
-        ModuleKind::Splitter | ModuleKind::MasterIn | ModuleKind::MasterOut => {}
+        ModuleKind::Splitter
+        | ModuleKind::MasterIn
+        | ModuleKind::Machine
+        | ModuleKind::MasterOut => {}
     }
 }
 

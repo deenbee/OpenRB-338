@@ -144,6 +144,8 @@ mod tests {
             plates: _,
             column: _,
             arrows: _,
+            // the panel's controls, saved in the song: `App::note_edits` marks their moves
+            machines: _,
         } = rack;
         let RackSettings {
             active: _,

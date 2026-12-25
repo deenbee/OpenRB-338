@@ -1945,12 +1945,19 @@ fn render_through_rack(
     format: Format,
     output: &Path,
 ) -> Result<(), orb_cli::Fail> {
-    // with the drum machines' channels for ORB-ClassComp's sidechain
-    let (samples, keys) = renderer.render_keyed(label, song, DEFAULT_IDLE_BLOCKS)?;
+    // with the drum machines' channels for ORB-ClassComp's sidechain, and the machines that
+    // have a cable of their own
+    let (samples, stems) =
+        renderer.render_routed(label, song, DEFAULT_IDLE_BLOCKS, rack.direct())?;
     // the song's tempo and loop start, for a synced LFO of ORB-LFO2000
     let transport = orb_engine::master_rack::SongTransport::export(&song.globals);
-    let samples =
-        orb_engine::master_rack::process_interleaved_i16_keyed(rack, &samples, &keys, transport);
+    let samples = orb_engine::master_rack::process_interleaved_i16_routed(
+        rack,
+        &samples,
+        &stems.keys,
+        stems.machines.each_ref().map(|m| &m[..]),
+        transport,
+    );
     let bytes = orb_cli::encode::encode(format, &samples, DEFAULT_QUALITY)
         .map_err(|e| orb_cli::fail(1, format!("encoding failed: {e}")))?;
     std::fs::write(output, bytes)
@@ -1967,10 +1974,16 @@ fn render_hires(
     rate: u32,
     output: &Path,
 ) -> Result<(), orb_cli::Fail> {
-    let (samples, keys) = renderer.render_keyed(label, song, DEFAULT_IDLE_BLOCKS)?;
+    let (samples, stems) =
+        renderer.render_routed(label, song, DEFAULT_IDLE_BLOCKS, rack.direct())?;
     let transport = orb_engine::master_rack::SongTransport::export(&song.globals);
-    let samples =
-        orb_engine::master_rack::process_interleaved_f32_keyed(rack, &samples, &keys, transport);
+    let samples = orb_engine::master_rack::process_interleaved_f32_routed(
+        rack,
+        &samples,
+        &stems.keys,
+        stems.machines.each_ref().map(|m| &m[..]),
+        transport,
+    );
     let bytes = crate::hires::encode(&samples, rate);
     std::fs::write(output, bytes)
         .map_err(|e| orb_cli::fail(1, format!("{}: cannot write: {e}", output.display())))

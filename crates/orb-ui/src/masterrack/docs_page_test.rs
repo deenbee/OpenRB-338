@@ -271,6 +271,11 @@ fn the_page_has_every_module_and_factory_preset() {
     ] {
         section(plate::kind_name(kind));
     }
+    // the four machines share one
+    let machines = section("303 A, 303 B, 808 and 909");
+    for word in ["MASTER / DIRECT", "LEVEL", "PAN", "AUDIO OUT", "MIXER"] {
+        assert!(machines.contains(word), "{word}");
+    }
     // the lists wrap over lines
     let text = PAGE.split_whitespace().collect::<Vec<_>>().join(" ");
     let presets = factory_presets()

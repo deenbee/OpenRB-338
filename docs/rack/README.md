@@ -62,7 +62,8 @@ CABLES ANIM stops or starts the swinging of the cables.
 
 In the tables, **Default** is the setting of a module you have just added.
 
-- Fixed: [MASTER IN](#master-in), [ORB-METER 9700](#orb-meter-9700), [MASTER OUT](#master-out)
+- Fixed: [MASTER IN](#master-in), [303 A, 303 B, 808 and 909](#303-a-303-b-808-and-909),
+  [ORB-METER 9700](#orb-meter-9700), [MASTER OUT](#master-out)
 - Tone and space: [ORB-EQ1](#orb-eq1), [STEREO](#stereo), [ORB-Vinyl](#orb-vinyl),
   [F38-BCSH](#f38-bcsh), [ORB-Rotary](#orb-rotary), [SATURATION](#saturation)
 - Level: [ORB-VCA200](#orb-vca200), [ORB-ClassComp](#orb-classcomp), [ORB-LIMAX](#orb-limax)
@@ -83,6 +84,43 @@ switch is at the right end of the plate.
 - **Use:** turn TRIM down, or switch PAD on, if the rest of the rack is hit too hard; PAD keeps
   TRIM where it is, so switching it off brings the level back. Patch 808 KEY OUT into a module
   to treat the 808 on its own, in parallel with the mix.
+
+### 303 A, 303 B, 808 and 909
+
+<p align="center">
+  <img src="machines.webp" width="720"
+    alt="The four machine plates, the 808 on DIRECT and the others on MASTER">
+</p>
+
+One plate for each of ReBirth's machines, always there, under MASTER IN. Each has the machine's own
+stereo output on the back, without its distortion, PCF, compressor and delay. The outputs come
+without a cable: until you plug one, nothing changes.
+
+| On the plate | What it does |
+|---|---|
+| MASTER / DIRECT | The light says where the machine is: MASTER (green), in ReBirth's mix with its effects; DIRECT (red), out of the mix, clean on its own cable. |
+| LEVEL | The machine's level fader in ReBirth's mixer, 0 to 127. |
+| PAN | The machine's pan knob in ReBirth's mixer, from L 64 through C to R 63. |
+| Meter | The machine's level meter in ReBirth's mixer. |
+
+- **LEVEL and PAN are the panel's.** Move either one and the other moves with it. The song's
+  automation moves both, and a move here is recorded as one on the panel is. They work with POWER
+  in bypass too. They belong to the song, not to the rack: they are not in the `.rbr`, and they have
+  no jack on the back.
+- **Audio:** AUDIO OUT, the machine alone, through its level, pan and mute and ReBirth's master
+  level. ReBirth's master compressor and MASTER IN's TRIM and PAD act on the mix only.
+- **Plug a cable** into an AUDIO OUT and that machine, only that one, leaves MASTER IN's MIX OUT with
+  its effects. Pull the cable and it goes back. With all four plugged, MIX OUT is silent. With POWER
+  in bypass you hear the whole classic mix, whatever is plugged.
+- **A cable that does not lead to MASTER OUT** makes the machine silent; the light's tooltip says so.
+- 808 KEY OUT, 909 KEY OUT and the KEY of ORB-ClassComp go on as before: they carry the drum
+  machine after its effects, in the mix or out of it.
+- **Example, the four machines into a [MIXER](#mixer):** drag a MIXER from MODULES to just under the
+  909 plate. Turn the rack around and right-click the MIXER's IN 1 > Disconnect. Drag a cable from each
+  machine's AUDIO OUT to IN 1, IN 2, IN 3 and IN 4. You now mix the clean machines with the MIXER's
+  LEVEL and PAN, and the rest of the rack works on that mix. To treat one machine alone, put a module
+  on its cable: machine > module > MIXER.
+- Each plate looks like its machine's part of the standard panel, whatever SKIN says.
 
 ### ORB-METER 9700
 
@@ -381,7 +419,8 @@ Adds up to four signals into one. It has no ACTIVE switch and no master level.
 
 - **Audio:** IN 1 to IN 4; AUDIO OUT.
 - **CV:** every control in the table.
-- **Uses:** parallel processing: split the mix, crush one copy and blend it under the other.
+- **Uses:** parallel processing: split the mix, crush one copy and blend it under the other. Or
+  [the four machines](#303-a-303-b-808-and-909), clean, one to an input.
 
 ## Make your own module
 

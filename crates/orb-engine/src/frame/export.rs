@@ -2,7 +2,7 @@
 //! `sub_4280D5`, `docs/export_state.md` section 4) after `N` idle blocks, which is how
 //! `tools/rbhost` reproduces the app's exports (`docs/export_state.md` sections 12 and 13).
 
-use super::{Activation, BLOCK, Engine, LoadRefused};
+use super::{Activation, BLOCK, CHANNELS, Engine, LoadRefused};
 use crate::song::{Globals, Song};
 
 /// The frames of one realtime MME call (`docs/export_state.md` section 2.1): the idle blocks are
@@ -112,16 +112,26 @@ pub fn export_keyed(
     range: ExportRange,
     idle_blocks: u32,
 ) -> (Vec<i16>, Vec<[f32; 2]>) {
-    let mut keys = Vec::with_capacity(frame_count(range));
-    let samples = export_into(engine, range, idle_blocks, Some(&mut keys));
-    (samples, keys)
+    let mut s = Stems::default();
+    let samples = export_into(engine, range, idle_blocks, Some(&mut s));
+    (samples, s.keys)
+}
+
+/// What an export gives the Master Rack beside the mix ([`export_song_routed`]), per frame.
+#[derive(Debug, Clone, Default)]
+pub struct Stems {
+    /// The sidechain key: the TR-808's and the TR-909's channel bus.
+    pub keys: Vec<[f32; 2]>,
+    /// The clean outputs, left and right, of the channels that are off the mix
+    /// ([`Engine::set_direct`]); empty for the others.
+    pub machines: [Vec<[f32; 2]>; CHANNELS],
 }
 
 fn export_into(
     engine: &mut Engine,
     range: ExportRange,
     idle_blocks: u32,
-    mut keys: Option<&mut Vec<[f32; 2]>>,
+    mut stems: Option<&mut Stems>,
 ) -> Vec<i16> {
     let mut buf = vec![0i16; 2 * CHUNK_FRAMES as usize];
     render_idle_into(engine, idle_blocks, &mut buf);
@@ -133,20 +143,37 @@ fn export_into(
     let mut out = Vec::with_capacity(2 * frame_count(range));
     // the key's buffers, grown to the largest chunk
     let mut key: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
+    // and the machines' outputs
+    let mut outs: [[Vec<f32>; 2]; CHANNELS] = Default::default();
+    if let Some(s) = stems.as_deref_mut() {
+        s.keys.reserve(frame_count(range));
+    }
     for n in chunk_sizes(range) {
         // rbhost writes only positive counts; the app would pass a negative byte count to its
         // writer, which never happens for a loop of positive length
         let n = n.max(0) as usize;
-        match keys.as_deref_mut() {
+        match stems.as_deref_mut() {
             None => engine.render(&mut buf, n),
-            Some(keys) => {
+            Some(s) => {
                 // a faulting call leaves the key of the chunk before, as `buf` keeps its samples
                 if key[0].len() < n {
                     key = [vec![0.0; n], vec![0.0; n]];
+                    outs = std::array::from_fn(|_| key.clone());
                 }
                 let [k808, k909] = &mut key;
-                engine.render_keyed(&mut buf, n, Some([&mut k808[..], &mut k909[..]]));
-                keys.extend(k808[..n].iter().zip(&k909[..n]).map(|(&a, &b)| [a, b]));
+                let wrote = engine.render_routed(
+                    &mut buf,
+                    n,
+                    Some([&mut k808[..], &mut k909[..]]),
+                    Some(outs.each_mut().map(|o| o.each_mut().map(|b| &mut b[..]))),
+                );
+                let pairs = |a: &[f32], b: &[f32], to: &mut Vec<[f32; 2]>| {
+                    to.extend(a[..n].iter().zip(&b[..n]).map(|(&a, &b)| [a, b]));
+                };
+                pairs(k808, k909, &mut s.keys);
+                for ((o, to), _) in outs.iter().zip(&mut s.machines).zip(wrote).filter(|m| m.1) {
+                    pairs(&o[0], &o[1], to);
+                }
             }
         }
         out.extend_from_slice(&buf[..2 * n]);
@@ -192,6 +219,28 @@ pub fn export_song_keyed(
         ExportRange::from(&song.globals),
         idle_blocks,
     ))
+}
+
+/// [`export_song_keyed`] on a new engine with the channels of `direct` off the mix from the
+/// start, on outputs of their own.
+pub fn export_song_routed(
+    engine: &mut Engine,
+    song: &Song,
+    idle_blocks: u32,
+    direct: [bool; CHANNELS],
+) -> Result<(Vec<i16>, Stems), LoadRefused> {
+    engine.set_direct(direct);
+    engine.load(song)?;
+    engine.activate(Activation::ReplacesCurrent {
+        current_playing: false,
+    });
+    let range = ExportRange::from(&song.globals);
+    let mut stems = Stems::default();
+    for (m, _) in stems.machines.iter_mut().zip(direct).filter(|m| m.1) {
+        m.reserve(frame_count(range));
+    }
+    let samples = export_into(engine, range, idle_blocks, Some(&mut stems));
+    Ok((samples, stems))
 }
 
 /// The 44-byte header rbhost and the app write before the samples (16-bit stereo 44100 Hz PCM).

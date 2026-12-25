@@ -329,7 +329,32 @@ fn the_callback_does_not_allocate() {
     bank.mixer.ch[2].level_db = MIXER_OFF_DB;
     assert!(p.set_rack(rs).is_ok());
     events += render(&mut a, &mut buf, 5);
+    // the machines out of the mix (task-275): two cabled into the mixer, one pulled while the
+    // other stays, POWER off and on over them, then the last one out with its mixer
+    for (c, port) in [(2, 2), (0, 3)] {
+        let to = mx.input(port);
+        rs.patch.disconnect(to);
+        rs.patch
+            .connect(ModuleRef::machine(c).output(0), to)
+            .unwrap();
+    }
+    assert!(p.set_rack(rs).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    assert_eq!(a.master_rack().direct(), [true, false, true, false]);
+    rs.patch.disconnect(mx.input(2)).unwrap();
+    assert!(p.set_rack(rs).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    assert_eq!(a.master_rack().direct(), [true, false, false, false]);
+    for on in [false, true] {
+        rs.active = on;
+        assert!(p.set_rack(rs).is_ok());
+        events += render(&mut a, &mut buf, 5);
+        assert_eq!(a.master_rack().direct(), [on, false, false, false]);
+    }
     rs.remove(mx).unwrap();
+    assert!(p.set_rack(rs).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    assert_eq!(a.master_rack().direct(), [false; 4]);
     rs.remove(sp).unwrap();
     rs.remove(lim3).unwrap();
     assert!(p.set_rack(rs).is_ok());

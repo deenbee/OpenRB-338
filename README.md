@@ -146,15 +146,16 @@ ReBirth song.
 
 The Master Rack (the Master Rack button in the menu bar, or right-click the master fader) is a
 19" modular mastering rack after ReBirth's output. It is in bypass until you turn it on, and then
-the original engine's sound is untouched: the rack only processes the finished stereo mix, never
-the machines or their effects.
+the original engine's sound is untouched: the rack processes the finished stereo mix. Each machine
+also has a clean stereo output of its own there; plug a cable into it and that machine leaves the
+mix.
 
 <p align="center">
   <img src="assets/readme/rack.webp" width="640"
-    alt="The Master Rack: MASTER IN, ORB-EQ1 with its curve and six bands, the top of ORB-Vinyl">
+    alt="The Master Rack: MASTER IN, the plates of the 303 A, 303 B, 808 and 909, a MIXER">
   <br>
   <img src="assets/readme/rack-back.webp" width="480"
-    alt="Back of the Master Rack: audio cables in chosen colors, thinner CV cables from the LFO, and a fan">
+    alt="Back of the Master Rack: the clean outputs of the four machines cabled into a MIXER">
 </p>
 
 - **The modules:**

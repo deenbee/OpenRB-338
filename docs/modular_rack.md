@@ -54,6 +54,7 @@ Fijos [U] (uno de cada, no se mueven, no se copian, no se quitan):
 | `Meters` | ninguno (lee MASTER IN y MASTER OUT, 2.2) | los medidores |
 | `MasterIn` | salidas `mix`, `key808`, `key909` | nuevo (task-201) |
 | `MasterOut` | entrada `in` | nuevo (task-201) |
+| `Machine` (cuatro instancias: 303 A, 303 B, 808, 909) | salida `out` | nuevo (task-275, sección 13) |
 
 Movibles [U] (hasta 4 copias de cada uno y 24 en total):
 
@@ -291,7 +292,8 @@ módulo procesa un trozo y pasa al siguiente" da las mismas muestras si se cumpl
 
 ### 2.1 Orden de la ventana
 
-De arriba abajo: **cabecera, METERS, MASTER IN**, los módulos movibles, **MASTER OUT**. Qué
+De arriba abajo: **cabecera, METERS, MASTER IN**, desde task-275 las cuatro placas de las
+máquinas (sección 13), los módulos movibles, **MASTER OUT**. Qué
 es fijo es [U] (task-201 punto 3: la cabecera, MASTER IN arriba, los medidores, MASTER OUT
 abajo). El orden es [U], **decisión task-216**: METERS queda debajo de la cabecera, donde
 estaba, y MASTER IN es la primera placa de la señal, justo debajo (el texto de task-201 los
@@ -1265,3 +1267,110 @@ ORB-ClassComp en caminos paralelos con SOLO (`A` = 64 y 0) cuyo impulso de llave
 vez; y el ejemplo de 5.5: `A`, `d(Mixer, in2)` = 88, `d_key` = 192 y `latency_samples` = 256,
 152 con ORB-LIMAX #1 apagado en el panel y otra vez 88 con un cable de CV en su ON, y la
 exportación igual al render en vivo adelantado 256 cuadros.
+
+## 13. Las cuatro máquinas (task-275)
+
+Debajo de MASTER IN hay siempre cuatro módulos fijos, en este orden: **303 A**, **303 B**, **808**
+y **909** (`ModuleKind::Machine`, instancias 0 a 3, `ModuleRef::machine(k)`). Cada uno tiene una
+salida estéreo, `AUDIO OUT`, con su máquina limpia [U].
+
+**Ejemplo: las cuatro máquinas a un MIXER.** Arrastrar un MIXER de la columna a cualquier lugar
+del rack; dar vuelta el rack; sacar el cable que llega a su `IN 1`; llevar `AUDIO OUT` de 303 A,
+303 B, 808 y 909 a `IN 1`..`IN 4`. Con la salida del MIXER en la cadena (`MASTER OUT`, o lo que
+esté antes) se oyen las cuatro limpias, cada una con el LEVEL y el PAN de su canal, y se puede
+poner un módulo entre una máquina y su entrada para tratarla sola. `MIX OUT` queda en silencio:
+de la mezcla de ReBirth no queda nada, salvo la cola del delay que ya estaba sonando.
+
+### 13.1 Qué lleva cada cosa
+
+- **`AUDIO OUT` de una máquina**: el bus de su canal **antes** de los insertos y del envío (sin
+  distorsión, PCF, compresor ni delay) [U], por el nivel, el paneo y el mute del panel [U] (las
+  mismas rampas de ganancia del mixer) y por el **nivel master** de ReBirth, que es volumen y no
+  efecto [D]. El compresor del master no puede actuar sobre una salida suelta: solo queda en
+  `MIX OUT`. Es f32 sin límite: no recorta como la mezcla de 16 bits.
+- **TRIM y PAD de MASTER IN** actúan sobre `MIX OUT`, no sobre las máquinas (ni sobre las llaves)
+  [D]: MASTER IN es la entrada de la mezcla. Para bajar una máquina están su LEVEL y el MIXER.
+- **`MIX OUT`**: la mezcla de ReBirth sin las máquinas cableadas. Conectar una saca **solo esa**
+  [U], con sus insertos y su envío al delay. Con las cuatro cableadas es silencio.
+- **`808 KEY OUT`, `909 KEY OUT` y el KEY de ORB-ClassComp**: lo mismo que antes, el canal
+  **después** de sus insertos, esté la máquina en la mezcla o no. Los insertos de una máquina
+  que está afuera siguen corriendo para eso, y para que al volver tengan el estado de ahora y no
+  suelten un resto viejo. Con la máquina afuera, la llave no es entonces su `AUDIO OUT`.
+- **Los LED y medidores del panel** siguen mostrando la máquina, igual que siempre (también se
+  leen después de los insertos).
+- **La cola del delay** de una máquina que sale termina de sonar en `MIX OUT`.
+
+**POWER en bypass** da la mezcla clásica entera, haya lo que haya conectado [U]. Sin ningún cable
+en las máquinas el motor corre el código original, muestra por muestra.
+
+**Un cable que no llega a MASTER OUT** deja la máquina en silencio: está fuera de la mezcla y no
+se oye por ningún lado. El tooltip de su luz lo dice.
+
+### 13.2 El patch
+
+- Los cuatro nodos están siempre: no se mueven, copian ni quitan (`PatchError::Fixed`), no cuentan
+  entre los 24 y no están en la columna. `ModuleKind::COUNT` sigue en 15 y `NODES` en 60: `Machine`
+  usa las cuatro instancias de un tipo.
+- **Vienen sin cable** [U] en el rack por defecto, New, los presets y los `.rbr` de antes. El
+  auto-ruteo (4) empieza en MASTER IN y nunca las usa: insertar, mover y quitar no las conecta.
+- **Quitar un módulo que alimenta una máquina** la devuelve a la mezcla. El caso aparte es quitar
+  un Mixer con una máquina en `IN 1`: curar con ella (4) dejaría a las de `IN 2`..`IN 4` en la
+  mezcla sin nadie que la lleve; si la mezcla termina en un puerto libre, es la mezcla la que toma
+  el lugar del Mixer (`RackPatch::unplug_healing`). Con un módulo de una entrada, la máquina
+  sigue a lo que venía después, como cualquier cadena.
+- En el plan las máquinas no son pasos: una entrada que viene de una lleva `MACHINE_STEP` y su
+  número. Un plan sin esos cables es el de siempre.
+- **Latencia**: una máquina llega con 0, como la mezcla. El Mixer (5.1) espera a la rama más
+  lenta, así que una máquina limpia y otra por ORB-Vinyl quedan en tiempo.
+- **`.rbr`**: puertos `machine_303a.out`, `machine_303b.out`, `machine_808.out` y
+  `machine_909.out` en `[[audio]]`. La versión sigue siendo la 4: un archivo sin ellos carga
+  como antes, y una app anterior descarta esos cables con su aviso.
+
+### 13.3 Un solo fundido, en el motor
+
+El motor suena primero y el rack después, así que nada se decide en dos lados:
+
+1. Antes de cada llamada el reproductor pregunta al rack qué máquinas quiere afuera
+   (`MasterRack::direct`) y se lo dice al motor (`Engine::set_direct`).
+2. El motor cruza cada canal entre la mezcla y su salida en `DIRECT_FADE` = 448 muestras (10 ms,
+   curva suave). Lo que la salida tiene de una muestra le falta a la mezcla: la suma es siempre la
+   máquina una vez (`frame/direct.rs`).
+3. El rack recibe la mezcla y las salidas de esa misma llamada (`process_stereo_routed`).
+
+Conectar: el rack toma el cable nuevo primero y pide la máquina; llega por el fundido. Un cambio
+que solo toca cables de máquinas no atenúa el resto (`RunPlan::differs_in_machines_only`).
+Desconectar, o un cambio que deja a una máquina sin su cable: el cable viejo se queda hasta que el
+motor la devolvió a la mezcla, una llamada o dos, y recién ahí cambia el plan. **POWER** hace lo
+mismo y además atenúa (64 muestras de salida y 64 de entrada, unos 3 ms en total) en vez de
+cortar de golpe como antes. En los dos casos el cambio pendiente es uno: el último gana (6.1).
+Al encender POWER con máquinas ya cableadas, la ruta directa empieza en la llamada siguiente: en la
+del cambio siguen en `MIX OUT`, así que si `MIX OUT` no tiene cable hay hasta una llamada (23 ms) de
+silencio antes de que entren por su fundido.
+
+Sin cables el motor corre su camino de siempre. En el hilo de audio no se reserva nada: los
+búferes de las cuatro salidas están en `Audio`. **Offline** (el Export de la app):
+`export_song_routed` da la mezcla y las salidas de las máquinas cableadas, en `RackSettings::direct`.
+
+### 13.4 Las placas
+
+- **LEVEL y PAN** son el fader y la perilla de esa máquina en el mixer del panel, mostrados otra
+  vez [U]: no son ajustes del rack. No van al `.rbr` ni tienen jack de CV. Mover uno mueve el
+  otro; se graban, siguen la automatización y marcan la canción igual, y los gestos son los del
+  panel. Actúan con la máquina en MASTER o en DIRECT y con POWER en bypass. La app copia las
+  posiciones del panel a `MachineStrips` antes de dibujar el rack y le pasa al panel los
+  movimientos después (`App::machine_moves`).
+- **La luz**: MASTER (verde) si la máquina suena en la mezcla, también en bypass con un cable
+  puesto; DIRECT (roja) si está afuera.
+- **El medidor** es el del canal en el mixer del panel.
+- **El aspecto** es el de la sección de cada máquina en el panel por defecto [U], con todos los
+  SKIN y con cualquier mod: caras y letras son piezas de `orb-ui-art` (`parts/machines.rs`).
+  Las cuatro tienen la altura de MASTER IN y los controles en los mismos lugares. Atrás son placas
+  comunes del rack, con una marca del color de la máquina junto al nombre.
+- Idea para después: que la placa siga los dibujos del mod cargado.
+
+**Costo** (release, un MIXER solo en el rack, llamadas de 1024): 91 µs sin máquinas cableadas y 125 µs
+con las cuatro, 34 µs más, el 0,15 % de los 23,2 ms de la llamada.
+
+**Tests**: `crates/orb-engine/tests/machines.rs` (salidas, silencio con las cuatro, nunca dos veces
+ni ausente, cola del delay, clics, export), `master_rack/patch/routing_tests.rs` (el patch),
+`no_alloc` de orb-player, `crates/orb-ui/src/masterrack/machine_test.rs` (las placas en la app).

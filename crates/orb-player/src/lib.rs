@@ -93,7 +93,7 @@ use orb_engine::frame::edit::PatternShape;
 use orb_engine::frame::export::REALTIME_FRAMES;
 use orb_engine::frame::{Devices, Engine, LoadRefused, MasterMeters, MixerParams};
 use orb_engine::master_rack::{
-    MasterRack, MasterRackMeters, MasterRackSettings, RackSettings, RackUpdate,
+    MACHINES, MasterRack, MasterRackMeters, MasterRackSettings, RackSettings, RackUpdate,
 };
 use orb_engine::process::ProcessState;
 use orb_engine::samples::{Retired, STARTUP_ID, Sample, SampleSet};
@@ -462,6 +462,9 @@ pub struct Audio {
     /// The sidechain key of the call: the TR-808's and the TR-909's channel
     /// ([`Engine::render_keyed`]).
     key: [Box<[f32; CALL_FRAMES]>; 2],
+    /// The clean outputs of the machines that are out of the mix ([`MasterRack::direct`]), left
+    /// and right.
+    machines: Box<[[[f32; CALL_FRAMES]; 2]; MACHINES]>,
     /// ReBirth's master meters over what is heard: the Master Rack's output by the engine's
     /// meter rule while the rack is active, the engine's own meters while it is in bypass
     /// ([`Snapshot::master_meters`]).
@@ -503,6 +506,7 @@ impl Player {
             master_l: Box::new([0.0; CALL_FRAMES]),
             master_r: Box::new([0.0; CALL_FRAMES]),
             key: [Box::new([0.0; CALL_FRAMES]), Box::new([0.0; CALL_FRAMES])],
+            machines: Box::new([[[0.0; CALL_FRAMES]; 2]; MACHINES]),
             master_meters,
         };
         audio.publish();
@@ -722,18 +726,26 @@ impl Audio {
         let (song_tempo, song_ticks) = (seq.globals.tempo, seq.pos);
         // the master meters' block clock before the call, to measure the rack's output with it
         let clock = self.current.meter_clock();
+        // the machines with a cable of their own leave the mix, by the engine's fade
+        self.current.set_direct(self.master_rack.direct());
         let [k808, k909] = &mut self.key;
-        self.current.render_keyed(
+        let machines = self.machines.each_mut();
+        let wrote = self.current.render_routed(
             &mut self.buf[..],
             CALL_FRAMES,
             Some([&mut k808[..], &mut k909[..]]),
+            Some(machines.map(|m| m.each_mut().map(|b| &mut b[..]))),
         );
         let faulted = self.faults() != faults;
         if faulted {
             self.buf.fill(0);
+            for b in self.machines.iter_mut().flatten() {
+                b.fill(0.0);
+            }
         }
-        // master rack post-master remastering: only when explicitly enabled
-        if self.master_rack.settings.active {
+        // master rack post-master remastering: only when explicitly enabled (or while POWER
+        // fades to or from it)
+        if self.master_rack.running() {
             // the vinyl unit's record turns while the song plays
             self.master_rack.transport_playing = self.current.playing();
             // a synced LFO follows the song's tempo and position
@@ -746,10 +758,14 @@ impl Audio {
             // the sidechain key: the 808's and the 909's channel of this call (none after a
             // fault, whose output is silence)
             let key = (!faulted).then(|| [&self.key[0][..], &self.key[1][..]]);
-            self.master_rack.process_stereo_keyed(
+            let machines = std::array::from_fn(|m| {
+                wrote[m].then(|| self.machines[m].each_ref().map(|b| &b[..]))
+            });
+            self.master_rack.process_stereo_routed(
                 &mut self.master_l[..],
                 &mut self.master_r[..],
                 key,
+                machines,
             );
             // ReBirth's master meters over the rack's output, before its int16 rounding as the
             // engine's take the master bus before its conversion (so an over shows full scale);
@@ -772,6 +788,7 @@ impl Audio {
                 self.buf[2 * i + 1] = r;
             }
         } else {
+            self.master_rack.pass();
             // in bypass the engine's own: a switch to the rack goes on from its peaks
             self.master_meters = MasterMeters::of(&self.current.frame.state);
         }

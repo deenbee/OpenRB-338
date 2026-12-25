@@ -31,7 +31,7 @@ of 2.3, the folder of 6.1 and the limits of 6.4. The rest is for orb's own devel
 
 | What | Where |
 |---|---|
-| 12 movable kinds in a `Copy` enum, 4 copies of each, 24 in all; 14 kinds with MASTER IN and OUT, 56 nodes in a `u64` | `ModuleKind`, `MAX_COPIES`, `MAX_MODULES`, `NODES` in `crates/orb-engine/src/master_rack/patch.rs` |
+| 12 movable kinds in a `Copy` enum, 4 copies of each, 24 in all; 15 kinds with MASTER IN, MASTER OUT and the four fixed machines (task-275), 60 nodes in a `u64` | `ModuleKind`, `MAX_COPIES`, `MAX_MODULES`, `NODES` in `crates/orb-engine/src/master_rack/patch.rs` |
 | Static dispatch by `match` over a fixed array of 4 slots per kind | `RackModule`, `SliceCtx` in `master_rack/modules.rs`; `Slots`, `with_slot!` in `master_rack.rs` |
 | Slices of at most 32 frames, stereo f64 between modules | `SLICE` = `LFO_BLOCK`, `StereoBuf` in `modules.rs` |
 | A module's latency is a constant of its kind; lines of 2048 frames | `ModuleKind::latency`, `Timeline`, `COMP_LINE` |
@@ -741,6 +741,11 @@ cables them (`docs/modular_rack.md` 4), and with the module off the main input g
 output. A sidechain is an input like any other: the user cables MASTER IN's 808 or 909 key output
 to it, and orb keeps it in time. A module without inputs is a source; off, it is silent.
 
+The four fixed machine modules (303 A, 303 B, 808, 909; `docs/modular_rack.md` 13) are orb's own and
+no third-party module can be or replace one. Their outputs go into any module's input like another
+module's, clean and with no latency; auto-routing never uses them, so an inserted module is never
+cabled to one.
+
 **`[[control]]`** (0 to 64):
 
 | Key | Kinds | Rule |
@@ -1107,6 +1112,7 @@ it does not bring is the rack's:
 | no `panel.svg` | the rack's plate, as a built-in module's; the SKIN button changes it | see the next rows |
 | a knob with `body` and `pointer` | | its own, the same with every skin |
 | a knob without them | | the rack's own knob, which follows the skin and TEXTURE |
+| orb's four machine plates (task-275) | their own, in the style of each machine's section of the default panel, the same with every position of the SKIN button | their own, the same with every skin |
 
 The panel and each knob are independent: a module may have its own panel with the rack's knobs, or
 its own knobs on the rack's plate. A `panel.svg` that breaks the rules of 7.2, or a knob's drawing

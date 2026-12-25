@@ -41,6 +41,10 @@
 //! takes only the keys it knows, so older apps open such a file and the version stays 4; an
 //! unknown name is the automatic color.
 //!
+//! A machine's output (task-275) is a `from` of `[[audio]]`: `machine_303a.out`,
+//! `machine_303b.out`, `machine_808.out`, `machine_909.out`. The machines are in every rack, so
+//! `rack` does not list them, and an older app drops their cables with its notice.
+//!
 //! What a file holds that is not read as it is (a clamped number, a value of the wrong type, an
 //! unknown key or color name) is counted in [`CableReport`] for the status bar (task-221,
 //! `check.rs`).
@@ -57,9 +61,9 @@ pub use colors::{Cable, CableColor, CableColors, FixedCable};
 use orb_engine::master_rack::{
     CLASSCOMP_RATIO_INF, CV_DEFAULT_TRIM, Cartridge, CrushMode, CvSource, EQ_BANDS, EqTarget,
     INPUT_TRIM_MAX_DB, INPUT_TRIM_MIN_DB, KeySource, LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ,
-    LFO_SHUFFLE_MAX, LfoUnitSettings, MAX_COPIES, MIXER_MAX_DB, MIXER_OFF_DB, MasterRackSettings,
-    ModuleKind, ModuleRef, PortRef, RackCvCable, RackCvPatch, RackPatch, RackSettings, RotorSpeed,
-    SYNC_DIVISIONS, Waveform,
+    LFO_SHUFFLE_MAX, LfoUnitSettings, MACHINES, MAX_COPIES, MIXER_MAX_DB, MIXER_OFF_DB,
+    MasterRackSettings, ModuleKind, ModuleRef, PortRef, RackCvCable, RackCvPatch, RackPatch,
+    RackSettings, RotorSpeed, SYNC_DIVISIONS, Waveform,
     params::{self, ParamRef, Unit},
 };
 use toml::{Table, Value};
@@ -1048,8 +1052,16 @@ fn kind_key(kind: ModuleKind) -> &'static str {
     }
 }
 
+/// The keys of the machines' modules, which are fixed as MASTER IN (task-275): an app before
+/// them drops their cables, with its notice.
+const MACHINE_KEYS: [&str; MACHINES] =
+    ["machine_303a", "machine_303b", "machine_808", "machine_909"];
+
 /// The key of a module instance: `eq` for #1, `eq#2` for #2.
 pub fn module_key(m: ModuleRef) -> String {
+    if m.kind == ModuleKind::Machine {
+        return MACHINE_KEYS[usize::from(m.inst)].into();
+    }
     match m.inst {
         0 => kind_key(m.kind).into(),
         n => format!("{}#{}", kind_key(m.kind), n + 1),
@@ -1092,13 +1104,16 @@ fn port_key(p: PortRef, output: bool) -> String {
     format!("{}.{name}", module_key(p.module))
 }
 
-/// The port of a `<instance>.<port>` key; MASTER IN and MASTER OUT included.
+/// The port of a `<instance>.<port>` key; MASTER IN, the machines and MASTER OUT included.
 fn port_from_key(key: &str, output: bool) -> Option<PortRef> {
     let (module, port) = key.split_once('.')?;
     let m = match module {
         "master_in" => ModuleRef::MASTER_IN,
         "master_out" => ModuleRef::MASTER_OUT,
-        _ => module_from_key(module)?,
+        _ => match MACHINE_KEYS.iter().position(|k| *k == module) {
+            Some(k) => ModuleRef::machine(k),
+            None => module_from_key(module)?,
+        },
     };
     let port = port_names(m.kind, output).iter().position(|n| *n == port)?;
     Some(PortRef {

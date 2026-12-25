@@ -16,11 +16,15 @@
 //! Every computation follows the crate's numerics rules: f64 arithmetic in the original's operand
 //! order, an f32 rounding at every `fstp dword`/`fst dword`, no FMA.
 
+mod direct;
 pub mod edit;
 pub mod export;
 
 #[cfg(test)]
 mod tests;
+
+use direct::Direct;
+pub use direct::{CHANNELS, DIRECT_FADE, MachineOut};
 
 use std::sync::Arc;
 
@@ -802,6 +806,8 @@ pub struct Frame {
     /// their inserts, before the fader, the pan and the send), a copy for the Master Rack's
     /// sidechain (`master_rack`'s ORB-ClassComp). Copying it changes nothing the mix computes.
     pub key: [Block; 2],
+    /// Not in the original: the channels that leave the mix for an output of their own.
+    direct: Direct,
 }
 
 /// The channels whose bus [`Frame::key`] keeps: the TR-808 and the TR-909.
@@ -975,6 +981,7 @@ impl Frame {
             stack_word: None,
             out_end: None,
             key: [[0.0; BLOCK]; 2],
+            direct: Direct::default(),
         }
     }
 
@@ -1061,6 +1068,8 @@ impl Frame {
         let bus = &mut self.bus;
         for (c, ch) in self.state.channels.iter_mut().enumerate() {
             self.devices.channels[c].process(bus, &ctx);
+            // not in the original: the machine's own output takes its bus before the inserts
+            let share = self.direct.begin(c, bus);
             // the word the audio slot leaves at its esp0 - 0x1C (the 303s leave the slot as it
             // was); the distortion (0x10010A50: no local there, calls only below its esp) leaves
             // it for the PCF after it
@@ -1091,6 +1100,13 @@ impl Frame {
             if v > ch.peak {
                 ch.peak = v;
             }
+            // not in the original: what the output has of the channel, the send and the mix below
+            // have not
+            if let Some(w) = &share {
+                for (b, w) in bus.iter_mut().zip(w) {
+                    *b = st(*b as f64 * (1.0 - w));
+                }
+            }
             // 0x10013650: send += bus * sendGain
             let sg = ch.send as f64;
             for (s, &b) in self.state.send.iter_mut().zip(bus.iter()) {
@@ -1117,6 +1133,20 @@ impl Frame {
                 gl += dl;
                 gr += dr;
             }
+            // not in the original: the machine's own output, by the same gains
+            if let Some(w) = &share {
+                let [ol, or] = &mut self.direct.out[c];
+                let (mut gl, mut gr) = (old_l, old_r);
+                for i in (0..BLOCK).step_by(2) {
+                    for j in i..i + 2 {
+                        let b = ol[j] as f64 * w[j];
+                        ol[j] = st(b * gl);
+                        or[j] = st(b * gr);
+                    }
+                    gl += dl;
+                    gr += dr;
+                }
+            }
         }
         // 0x10013844: the send effect
         ctx.stack_word = None;
@@ -1132,6 +1162,7 @@ impl Frame {
         for x in l.iter_mut().chain(r.iter_mut()) {
             *x = st(*x as f64 * m);
         }
+        self.direct.master(m);
         take_master_peak(&mut self.state.master_peak, l[mi], r[mi]);
         Ok(())
     }
@@ -1395,8 +1426,48 @@ impl Engine {
     /// (each at least `n` long, `n` clamped as `render` does). A call that faults stops where
     /// `buf` does, so the rest of `key` keeps what the caller had in it. The output is
     /// `render`'s, key or not.
-    pub fn render_keyed(&mut self, buf: &mut [i16], n: usize, mut key: Option<[&mut [f32]; 2]>) {
+    pub fn render_keyed(&mut self, buf: &mut [i16], n: usize, key: Option<[&mut [f32]; 2]>) {
+        self.render_routed(buf, n, key, None);
+    }
+
+    /// Not in the original: takes the channels of `direct` out of the mix, onto outputs of
+    /// their own, and the others back into it ([`Engine::render_routed`]). Each crosses in
+    /// [`DIRECT_FADE`] samples from the next block; an engine that has not rendered yet starts
+    /// there.
+    pub fn set_direct(&mut self, direct: [bool; CHANNELS]) {
+        let new = self.frame.blocks == 0;
+        self.frame.direct.set(direct, new);
+    }
+
+    /// [`Engine::render_keyed`] that also writes the clean outputs of the channels that are off
+    /// the mix ([`Engine::set_direct`]) into `machines`, as `key` is written: the channel alone,
+    /// before the inserts, by the panel's level, pan and mute and the master level, at the
+    /// scale of 1.0 for full. Returns the channels it wrote; the buffers of the others are not
+    /// touched (they are silence).
+    pub fn render_routed(
+        &mut self,
+        buf: &mut [i16],
+        n: usize,
+        mut key: Option<[&mut [f32]; 2]>,
+        mut machines: Option<MachineOut>,
+    ) -> [bool; CHANNELS] {
         let n = n.min(MAX_FRAMES);
+        let direct = &self.frame.direct;
+        let mut wrote = direct.live();
+        if self.output.leftover_pos > 0 {
+            for (w, s) in wrote.iter_mut().zip(direct.leftover_sounding) {
+                *w |= s;
+            }
+        }
+        // copies `from`'s frames into the written channels' buffers at `at`
+        let mut take = |blocks: &[[Block; 2]; CHANNELS], from: std::ops::Range<usize>, at| {
+            let Some(ms) = machines.as_mut() else { return };
+            for ((out, block), _) in ms.iter_mut().zip(blocks).zip(wrote).filter(|m| m.1) {
+                for (o, b) in out.iter_mut().zip(block) {
+                    o[at..at + from.len()].copy_from_slice(&b[from.clone()]);
+                }
+            }
+        };
         // 0x10013A5E: the song's try-lock, before the leftover and the first block
         self.frame.stack_word = Some(LOCK_WORD);
         let [ol, or] = &mut self.out;
@@ -1418,6 +1489,7 @@ impl Engine {
                     o[..BLOCK - lp].copy_from_slice(&lo[lp..]);
                 }
             }
+            take(&self.frame.direct.leftover, lp..BLOCK, 0);
             pos = BLOCK - lp;
             rem -= pos as i32;
         }
@@ -1444,7 +1516,7 @@ impl Engine {
                     calls: 0,
                 });
                 r.calls += 1;
-                return;
+                return wrote;
             }
             if whole {
                 if let Some(ks) = key.as_mut() {
@@ -1452,8 +1524,10 @@ impl Engine {
                         o[pos..pos + BLOCK].copy_from_slice(k);
                     }
                 }
+                take(&self.frame.direct.out, 0..BLOCK, pos);
             } else {
                 self.key_leftover = self.frame.key;
+                self.frame.direct.keep_leftover();
                 break;
             }
             pos += BLOCK;
@@ -1474,11 +1548,13 @@ impl Engine {
                     o[pos..pos + k].copy_from_slice(&lo[..k]);
                 }
             }
+            take(&self.frame.direct.leftover, 0..k, pos);
         }
         for i in 0..n {
             buf[2 * i] = to_i16(ol[i]);
             buf[2 * i + 1] = to_i16(or[i]);
         }
+        wrote
     }
 
     /// Song msg 35 `{1,0}` (`sub_1001E100`).
@@ -1599,6 +1675,7 @@ impl Engine {
         s.master_peak = [0.0; 2];
         s.send = [GUARD; BLOCK];
         self.output.leftover = [[0.0; BLOCK]; 2];
+        self.frame.direct.leftover = [[[0.0; BLOCK]; 2]; CHANNELS];
         self.frame.devices.reset_all();
     }
 }

@@ -280,6 +280,11 @@ pub fn part(name: &str) -> Option<Part> {
     part_for(name, ui_variant())
 }
 
+/// The part called `name` of the default panel, whatever the active variant.
+pub fn classic_part(name: &str) -> Option<Part> {
+    part_for(name, UiVariant::Classic)
+}
+
 fn part_for(name: &str, variant: UiVariant) -> Option<Part> {
     let table = match variant {
         UiVariant::Classic => PARTS_UI,

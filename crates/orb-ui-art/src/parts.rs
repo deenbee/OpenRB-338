@@ -14,6 +14,8 @@
 use crate::svg::{Part, Svg, n, pal};
 use crate::text::{self, Anchor, Label};
 
+pub mod machines;
+
 /// The sweep of a knob: the pointer turns from -KNOB_SWEEP to +KNOB_SWEEP degrees (0 =
 /// straight up, clockwise positive) as the value goes 0 to 1.
 pub const KNOB_SWEEP: f32 = 135.0;
@@ -2701,6 +2703,7 @@ pub fn all_parts() -> Vec<Part> {
     about_plate(&mut v);
     desk_tile(&mut v);
     rack_grain(&mut v);
+    machines::machine_plates(&mut v);
     app_icon(&mut v);
     v
 }

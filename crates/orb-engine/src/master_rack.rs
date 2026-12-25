@@ -106,9 +106,10 @@ use modules::{
 };
 use params::{CvHold, ParamRef};
 pub use patch::{
-    DEFAULT_PATCH, MASTER_IN_KEY808, MASTER_IN_KEY909, MASTER_IN_MIX, MAX_BUFS, MAX_COPIES,
-    MAX_INPUTS, MAX_MODULES, MAX_OUTPUTS, MAX_STEPS, ModuleKind, ModuleRef, NODES, PortRef,
-    RackPatch, RackSettings, RackUpdate, Routed, RunPlan, SPLITTER_OUT_A, SPLITTER_OUT_B, Step,
+    DEFAULT_PATCH, MACHINE_STEP, MACHINES, MASTER_IN_KEY808, MASTER_IN_KEY909, MASTER_IN_MIX,
+    MAX_BUFS, MAX_COPIES, MAX_INPUTS, MAX_MODULES, MAX_OUTPUTS, MAX_STEPS, ModuleKind, ModuleRef,
+    NODES, PortRef, RackPatch, RackSettings, RackUpdate, Routed, RunPlan, SPLITTER_OUT_A,
+    SPLITTER_OUT_B, Step,
 };
 pub use rotary::{
     AUTO_JITTER_S, AUTO_MAX_S, AUTO_MIN_S, DRUM_FAST_HZ, DRUM_SLOW_HZ, HORN_FAST_HZ, HORN_SLOW_HZ,
@@ -798,7 +799,13 @@ impl Timeline {
         for (s, step) in plan.steps().iter().enumerate() {
             let m = step.module;
             // `A`: the largest latency over the inputs with a cable, and each one's wait
-            let l_in = step.inputs.map(|i| i.map(|(src, _)| l_out[src as usize]));
+            // (a machine comes with no latency)
+            let l_in = step.inputs.map(|i| {
+                i.map(|(src, _)| match src {
+                    MACHINE_STEP => 0,
+                    _ => l_out[src as usize],
+                })
+            });
             let a = l_in.iter().flatten().copied().max().unwrap_or(0);
             for (d, l) in t.delay[s].iter_mut().zip(l_in) {
                 *d = l.map_or(0, |l| a - l);
@@ -2013,7 +2020,7 @@ macro_rules! with_slot {
     ($slots:expr, $m:expr, $x:ident => $body:expr) => {{
         let i = $m.inst as usize;
         match $m.kind {
-            ModuleKind::MasterIn | ModuleKind::MasterOut => {}
+            ModuleKind::MasterIn | ModuleKind::MasterOut | ModuleKind::Machine => {}
             ModuleKind::Lfo => {
                 let $x = &mut $slots.lfo[i];
                 $body
@@ -2137,6 +2144,40 @@ impl SongTransport {
     }
 }
 
+/// The machines' clean outputs over a call, left and right, as `Engine::render_routed` writes
+/// them; `None` for a machine it did not write, which is silence.
+pub type MachineIn<'a> = [Option<[&'a [f32]; 2]>; MACHINES];
+
+/// What comes into the rack beside the mix, frame for frame with it: the sidechain key and the
+/// machines. A buffer shorter than the mix is silence past its end.
+#[derive(Clone, Copy, Default)]
+struct Side<'a> {
+    key: Option<[&'a [f32]; 2]>,
+    machines: MachineIn<'a>,
+}
+
+impl Side<'_> {
+    /// The frames `r` of it.
+    fn part(&self, r: std::ops::Range<usize>) -> Self {
+        let cut = |b: Option<[_; 2]>| {
+            b.map(|b| b.map(|b: &[f32]| &b[r.start.min(b.len())..r.end.min(b.len())]))
+        };
+        Self {
+            key: cut(self.key),
+            machines: self.machines.map(cut),
+        }
+    }
+}
+
+/// The first `n` samples of `bufs` from sample `o` on into `to`, silence past their end.
+fn read_slice(bufs: [&[f32]; 2], o: usize, n: usize, to: &mut StereoBuf) {
+    for (to, from) in to.iter_mut().zip(bufs) {
+        for (i, x) in to[..n].iter_mut().enumerate() {
+            *x = from.get(o + i).copied().unwrap_or(0.0) as f64;
+        }
+    }
+}
+
 /// The stateful Master Rack processor.
 #[derive(Debug, Clone)]
 pub struct MasterRack {
@@ -2171,6 +2212,12 @@ pub struct MasterRack {
     /// A plan change waiting for the end of the duck's fade out (docs/modular_rack.md 6.3).
     next: Option<RackUpdate>,
     duck: Duck,
+    /// The machines that came into the last call on their own: a change that takes one of them
+    /// out waits until the engine has it back in the mix.
+    fed: [bool; MACHINES],
+    /// Whether a call went by since the start or the reset, in bypass too: before, a switch of
+    /// POWER has nothing to duck.
+    heard: bool,
     /// The timeline in use, and the change of a delaying unit's switch.
     crossing: Crossing,
 
@@ -2199,6 +2246,8 @@ impl Default for MasterRack {
             plan: RunPlan::default(),
             next: None,
             duck: Duck::None,
+            fed: [false; MACHINES],
+            heard: false,
             crossing: Crossing::default(),
             master_in: MasterInModule::default(),
             metering: MetersModule::default(),
@@ -2249,35 +2298,102 @@ impl MasterRack {
     ///
     /// - The same plan: only the settings, now (copy, recalculate the filters), without a duck;
     ///   also when a plan change and its undo arrive one after the other.
-    /// - Another plan with the rack on before and after: the next call fades out the old plan over
-    ///   [`SWAP_FADE`] samples, swaps, and fades in the new one over as many.
-    /// - Another plan with the rack bypassed before or after: no output of the rack to duck, the
-    ///   swap is now.
+    /// - A plan that differs in the machines' cables only: no duck either. What moves a machine
+    ///   between the mix and its cable is the engine's fade ([`MasterRack::direct`]).
+    /// - Another plan, or POWER: the next call fades out what is heard over [`SWAP_FADE`] samples,
+    ///   swaps, and fades in what comes over as many.
+    /// - Another plan with the rack bypassed before and after, or POWER before the first call: no
+    ///   output of the rack to duck, the swap is now.
+    ///
+    /// A swap that takes a machine out of its cable first waits until the engine has it back in
+    /// the mix (a call or two), so it is never missing.
     pub fn update(&mut self, u: &RackUpdate) {
-        if u.plan == self.plan {
+        let on = u.settings.active;
+        let same_power = on == self.settings.active;
+        if u.plan == self.plan && same_power {
             self.next = None;
-            // a fade out under way turns around (a fade in goes on)
-            if let Duck::Out(k) = self.duck {
-                self.duck = if k == 0 {
-                    Duck::None
-                } else {
-                    Duck::In(duck_turn(k))
-                };
-            }
+            self.unduck();
             self.take_settings(&u.settings);
             self.recalculate_filters();
-        } else if self.settings.active && u.settings.active {
-            self.next = Some(*u);
-            self.duck = match self.duck {
-                Duck::None => Duck::Out(0),
-                Duck::Out(k) => Duck::Out(k),
-                Duck::In(k) => Duck::Out(duck_turn(k)),
-            };
-        } else {
+        } else if (same_power && !on) || (!same_power && !self.heard) {
             self.next = None;
             self.duck = Duck::None;
             self.swap_in(u);
+        } else {
+            self.next = Some(*u);
+            if self.leaving() {
+                self.unduck();
+            } else {
+                self.start_swap();
+            }
         }
+    }
+
+    /// Turns a fade out under way around (a fade in goes on).
+    fn unduck(&mut self) {
+        if let Duck::Out(k) = self.duck {
+            self.duck = if k == 0 {
+                Duck::None
+            } else {
+                Duck::In(duck_turn(k))
+            };
+        }
+    }
+
+    /// Whether the update pending takes out a machine that still comes in on its own.
+    fn leaving(&self) -> bool {
+        let stays = self.direct();
+        self.next.is_some()
+            && self.settings.active
+            && (0..MACHINES).any(|c| self.fed[c] && self.plan.machines()[c] && !stays[c])
+    }
+
+    /// Starts the update pending: now if only machines' cables change, else by the duck.
+    fn start_swap(&mut self) {
+        let Some(u) = self.next else { return };
+        if self.settings.active && u.settings.active && u.plan.differs_in_machines_only(&self.plan)
+        {
+            self.next = None;
+            self.unduck();
+            // the timeline goes on: a wait that changes at a mixer's input crosses
+            self.plan = u.plan;
+            self.take_settings(&u.settings);
+            self.recalculate_filters();
+            return;
+        }
+        self.duck = match self.duck {
+            Duck::None => Duck::Out(0),
+            Duck::Out(k) => Duck::Out(k),
+            Duck::In(k) => Duck::Out(duck_turn(k)),
+        };
+    }
+
+    /// The machines the engine is to take out of the mix (`Engine::set_direct`), asked before
+    /// each call renders: those with a cable in the plan that runs and in the one pending,
+    /// while the rack is on.
+    pub fn direct(&self) -> [bool; MACHINES] {
+        let of = |active: bool, plan: &RunPlan| plan.machines().map(|m| m && active);
+        let mut out = of(self.settings.active, &self.plan);
+        if let Some(u) = &self.next {
+            for (out, next) in out.iter_mut().zip(of(u.settings.active, &u.plan)) {
+                *out &= next;
+            }
+        }
+        out
+    }
+
+    /// Whether the rack has something to do with the audio of the next call: it is on, or POWER
+    /// is about to switch it, or just did. Otherwise the audio does not need to come in.
+    pub fn running(&self) -> bool {
+        self.settings.active || self.next.is_some() || self.duck != Duck::None
+    }
+
+    /// A call whose audio went by outside, the rack not [`running`](MasterRack::running).
+    pub fn pass(&mut self) {
+        self.heard = true;
+        self.fed = [false; MACHINES];
+        // back on, the rack starts on the timeline of then
+        self.crossing.forget();
     }
 
     /// Takes new settings. Within a control block with cables, a bank a cable modulates keeps
@@ -2343,6 +2459,8 @@ impl MasterRack {
             self.swap_in(&u);
         }
         self.duck = Duck::None;
+        self.fed = [false; MACHINES];
+        self.heard = false;
         self.crossing.forget();
         self.master_in.reset();
         for kind in ModuleKind::MOVABLE {
@@ -2497,12 +2615,30 @@ impl MasterRack {
         right: &mut [f32],
         key: Option<[&[f32]; 2]>,
     ) {
+        self.process_stereo_routed(left, right, key, [None; MACHINES]);
+    }
+
+    /// [`MasterRack::process_stereo_keyed`] with the machines that are out of the mix, as the
+    /// engine rendered them for [`MasterRack::direct`]. In bypass they are not listened to: the
+    /// caller has them in the mix.
+    pub fn process_stereo_routed(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        key: Option<[&[f32]; 2]>,
+        machines: MachineIn,
+    ) {
         assert_eq!(left.len(), right.len());
-        if !self.settings.active {
-            // back on, the rack starts on the timeline of then
-            self.crossing.forget();
+        if !self.running() {
+            self.pass();
             return;
         }
+        self.heard = true;
+        self.fed = machines.map(|m| m.is_some());
+        if self.next.is_some() && !matches!(self.duck, Duck::Out(_)) && !self.leaving() {
+            self.start_swap();
+        }
+        let side = Side { key, machines };
         debug_assert_eq!(
             RunPlan::compile(&self.settings.patch).as_ref(),
             Ok(&self.plan),
@@ -2515,6 +2651,8 @@ impl MasterRack {
         self.was_playing = self.transport_playing;
         let n = left.len();
         let mut acc = Acc::default();
+        // whether the rack is heard at the end of the call: POWER's duck may switch it within
+        let was_on = self.settings.active;
         // the call in parts: one, or around the duck's fades and the swap
         let mut o = 0;
         loop {
@@ -2533,9 +2671,15 @@ impl MasterRack {
                 Duck::In(k) => Some((false, k)),
             };
             let end = fade.map_or(n, |(_, k)| (o + SWAP_FADE - k).min(n));
-            let part = |k: &[f32]| -> std::ops::Range<usize> { o.min(k.len())..end.min(k.len()) };
-            let key_part = key.map(|[a, b]| [&a[part(a)], &b[part(b)]]);
-            self.process_part(&mut left[o..end], &mut right[o..end], key_part, &mut acc);
+            // in bypass, before or after POWER's swap, the mix goes by
+            if self.settings.active {
+                self.process_part(
+                    &mut left[o..end],
+                    &mut right[o..end],
+                    side.part(o..end),
+                    &mut acc,
+                );
+            }
             if let Some((out, k)) = fade {
                 for (j, i) in (o..end).enumerate() {
                     let g = duck_gain(out, k + j);
@@ -2554,17 +2698,13 @@ impl MasterRack {
                 break;
             }
         }
-        self.finish_meters(&acc, n);
+        if was_on || self.settings.active {
+            self.finish_meters(&acc, n);
+        }
     }
 
     /// One part of a call: the control blocks and the audio over `left` and `right`.
-    fn process_part(
-        &mut self,
-        left: &mut [f32],
-        right: &mut [f32],
-        key: Option<[&[f32]; 2]>,
-        acc: &mut Acc,
-    ) {
+    fn process_part(&mut self, left: &mut [f32], right: &mut [f32], side: Side, acc: &mut Acc) {
         let n = left.len();
         if !self.patched() {
             // no cable: the LFOs only move on (for their LEDs), and the audio is the panel's,
@@ -2579,7 +2719,7 @@ impl MasterRack {
                 self.ctl_left -= m;
                 o += m;
             }
-            self.run(left, right, key, false, acc);
+            self.run(left, right, side, false, acc);
         } else {
             if !self.eff_valid {
                 // the cables were just plugged: a control block starts now, the LFOs with the
@@ -2598,13 +2738,10 @@ impl MasterRack {
                     self.control_block(o, true);
                 }
                 let m = self.ctl_left.min(n - o);
-                let part =
-                    |k: &[f32]| -> std::ops::Range<usize> { o.min(k.len())..(o + m).min(k.len()) };
-                let key_part = key.map(|[a, b]| [&a[part(a)], &b[part(b)]]);
                 self.run(
                     &mut left[o..o + m],
                     &mut right[o..o + m],
-                    key_part,
+                    side.part(o..o + m),
                     true,
                     acc,
                 );
@@ -2621,7 +2758,7 @@ impl MasterRack {
         &mut self,
         left: &mut [f32],
         right: &mut [f32],
-        key: Option<[&[f32]; 2]>,
+        side: Side,
         effective: bool,
         acc: &mut Acc,
     ) {
@@ -2652,6 +2789,12 @@ impl MasterRack {
         let mut want = crossing.differs(&timeline).then_some(&timeline);
         let smooth_k = modules::smooth_k();
         let mut share = [1.0; SLICE];
+        // the machines that come in, in rack floats: only the cabled ones cost anything
+        let mut machines = [SILENCE; MACHINES];
+        let mut fed = side.machines;
+        for (fed, cabled) in fed.iter_mut().zip(plan.machines()) {
+            *fed = fed.filter(|_| cabled);
+        }
 
         let n = left.len();
         let mut o = 0;
@@ -2662,11 +2805,12 @@ impl MasterRack {
             crossing.slice(&mut want, m, &mut share);
             // MASTER IN's key buses (silence past a short key's end)
             let mut key_buf = SILENCE;
-            if let Some(k) = key {
-                for (bus, src) in key_buf.iter_mut().zip(k) {
-                    for (i, x) in bus[..m].iter_mut().enumerate() {
-                        *x = src.get(o + i).copied().unwrap_or(0.0) as f64;
-                    }
+            if let Some(k) = side.key {
+                read_slice(k, o, m, &mut key_buf);
+            }
+            for (to, from) in machines.iter_mut().zip(fed) {
+                if let Some(from) = from {
+                    read_slice(from, o, m, to);
                 }
             }
             for (s, step) in plan.steps().iter().enumerate() {
@@ -2685,6 +2829,7 @@ impl MasterRack {
                 // a step's inputs come from earlier steps, whose buffers are below its own
                 let (done, own) = bufs.split_at_mut(step.out_base as usize);
                 let ins = step.inputs.map(|i| match i {
+                    Some((MACHINE_STEP, machine)) => &machines[machine as usize],
                     Some((from, port)) => {
                         &done[(plan.steps()[from as usize].out_base + port) as usize]
                     }
@@ -2833,10 +2978,23 @@ pub fn process_interleaved_i16_keyed(
     keys: &[[f32; 2]],
     transport: SongTransport,
 ) -> Vec<i16> {
+    process_interleaved_i16_routed(settings, samples, keys, [&[]; MACHINES], transport)
+}
+
+/// [`process_interleaved_i16_keyed`] with the machines that are out of the mix, per frame
+/// (`export_song_routed` for [`RackSettings::direct`]); an empty one is silence.
+pub fn process_interleaved_i16_routed(
+    settings: &RackSettings,
+    samples: &[i16],
+    keys: &[[f32; 2]],
+    machines: [&[[f32; 2]]; MACHINES],
+    transport: SongTransport,
+) -> Vec<i16> {
     if !settings.active {
         return samples.to_vec();
     }
-    let mut out: Vec<i16> = process_interleaved_f32_keyed(settings, samples, keys, transport)
+    let out = process_interleaved_f32_routed(settings, samples, keys, machines, transport);
+    let mut out: Vec<i16> = out
         .into_iter()
         .map(|v| (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
         .collect();
@@ -2860,6 +3018,17 @@ pub fn process_interleaved_f32_keyed(
     keys: &[[f32; 2]],
     transport: SongTransport,
 ) -> Vec<f32> {
+    process_interleaved_f32_routed(settings, samples, keys, [&[]; MACHINES], transport)
+}
+
+/// [`process_interleaved_i16_routed`] without the rounding to 16 bits.
+pub fn process_interleaved_f32_routed(
+    settings: &RackSettings,
+    samples: &[i16],
+    keys: &[[f32; 2]],
+    machines: [&[[f32; 2]]; MACHINES],
+    transport: SongTransport,
+) -> Vec<f32> {
     let frames = samples.len() / 2;
     if !settings.active {
         return samples[..frames * 2]
@@ -2879,21 +3048,33 @@ pub fn process_interleaved_f32_keyed(
     }
     left.resize(frames + delay, 0.0);
     right.resize(frames + delay, 0.0);
-    let mut k808: Vec<f32> = keys.iter().map(|k| k[0]).collect();
-    let mut k909: Vec<f32> = keys.iter().map(|k| k[1]).collect();
-    k808.resize(frames + delay, 0.0);
-    k909.resize(frames + delay, 0.0);
-    let chunks = left
-        .chunks_mut(4096)
-        .zip(right.chunks_mut(4096))
-        .zip(k808.chunks(4096).zip(k909.chunks(4096)));
+    let chunks = left.chunks_mut(4096).zip(right.chunks_mut(4096));
+    // the key's and the machines' part of a chunk, as the callback has them
+    let mut key = [[0.0; 4096]; 2];
+    let mut outs = vec![[[0.0; 4096]; 2]; MACHINES];
+    let read = |from: &[[f32; 2]], c: usize, to: &mut [[f32; 4096]; 2]| {
+        let [l, r] = to;
+        for (i, to) in l.iter_mut().zip(r).enumerate() {
+            let x = from.get(c * 4096 + i).copied().unwrap_or([0.0; 2]);
+            (*to.0, *to.1) = (x[0], x[1]);
+        }
+    };
     // the song position of each chunk's first frame: the sequencer moves `tempo * TEMPO_STEP`
     // ticks per 64-frame block
     let per_frame = transport.tempo as f64 * crate::seq::TEMPO_STEP / 64.0;
     rack.song_tempo = transport.tempo;
-    for (c, ((l, r), (a, b))) in chunks.enumerate() {
+    for (c, (l, r)) in chunks.enumerate() {
         rack.song_ticks = transport.start_ticks + (c * 4096) as f64 * per_frame;
-        rack.process_stereo_keyed(l, r, Some([a, b]));
+        read(keys, c, &mut key);
+        for (from, to) in machines.iter().zip(&mut outs) {
+            if !from.is_empty() {
+                read(from, c, to);
+            }
+        }
+        let ins: MachineIn = std::array::from_fn(|m| {
+            (!machines[m].is_empty()).then(|| outs[m].each_ref().map(|b| &b[..]))
+        });
+        rack.process_stereo_routed(l, r, Some(key.each_ref().map(|b| &b[..])), ins);
     }
     let mut out = Vec::with_capacity(frames * 2);
     for i in delay..frames + delay {

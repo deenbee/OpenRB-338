@@ -36,6 +36,7 @@ mod docs_page_test;
 mod gr_meter;
 mod lfo;
 mod live;
+mod machine;
 mod mark;
 #[cfg(test)]
 mod master_in_test;
@@ -43,6 +44,7 @@ mod patch;
 mod plate;
 mod rotary;
 
+pub(crate) use machine::{Control, Move};
 pub(crate) use mark::RackMark;
 pub(crate) use plate::module_name;
 use plate::{Plate, numbered};
@@ -204,6 +206,8 @@ pub struct MasterRack {
     /// The module column and the module in the hand.
     column: column::Column,
     arrows: arrows::Arrows,
+    /// The machine plates' LEVEL, PAN and meters: the panel's (task-275).
+    pub(crate) machines: machine::MachineStrips,
 }
 
 impl Default for MasterRack {
@@ -236,6 +240,7 @@ impl Default for MasterRack {
             plates: Vec::new(),
             column: column::Column::default(),
             arrows: arrows::Arrows::default(),
+            machines: machine::MachineStrips::default(),
         }
     }
 }
@@ -1182,32 +1187,45 @@ fn min_height_id() -> egui::Id {
 /// gradient ends at about the background's color).
 const PLATE_LIFT: Color32 = Color32::from_rgba_premultiplied(14, 14, 14, 14);
 
-/// The panel's grain (`rack_grain`, cut to `r` without stretching) in the Grain Tone.
+/// The panel's grain (`rack_grain`) in the Grain Tone.
 fn grain_plate(ui: &Ui, r: Rect) -> Shape {
-    let Some(part) = art::part("rack_grain") else {
-        return Shape::rect_filled(r, 3.0, PLATE);
-    };
     // the panel's plates take the Grain Tone in the classic skin only (`paint_part_with`)
     let grain = if art::ui_variant() == crate::settings::UiVariant::Classic {
         art::grain()
     } else {
         art::GrainTransform::None
     };
-    let units = vec2(part.w, part.h);
+    part_plate(ui, "rack_grain", 1.0, r, grain, PLATE)
+}
+
+/// The part `name`, a plate's face, drawn at `scale` points a pixel and cut to `r` without
+/// stretching; `plain` is the color without it.
+fn part_plate(
+    ui: &Ui,
+    name: &str,
+    scale: f32,
+    r: Rect,
+    grain: art::GrainTransform,
+    plain: Color32,
+) -> Shape {
+    let Some(part) = art::part(name) else {
+        return Shape::rect_filled(r, 3.0, plain);
+    };
+    let units = vec2(part.w, part.h) * scale;
     // one texel per physical pixel, the zoom included (task-209)
     let pixels = (units * crate::app::layer_pixels_per_point(ui)).round();
     let options = egui::TextureOptions::LINEAR;
     let Some(tex) =
         crate::app::part_texture(ui.ctx(), part.uri, part.svg, pixels, units, options, grain)
     else {
-        return Shape::rect_filled(r, 3.0, PLATE);
+        return Shape::rect_filled(r, 3.0, plain);
     };
     // a plate bigger than the art takes all of it, slightly stretched
     let uv = Rect::from_min_max(
         Pos2::ZERO,
         pos2(
-            (r.width() / part.w).min(1.0),
-            (r.height() / part.h).min(1.0),
+            (r.width() / units.x).min(1.0),
+            (r.height() / units.y).min(1.0),
         ),
     );
     let mut m = egui::Mesh::with_texture(tex.id);
@@ -1727,8 +1745,9 @@ fn band_strip(ui: &mut Ui, rack: &mut MasterRack, inst: usize, width: f32) {
 /// The rack window's width, fixed: only its height can be changed. The module column adds its
 /// own while it is shown (`column::COLUMN_W`).
 pub const WINDOW_W: f32 = 960.0;
-/// The rack window's height when it first opens (less on a short screen) and its least height.
-const WINDOW_H: f32 = 780.0;
+/// The rack window's height when it first opens (less on a short screen): the four machine plates
+/// and what showed before them (task-275). And its least height.
+const WINDOW_H: f32 = 780.0 + 4.0 * machine::HEIGHT;
 const WINDOW_MIN_H: f32 = 420.0;
 /// The window's least width: the top bar fits at any zoom.
 const WINDOW_MIN_W: f32 = 600.0;
@@ -3463,7 +3482,7 @@ mod tests {
                 assert_eq!(rack.unit_heights, h, "the back keeps the front's heights");
                 // every rear plate as tall as its front (less the gap under it), and as tall
                 // as its CV strip needs
-                assert_eq!(rack.plates.len(), 14);
+                assert_eq!(rack.plates.len(), 18);
                 for &(p, r) in &rack.plates {
                     let gap = h[&p] - r.height();
                     assert!(
@@ -3491,7 +3510,7 @@ mod tests {
     }
 
     /// The screen of the headless tests: tall enough for the whole back at 1.5x.
-    const SCREEN: Vec2 = vec2(1400.0, 4000.0);
+    const SCREEN: Vec2 = vec2(1400.0, 4600.0);
 
     /// The rack as the window holds it: in the window's width at 1x (the zoomed rack is laid
     /// out at that width too).
@@ -4499,11 +4518,14 @@ mod tests {
                 }
                 eprintln!("{run}: {checked} sides checked, {skipped} skipped");
                 // every part is drawn and every side checked, none skipped: the front's 63
-                // knobs (MASTER IN's trim is a slider) and the back's 131 (its trims), the 14
-                // plates and the 2 wood sides, two sides each
+                // knobs (MASTER IN's trim is a slider) and the machines' 4 pans, the back's 131
+                // (its trims), the 14 plates with the rack's surface (the machines have their
+                // own on the front) and the 2 wood sides, two sides each
                 let want = match what {
                     "knob" if flipped => 262,
-                    "knob" => 126,
+                    "knob" => 134,
+                    // the back's plates all have the rack's surface
+                    "rack_grain" | "desk tile" if flipped => 36,
                     "wood" => 4,
                     _ => 28,
                 };

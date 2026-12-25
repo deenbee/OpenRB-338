@@ -105,7 +105,7 @@ impl ModuleKind {
     /// Its delay in samples while it is in the path (docs/modular_rack.md 1.5).
     pub fn latency(self) -> usize {
         match self {
-            ModuleKind::MasterIn | ModuleKind::MasterOut => 0,
+            ModuleKind::MasterIn | ModuleKind::MasterOut | ModuleKind::Machine => 0,
             ModuleKind::Lfo => LfoModule::LATENCY,
             ModuleKind::Eq => EqModule::LATENCY,
             ModuleKind::Stereo => StereoModule::LATENCY,
@@ -125,7 +125,7 @@ impl ModuleKind {
     /// cable on its ON switch (`on_cabled`). The fixed kinds always are.
     pub fn in_path(self, bank: &MasterRackSettings, on_cabled: bool) -> bool {
         match self {
-            ModuleKind::MasterIn | ModuleKind::MasterOut => true,
+            ModuleKind::MasterIn | ModuleKind::MasterOut | ModuleKind::Machine => true,
             ModuleKind::Lfo => LfoModule::in_path(bank, on_cabled),
             ModuleKind::Eq => EqModule::in_path(bank, on_cabled),
             ModuleKind::Stereo => StereoModule::in_path(bank, on_cabled),

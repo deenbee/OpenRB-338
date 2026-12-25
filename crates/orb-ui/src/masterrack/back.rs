@@ -101,6 +101,7 @@ fn groups(plate: Plate) -> &'static [Group] {
         out(TO_OUTPUT, "AUDIO OUT", OUT_X - OUT_STEP),
         out(TO_METERS, "METER OUT", OUT_X),
     ];
+    const MACHINE: [Group; 1] = [out(0, "AUDIO OUT", OUT_X)];
     const PROCESSOR: [Group; 2] = [inp(0, "AUDIO IN", IN_X), out(0, "AUDIO OUT", OUT_X)];
     const SPLITTER: [Group; 3] = [
         inp(0, "AUDIO IN", IN_X),
@@ -118,6 +119,7 @@ fn groups(plate: Plate) -> &'static [Group] {
         Plate::Header => &HEADER,
         Plate::Meters => &METERS,
         Plate::MasterIn => &MASTER_IN,
+        Plate::Machine(_) => &MACHINE,
         Plate::MasterOut => &MASTER_OUT,
         Plate::Module(m) => match m.kind {
             // ORB-LFO2000 has no audio: its plate has CV outputs instead (`patch`)
@@ -135,6 +137,7 @@ fn groups(plate: Plate) -> &'static [Group] {
 fn patch_jack(plate: Plate, port: Port) -> Option<Jack> {
     let m = match plate {
         Plate::MasterIn => ModuleRef::MASTER_IN,
+        Plate::Machine(k) => ModuleRef::machine(k.into()),
         Plate::MasterOut => ModuleRef::MASTER_OUT,
         Plate::Module(m) => m,
         Plate::Header | Plate::Meters => return None,
@@ -219,6 +222,7 @@ const WIRE_COLORS: [Color32; 9] = [
 fn plate_of(m: ModuleRef) -> Plate {
     match m.kind {
         ModuleKind::MasterIn => Plate::MasterIn,
+        ModuleKind::Machine => Plate::Machine(m.inst),
         ModuleKind::MasterOut => Plate::MasterOut,
         _ => Plate::Module(m),
     }
@@ -274,7 +278,9 @@ pub(super) const AUDIO_JACK_R: f32 = 8.0;
 fn bypassed(rack: &MasterRack, plate: Plate) -> bool {
     let m = match plate {
         Plate::Meters => return false,
-        Plate::Header | Plate::MasterIn | Plate::MasterOut => return !rack.settings.active,
+        Plate::Header | Plate::MasterIn | Plate::Machine(_) | Plate::MasterOut => {
+            return !rack.settings.active;
+        }
         Plate::Module(m) => m,
     };
     let s = rack.settings.bank(m);
@@ -705,13 +711,16 @@ fn rear_plate(ui: &mut Ui, plate: Plate, full: Rect, bypass: bool, texture: Rack
         }
     }
     // the name and the BYPASS light, at the right (the back of the front's title)
-    p.text(
+    let printed = p.text(
         egui::pos2(r.right() - 26.0, r.top() + 12.0),
         Align2::RIGHT_TOP,
         &name,
         FontId::proportional(11.0),
         LABEL,
     );
+    if let Plate::Machine(k) = plate {
+        super::machine::back_mark(&p, k, printed);
+    }
     let led = egui::pos2(r.right() - 32.0, r.top() + 34.0);
     p.circle_filled(led, 4.0, if bypass { AMBER } else { OFF_LED });
     p.text(
@@ -1558,6 +1567,8 @@ mod tests {
                 .into_iter()
                 .filter(|p| p.module().is_none_or(|m| m.kind.has_audio()))
                 .filter(|p| *p != Plate::Header && *p != Plate::Meters)
+                // without a cable: the mix goes past them
+                .filter(|p| !matches!(p, Plate::Machine(_)))
                 .chain([Plate::Header])
                 .collect();
             assert_eq!(path, want);
@@ -1573,6 +1584,7 @@ mod tests {
             (Plate::MasterIn, ModuleRef::MASTER_IN),
             (Plate::MasterOut, ModuleRef::MASTER_OUT),
         ];
+        nodes.extend((0..4).map(|k| (Plate::Machine(k), ModuleRef::machine(k.into()))));
         for kind in ModuleKind::MOVABLE {
             let m = ModuleRef::new(kind, 1);
             nodes.push((Plate::Module(m), m));

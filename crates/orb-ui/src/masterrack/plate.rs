@@ -1,7 +1,7 @@
 //! The plates of the Master Rack, top to bottom (docs/modular_rack.md 2.1): the header, the
-//! meters, MASTER IN, the patch's modules in their order, and MASTER OUT. The front
-//! (`rack_ui`) and the back (`back.rs`) draw the same list, so a plate is at the same place on
-//! both whatever the patch. A module's plate is its kind's with its instance: the bank it
+//! meters, MASTER IN, the four machines, the patch's modules in their order, and MASTER OUT. The
+//! front (`rack_ui`) and the back (`back.rs`) draw the same list, so a plate is at the same place
+//! on both whatever the patch. A module's plate is its kind's with its instance: the bank it
 //! edits, the meters it shows and the `#2` of its name.
 
 use eframe::egui::{self, Align2, FontId, RichText, Sense, Stroke, Ui, pos2, vec2};
@@ -14,8 +14,8 @@ use orb_engine::master_rack::{
 use super::{
     AMBER, CELL, CREAM, LABEL, MasterRack, PLATE_EDGE, Spec, bitcrush_unit, classcomp,
     compressor_unit, eq_unit, fmt_db, fmt_hz, header_unit, knob, led_switch, led_switch_tip, lfo,
-    limiter_unit, meters_unit, rotary, saturation_unit, slider, trim_slider_id, unit, unit_row,
-    vinyl_unit,
+    limiter_unit, machine, meters_unit, rotary, saturation_unit, slider, trim_slider_id, unit,
+    unit_row, vinyl_unit,
 };
 
 /// One plate of the rack. `Module` is a movable module of the patch; the others are fixed.
@@ -24,6 +24,8 @@ pub(super) enum Plate {
     Header,
     Meters,
     MasterIn,
+    /// One of ReBirth's machines (0 to 3), in every rack (`machine.rs`, task-275).
+    Machine(u8),
     Module(ModuleRef),
     MasterOut,
 }
@@ -31,6 +33,7 @@ pub(super) enum Plate {
 /// The plates of `patch`, top to bottom.
 pub(super) fn plates(patch: &RackPatch) -> Vec<Plate> {
     let mut v = vec![Plate::Header, Plate::Meters, Plate::MasterIn];
+    v.extend(machine::plates());
     v.extend(patch.modules().iter().map(|&m| Plate::Module(m)));
     v.push(Plate::MasterOut);
     v
@@ -58,6 +61,7 @@ impl Plate {
             Plate::Meters => 1,
             Plate::MasterIn => 2,
             Plate::MasterOut => 3,
+            Plate::Machine(k) => 4 + ModuleRef::machine(k.into()).node(),
             Plate::Module(m) => 4 + m.node(),
         }
     }
@@ -77,7 +81,7 @@ impl Plate {
     pub(super) fn upper_min(self) -> f32 {
         match self {
             Plate::Header | Plate::Meters => 0.0,
-            Plate::MasterIn | Plate::MasterOut => UPPER_MIN_SMALL,
+            Plate::MasterIn | Plate::Machine(_) | Plate::MasterOut => UPPER_MIN_SMALL,
             Plate::Module(m) => match m.kind {
                 ModuleKind::Stereo | ModuleKind::Splitter | ModuleKind::Mixer => UPPER_MIN_SMALL,
                 _ => UPPER_MIN,
@@ -92,6 +96,7 @@ impl Plate {
             Plate::Header => 103.0,
             Plate::Meters => 154.0,
             Plate::MasterIn => 84.0,
+            Plate::Machine(_) => machine::HEIGHT,
             Plate::MasterOut => 84.0,
             Plate::Module(m) => match m.kind {
                 ModuleKind::Lfo => 190.0,
@@ -106,7 +111,7 @@ impl Plate {
                 ModuleKind::Splitter => 84.0,
                 ModuleKind::Mixer => 148.0,
                 // not movable, so never a module's plate
-                ModuleKind::MasterIn | ModuleKind::MasterOut => 84.0,
+                ModuleKind::MasterIn | ModuleKind::Machine | ModuleKind::MasterOut => 84.0,
             },
         }
     }
@@ -117,6 +122,7 @@ impl Plate {
             Plate::Header => return "MASTERING RACK".to_string(),
             Plate::Meters => return "ORB-METER 9700".to_string(),
             Plate::MasterIn => return MASTER_IN.to_string(),
+            Plate::Machine(k) => return machine::name(k).to_string(),
             Plate::MasterOut => return MASTER_OUT.to_string(),
             Plate::Module(m) => m,
         };
@@ -157,6 +163,8 @@ pub(super) fn kind_name(kind: ModuleKind) -> &'static str {
         ModuleKind::Limiter => "ORB-LIMAX",
         ModuleKind::Splitter => "SPLITTER",
         ModuleKind::Mixer => "MIXER",
+        // each has its own ([`module_name`])
+        ModuleKind::Machine => "MACHINE",
         ModuleKind::MasterOut => MASTER_OUT,
     }
 }
@@ -171,8 +179,11 @@ pub(super) fn numbered(title: &str, inst: u8) -> String {
     format!("{name} #{}{rest}", inst + 1)
 }
 
-/// A module's name in a message: `ORB-EQ1 #2`.
+/// A module's name in a message: `ORB-EQ1 #2`, `303 A`.
 pub(crate) fn module_name(m: ModuleRef) -> String {
+    if m.kind == ModuleKind::Machine {
+        return machine::name(m.inst).to_string();
+    }
     numbered(kind_name(m.kind), m.inst)
 }
 
@@ -182,6 +193,7 @@ pub(super) fn front_ui(ui: &mut Ui, rack: &mut MasterRack, plate: Plate) -> bool
         Plate::Header => header_unit(ui, rack),
         Plate::Meters => meters_unit(ui, rack),
         Plate::MasterIn => master_in_unit(ui, rack),
+        Plate::Machine(k) => machine::machine_unit(ui, rack, k),
         Plate::Module(m) => module_front(ui, rack, m),
         Plate::MasterOut => plain_unit(ui, MASTER_OUT, "What you hear and what is exported."),
     }
@@ -204,7 +216,7 @@ pub(super) fn module_front(ui: &mut Ui, rack: &mut MasterRack, m: ModuleRef) -> 
         ModuleKind::Splitter => splitter_unit(ui, m),
         ModuleKind::Mixer => mixer_unit(ui, rack, i),
         // the fixed ones are no modules of the patch
-        ModuleKind::MasterIn | ModuleKind::MasterOut => false,
+        ModuleKind::MasterIn | ModuleKind::Machine | ModuleKind::MasterOut => false,
     }
 }
 
@@ -379,12 +391,13 @@ mod tests {
     use super::*;
 
     /// The plates of the default patch are the design's (docs/modular_rack.md 2.1), and a
-    /// patch's modules are between MASTER IN and MASTER OUT in its order.
+    /// patch's modules are between the machines, under MASTER IN, and MASTER OUT in its order.
     #[test]
     fn the_plates_follow_the_patch() {
         let mut patch = RackPatch::default();
         let p = plates(&patch);
         assert_eq!(p[..3], [Plate::Header, Plate::Meters, Plate::MasterIn]);
+        assert_eq!(p[3..7], [0, 1, 2, 3].map(Plate::Machine));
         assert_eq!(p.last(), Some(&Plate::MasterOut));
         let names: Vec<String> = p
             .iter()
@@ -408,7 +421,8 @@ mod tests {
         );
         patch.insert(ModuleKind::Eq, 0).unwrap();
         let p = plates(&patch);
-        assert_eq!(p[3], Plate::Module(ModuleRef::new(ModuleKind::Eq, 1)));
+        assert_eq!(p[3..7], [0, 1, 2, 3].map(Plate::Machine));
+        assert_eq!(p[7], Plate::Module(ModuleRef::new(ModuleKind::Eq, 1)));
         // every plate has its own number
         let mut numbers: Vec<usize> = p.iter().map(|p| p.number()).collect();
         numbers.sort_unstable();

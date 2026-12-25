@@ -30,9 +30,9 @@ pub const MAX_BUFS: usize = MAX_OUTPUTS + MAX_MODULES + MAX_COPIES;
 
 const _: () = assert!(NODES <= 64, "RunPlan::occupied is a u64");
 
-/// The kinds of module (docs/modular_rack.md 1.1): the fixed MASTER IN and MASTER OUT, which
-/// are always in the rack, and the movable kinds, the splitter and the mixer among them
-/// (task-213). The header and METERS have no audio ports and are not nodes of the graph.
+/// The kinds of module (docs/modular_rack.md 1.1): the fixed MASTER IN, MASTER OUT and the four
+/// machines, which are always in the rack, and the movable kinds, the splitter and the mixer among
+/// them (task-213). The header and METERS have no audio ports and are not nodes of the graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ModuleKind {
     /// The ReBirth mix through the input trim (`mix`) and the TR-808's and TR-909's buses
@@ -57,10 +57,14 @@ pub enum ModuleKind {
     Mixer,
     /// What is heard and exported: one input, no output.
     MasterOut,
+    /// A machine of ReBirth, clean (docs/modular_rack.md 13): one output, no input. Its four
+    /// instances are the TB-303 #1 and #2, the TR-808 and the TR-909, all fixed. While a cable
+    /// leaves its output the machine is out of MASTER IN's `mix`.
+    Machine,
 }
 
 impl ModuleKind {
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 15;
     /// Every kind, in [`ModuleKind::index`] order.
     pub const ALL: [ModuleKind; ModuleKind::COUNT] = [
         ModuleKind::MasterIn,
@@ -77,6 +81,7 @@ impl ModuleKind {
         ModuleKind::Splitter,
         ModuleKind::Mixer,
         ModuleKind::MasterOut,
+        ModuleKind::Machine,
     ];
     /// The kinds a patch may hold copies of.
     pub const MOVABLE: [ModuleKind; 12] = [
@@ -98,15 +103,24 @@ impl ModuleKind {
         self as usize
     }
 
-    /// MASTER IN and MASTER OUT: one of each, never moved, copied or removed.
+    /// MASTER IN, MASTER OUT and the machines: never moved, copied or removed.
     pub fn is_fixed(self) -> bool {
-        matches!(self, ModuleKind::MasterIn | ModuleKind::MasterOut)
+        self.fixed_count() > 0
+    }
+
+    /// The instances of a fixed kind, always in the rack; 0 for a movable kind.
+    pub fn fixed_count(self) -> usize {
+        match self {
+            ModuleKind::MasterIn | ModuleKind::MasterOut => 1,
+            ModuleKind::Machine => MACHINES,
+            _ => 0,
+        }
     }
 
     /// Its audio inputs (input 0 is the main one: `in`, the mixer's `in1`).
     pub fn inputs(self) -> usize {
         match self {
-            ModuleKind::MasterIn | ModuleKind::Lfo => 0,
+            ModuleKind::MasterIn | ModuleKind::Lfo | ModuleKind::Machine => 0,
             ModuleKind::Mixer => 4,
             _ => 1,
         }
@@ -129,7 +143,7 @@ impl ModuleKind {
     }
 
     /// The registry unit of its controls (MASTER IN's trim is `Unit::Input`; the splitter and
-    /// MASTER OUT have none).
+    /// MASTER OUT have none; a machine's level and pan are ReBirth's, not the rack's).
     pub fn unit(self) -> Option<Unit> {
         Some(match self {
             ModuleKind::MasterIn => Unit::Input,
@@ -144,7 +158,7 @@ impl ModuleKind {
             ModuleKind::ClassComp => Unit::ClassComp,
             ModuleKind::Limiter => Unit::Limiter,
             ModuleKind::Mixer => Unit::Mixer,
-            ModuleKind::Splitter | ModuleKind::MasterOut => return None,
+            ModuleKind::Splitter | ModuleKind::MasterOut | ModuleKind::Machine => return None,
         })
     }
 }
@@ -165,8 +179,13 @@ pub const DEFAULT_PATCH: [ModuleKind; 10] = [
     ModuleKind::Limiter,
 ];
 
-/// A module of the rack: its kind and its instance (0..=3 is #1..#4; a fixed kind is 0). The
-/// instance is the lowest free number when the module is inserted and stays for its life.
+/// The machines, in ReBirth's order: TB-303 #1, TB-303 #2, TR-808, TR-909.
+pub const MACHINES: usize = 4;
+const _: () = assert!(MACHINES == crate::frame::CHANNELS && MACHINES <= MAX_COPIES);
+
+/// A module of the rack: its kind and its instance (0..=3 is #1..#4; MASTER IN and MASTER OUT
+/// are 0). The instance is the lowest free number when the module is inserted and stays for its
+/// life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModuleRef {
     pub kind: ModuleKind,
@@ -179,6 +198,11 @@ impl ModuleRef {
 
     pub const fn new(kind: ModuleKind, inst: u8) -> Self {
         Self { kind, inst }
+    }
+
+    /// The module of machine `k` (0 to 3, ReBirth's order).
+    pub const fn machine(k: usize) -> Self {
+        Self::new(ModuleKind::Machine, k as u8)
     }
 
     /// Its node in the graph's fixed arrays.
@@ -281,9 +305,25 @@ impl RackPatch {
     /// Whether `m` is in the rack (the fixed modules always are).
     pub fn contains(&self, m: ModuleRef) -> bool {
         if m.kind.is_fixed() {
-            return m.inst == 0;
+            return (m.inst as usize) < m.kind.fixed_count();
         }
         self.position(m).is_some()
+    }
+
+    /// The machines a cable leaves: they are out of the mix while the rack is on.
+    pub fn machines(&self) -> [bool; MACHINES] {
+        let mut out = [false; MACHINES];
+        for (from, _) in self.cables() {
+            if from.module.kind == ModuleKind::Machine {
+                out[from.module.inst as usize] = true;
+            }
+        }
+        out
+    }
+
+    /// Whether what leaves `m` arrives at MASTER OUT.
+    pub fn is_heard(&self, m: ModuleRef) -> bool {
+        self.reaches(m, ModuleRef::MASTER_OUT)
     }
 
     /// Where `m` is in the rack, from the top (movable modules only).
@@ -480,8 +520,28 @@ impl RackPatch {
         false
     }
 
+    /// The free output at the end of the mix's way down the main outputs, if it has one.
+    fn mix_end(&self) -> Option<PortRef> {
+        let mut at = ModuleRef::MASTER_IN;
+        // no cycle, so at most one step per module
+        for _ in 0..=MAX_MODULES {
+            if at.kind.outputs() == 0 {
+                return None;
+            }
+            match self.target(at.output(0)) {
+                Some(to) => at = to.module,
+                None => return Some(at.output(0)),
+            }
+        }
+        None
+    }
+
     /// Takes every audio cable of `m` off; when an output fed its input and its output fed an
     /// input, cables those two (it cannot close a cycle: the path went through `m`).
+    ///
+    /// A mixer fed by a machine at its first input is the one exception. The machines of its
+    /// other inputs go back to the mix, so the mix takes the mixer's place if its end is free:
+    /// cabling the first machine there would silence the others.
     fn unplug_healing(&mut self, m: ModuleRef) {
         let x = (m.kind.inputs() > 0)
             .then(|| self.disconnect(m.input(0)))
@@ -496,6 +556,13 @@ impl RackPatch {
             self.disconnect_output(m.output(port as u8));
         }
         if let (Some(x), Some(y)) = (x, y) {
+            if m.kind.inputs() > 1
+                && x.module.kind == ModuleKind::Machine
+                && let Some(mix) = self.mix_end()
+                && self.connect(mix, y).is_ok()
+            {
+                return;
+            }
             self.inputs[y.module.node()][y.port as usize] = Some(x);
         }
     }
@@ -553,8 +620,14 @@ impl RackPatch {
     }
 }
 
+/// The step number of an input that comes from a machine: its port is then the machine's. The
+/// machines are no steps, since the rack has nothing to run for them: a plan without their
+/// cables is the one it was before they existed, and a cable of theirs moves no other step.
+pub const MACHINE_STEP: u8 = u8::MAX;
+
 /// One step of a plan: a module, where each of its inputs comes from (the step and its
-/// output port, or nothing: silence), and its first output buffer.
+/// output port, or a machine ([`MACHINE_STEP`]), or nothing: silence), and its first output
+/// buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Step {
     pub module: ModuleRef,
@@ -571,8 +644,11 @@ pub struct RunPlan {
     /// The instances of ORB-LFO2000 in the rack, lowest first.
     lfos: [u8; MAX_COPIES],
     lfo_len: u8,
-    /// A bit per node ([`ModuleRef::node`]): the modules in the rack, fixed ones included.
+    /// A bit per node ([`ModuleRef::node`]): the modules in the rack, MASTER IN and MASTER OUT
+    /// included, the machines not.
     occupied: u64,
+    /// The machines a cable leaves ([`RackPatch::machines`]).
+    machines: [bool; MACHINES],
 }
 
 impl Default for RunPlan {
@@ -616,7 +692,8 @@ impl RunPlan {
         }
         // the cables, checked
         for (from, to) in patch.cables() {
-            if occupied & (1 << from.module.node()) == 0
+            let machine = from.module.kind == ModuleKind::Machine;
+            if (!machine && occupied & (1 << from.module.node()) == 0)
                 || occupied & (1 << to.module.node()) == 0
                 || from.port as usize >= from.module.kind.outputs()
                 || to.port as usize >= to.module.kind.inputs()
@@ -636,15 +713,17 @@ impl RunPlan {
             lfos,
             lfo_len: lfo_len as u8,
             occupied,
+            machines: patch.machines(),
         };
         let mut out_base = 0;
         for _ in 0..count {
             let ready = nodes[..count].iter().find(|m| {
                 step_of[m.node()] == u8::MAX
                     && (0..m.kind.inputs()).all(|i| {
-                        patch
-                            .source(m.input(i as u8))
-                            .is_none_or(|f| step_of[f.module.node()] != u8::MAX)
+                        patch.source(m.input(i as u8)).is_none_or(|f| {
+                            f.module.kind == ModuleKind::Machine
+                                || step_of[f.module.node()] != u8::MAX
+                        })
                     })
             });
             let Some(&m) = ready else {
@@ -653,9 +732,10 @@ impl RunPlan {
             let s = plan.len as usize;
             let mut inputs = [None; MAX_INPUTS];
             for (i, input) in inputs.iter_mut().enumerate().take(m.kind.inputs()) {
-                *input = patch
-                    .source(m.input(i as u8))
-                    .map(|f| (step_of[f.module.node()], f.port));
+                *input = patch.source(m.input(i as u8)).map(|f| match f.module.kind {
+                    ModuleKind::Machine => (MACHINE_STEP, f.module.inst),
+                    _ => (step_of[f.module.node()], f.port),
+                });
             }
             plan.steps[s] = Step {
                 module: m,
@@ -667,6 +747,32 @@ impl RunPlan {
             plan.len += 1;
         }
         Ok(plan)
+    }
+
+    /// The machines a cable leaves.
+    pub fn machines(&self) -> [bool; MACHINES] {
+        self.machines
+    }
+
+    /// Whether `other` differs in nothing but machines plugged into inputs that are free here,
+    /// or pulled out of inputs that are free there.
+    pub fn differs_in_machines_only(&self, other: &RunPlan) -> bool {
+        let without = |p: &RunPlan| {
+            let mut p = *p;
+            for i in p.steps.iter_mut().flat_map(|s| &mut s.inputs) {
+                *i = i.filter(|(step, _)| *step != MACHINE_STEP);
+            }
+            p.machines = [false; MACHINES];
+            p
+        };
+        // an input that goes from one machine to another changes what it hears
+        let kept = self
+            .steps
+            .iter()
+            .zip(&other.steps)
+            .flat_map(|(a, b)| a.inputs.iter().zip(&b.inputs))
+            .all(|(a, b)| a.is_none() || b.is_none() || a == b);
+        kept && without(self) == without(other)
     }
 
     /// The audio modules in the order they run.
@@ -739,6 +845,12 @@ impl RackSettings {
             patch: RackPatch::default(),
             cv: RackCvPatch::from_panel(&panel.cables),
         }
+    }
+
+    /// The machines that are out of the mix, for an offline render (`export_song_routed`): those
+    /// with a cable, none in bypass. A live rack crosses to it ([`super::MasterRack::direct`]).
+    pub fn direct(&self) -> [bool; MACHINES] {
+        self.patch.machines().map(|m| m && self.active)
     }
 
     /// The bank of `m`'s instance.

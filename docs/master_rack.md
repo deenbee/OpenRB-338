@@ -11,7 +11,8 @@ El motor original de ReBirth es la prioridad y no se toca. El rack es un proceso
 - **Bypass** (el estado por defecto de toda canción): la salida es la del motor original, bit
   a bit, sin latencia. Vale para el sonido en vivo y para la exportación.
 - **Activo**: el audio ya renderizado por el motor pasa por el rack ("sonido moderno"). Nunca se
-  procesan los canales ni los efectos internos del motor.
+  procesan los canales ni los efectos internos del motor. Lo único que el rack le pide al motor
+  es dar aparte una máquina que tiene un cable en su salida (task-275, `docs/modular_rack.md` 13).
 
 ## 2. Qué se guarda y dónde
 
@@ -225,7 +226,8 @@ ch1 = { level_db = 0.0, pan = 0.0 }
 from = "master_in.mix"
 to = "sub_clean.in"
 # puertos: master_in.mix|key808|key909, master_out.in, <m>.in, <m>.out,
-#          splitter.out_a|out_b, mixer.in1..in4
+#          splitter.out_a|out_b, mixer.in1..in4,
+#          machine_303a.out, machine_303b.out, machine_808.out, machine_909.out (task-275)
 
 [[cv]]                             # claves con instancia en from y to
 from = "lfo#2.lfo1.out1"
@@ -695,8 +697,8 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   el mismo orden (task-207): cada copia de un módulo tiene su placa, con su número (`ORB-EQ1
   #2`), los jacks de CV de su instancia y, si es un ORB-LFO2000, sus 17 salidas. Los jacks de
   audio son los puertos de cada módulo (MASTER IN: `MIX OUT`, `808 KEY OUT`, `909 KEY OUT`;
-  MASTER OUT `AUDIO IN`; cada módulo `AUDIO IN` y `AUDIO OUT`; el Splitter `OUT A` y `OUT B`;
-  el Mixer `IN 1` a `IN 4`), un par L/R por puerto, y los cables de audio, los de
+  las cuatro máquinas `AUDIO OUT`; MASTER OUT `AUDIO IN`; cada módulo `AUDIO IN` y `AUDIO OUT`;
+  el Splitter `OUT A` y `OUT B`; el Mixer `IN 1` a `IN 4`), un par L/R por puerto, y los cables de audio, los de
   `RackPatch::cables` más los fijos (la cabecera a MASTER IN; MASTER OUT a la cabecera y a los
   medidores). Los cables de audio del *patch* se conectan a mano (task-208, abajo); los fijos
   no.
@@ -843,7 +845,9 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
 - con el rack **activo**, pasa el render por `process_interleaved_i16` (mismo DSP que el sonido
   en vivo) antes de codificar. La latencia del limitador se compensa: se descartan las primeras
   64 muestras (256 con el vinilo encendido) y la cola se vacía con silencio, así que el archivo dura lo mismo, queda en
-  tiempo y no se corta el final. Los tres formatos salen igual procesados.
+  tiempo y no se corta el final. Los tres formatos salen igual procesados. Las máquinas con cable
+  (task-275) salen de la mezcla y entran por su cable, como en vivo (`export_song_routed`); el
+  archivo sigue siendo uno solo, la salida del rack.
 
 ## 5. La ventana (`crates/orb-ui/src/masterrack.rs`)
 
@@ -859,7 +863,8 @@ valor por defecto.
 `RackSettings` del motor (cuatro bancos, el *patch* y los cables de CV) y la ventana dibuja las
 placas que dice el *patch* (`masterrack/plate.rs`, `plates`), delante y detrás:
 
-1. cabecera, medidores y MASTER IN (el deslizante TRIM), fijas, en ese orden (decisión task-216);
+1. cabecera, medidores y MASTER IN (el deslizante TRIM), fijas, en ese orden (decisión task-216),
+   y debajo, también fijas, las cuatro máquinas: 303 A, 303 B, 808 y 909 (task-275, más abajo);
 2. los módulos, en el orden del *patch*; por defecto ORB-LFO2000, ORB-EQ1 (con SUB CLEAN),
    STEREO, ORB-Vinyl, F38-BCSH, ORB-Rotary, saturación, compresor, ORB-ClassComp y ORB-LIMAX;
 3. MASTER OUT, fija: lo que se oye y se exporta.
@@ -878,6 +883,16 @@ Mixer (task-208, `plate.rs`) están en la skin y la textura del rack, sin interr
 se abre en `OUT A` y `OUT B`, los nombres de sus jacks de atrás); el Mixer tiene por canal, bajo
 `IN 1` a `IN 4`, las perillas LEVEL (−60 a +6 dB, −60 se lee `OFF`: ganancia cero exacta) y
 PAN (balance, se lee `C`, `L 30`, `R 40`), separadas por una línea fina.
+
+**Las placas de las máquinas** (task-275; `masterrack/machine.rs`; el diseño, en
+`docs/modular_rack.md` 13). Una fila cada una: el nombre, la luz MASTER / DIRECT, LEVEL
+(deslizante horizontal, 0 a 127), PAN (perilla, `L 64` a `C` a `R 63`) y el medidor. LEVEL y PAN son
+los del mixer del panel, no del rack: mover uno mueve el otro, la automatización de la canción
+los mueve y un movimiento se graba igual. Actúan también con POWER en bypass y no se guardan en
+el `.rbr`. Cada placa tiene el aspecto de la sección de su máquina en el panel por defecto y no
+cambia con SKIN. Atrás tienen `AUDIO OUT`, que viene sin cable: conectarla saca esa máquina de la
+mezcla (`MIX OUT`) y la da limpia, sin sus efectos. Por ejemplo, las cuatro a `IN 1`..`IN 4` de un
+MIXER.
 
 **La columna de módulos (`MODULES`, barra superior; `masterrack/column.rs`):** se muestra u oculta
 a la **izquierda** del rack. Mientras se ve, la ventana es `COLUMN_W` (224 puntos) más ancha,
@@ -917,7 +932,7 @@ todos con el rack lleno, se ve oscurecido y no se puede arrastrar; el tooltip di
 - Escape (con la ventana del rack arriba de las otras), o soltar fuera del rack y de la columna,
   lo deja como estaba. Escape suelta igual un cable que se sostiene (de audio o CV). Con el
   puntero cerca del borde de arriba o de abajo de la vista, el rack se desplaza solo.
-- La cabecera, los medidores, MASTER IN y MASTER OUT no se mueven ni se quitan.
+- La cabecera, los medidores, MASTER IN, las cuatro máquinas y MASTER OUT no se mueven ni se quitan.
 - Con el rack dado vuelta también se inserta desde la columna; quitar se hace por el título, en
   el frente, y mover por el título o por las flechas de atrás (abajo).
 - Si el auto-ruteo salta un cable porque cerraría un ciclo, o una operación no se puede hacer, lo
@@ -960,7 +975,8 @@ la exportación también suena con las copias: test
 (solo en la sesión) guardan el rack entero y sus trims (`MasterRack::store`).
 
 **Tamaño y posición:** el ancho es fijo (`WINDOW_W`, 960 puntos) y solo se puede cambiar la
-altura (mínimo 420, al abrir 780 o menos si la pantalla es baja). La primera vez que se abre en la
+altura (mínimo 420, al abrir 1116, los 780 de antes y las cuatro máquinas,
+o menos si la pantalla es baja). La primera vez que se abre en la
 sesión queda centrada sobre el panel principal pero 38 puntos a la izquierda
 (`window_start_center`), para que no quede tan centrada; después se queda donde el usuario la
 deje.

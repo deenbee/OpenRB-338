@@ -1274,6 +1274,18 @@ fn paint_part_with(ui: &Ui, name: &str, rect: Rect, rot: Option<(f32, Vec2)>, ti
         missing_part(name);
         return;
     };
+    paint_art(ui, part, rect, rot, tint);
+}
+
+/// Paints the art of `part` for the control's rectangle `rect`, turned by `rot` (an angle and
+/// the pivot in the control's rectangle) and multiplied by `tint`.
+pub(crate) fn paint_art(
+    ui: &Ui,
+    part: art::Part,
+    rect: Rect,
+    rot: Option<(f32, Vec2)>,
+    tint: Color32,
+) {
     // The classic skin's grainy panels take the chosen tone; everything else is untouched.
     let grain =
         if art::ui_variant() == crate::settings::UiVariant::Classic && is_grain_part(part.name) {
@@ -1363,7 +1375,9 @@ impl App {
         let now = ui.input(|i| i.time);
         self.track_resize(ui.ctx(), view.scale * ppp, now);
         crate::backdrop::paint(ui, avail, &view);
-        self.panel.held = None;
+        // a control of the panel held on the rack's machine plates (drawn after the panel) stays
+        // held in the next frame's sync
+        self.panel.held = self.master_rack.machines.held();
 
         // While the file browser, the prompt or the error box is open the panel takes no keys
         // and no clicks of its own.
@@ -1524,9 +1538,11 @@ impl App {
             panel_area.min.y += MENU_H;
         }
         let panel = View::fit(panel_area, ctx.pixels_per_point()).rect(0.0, 0.0, PANEL_W, PANEL_H);
+        self.master_rack.machines.follow(&self.panel);
         if crate::masterrack::show(&ctx, &mut self.master_rack, panel) {
             self.send_rack();
         }
+        self.machine_moves(ui);
         self.note_rack_edit();
         if let Some(text) = self.master_rack.notice.take() {
             self.status = Some(text);
@@ -1804,7 +1820,7 @@ impl App {
             "fader" => self.fader(ui, view, c, rect),
             "display" => {
                 let r = self.hit(ui, c, rect);
-                self.automation_gestures(ui, c, &r);
+                self.automation_gestures(ui, &c.id, &r);
                 // n cells of 9 x 16, centered in the display's well
                 let n = (c.w / 9.0) as usize;
                 let frames = behavior::digit_frames(self.panel.display(&c.id), n);
@@ -1820,7 +1836,7 @@ impl App {
             }
             kind => {
                 let r = self.hit(ui, c, rect);
-                self.automation_gestures(ui, c, &r);
+                self.automation_gestures(ui, &c.id, &r);
                 let down = Self::primary_pointer_down(ui, &r) || self.key_held(&c.id);
                 match kind {
                     "repeat" | "wind" => self.repeat(ui, c, &r),
@@ -2203,8 +2219,7 @@ impl App {
 
     /// Automation gestures: right-click opens an editor, Ctrl/Cmd+right opens the overview,
     /// and middle-click resets this bar (or the whole song with Ctrl/Cmd).
-    fn automation_gestures(&mut self, ui: &Ui, c: &Ctl, response: &Response) {
-        let id = &c.id;
+    fn automation_gestures(&mut self, ui: &Ui, id: &str, response: &Response) {
         if response.secondary_clicked() {
             let global = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
             if global {
@@ -2499,9 +2514,36 @@ impl App {
         }
     }
 
+    /// Does on the panel what the Master Rack's machine plates asked for: their LEVEL and PAN are
+    /// the panel's own controls (task-275), so the event, the recording and the automation are
+    /// the panel's.
+    fn machine_moves(&mut self, ui: &Ui) {
+        use crate::masterrack::{Control, Move};
+        for (k, control, what) in self.master_rack.machines.take_moves() {
+            let id = control.id(k);
+            match (what, control) {
+                (Move::To(p), Control::Level) => self.panel.set_fader(&id, p),
+                (Move::To(p), Control::Pan) => self.panel.set_knob(&id, p),
+                (Move::Default, _) => self.knob_to_default(&id),
+                (Move::Gesture(r), _) => self.automation_gestures(ui, &id, &r),
+            }
+            // the panel is drawn and the engine told in the next frame
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// A knob's double click: its value in a new empty song (docs/ui_spec.md section 2); the demo
+    /// panel has no link and no such song.
+    fn knob_to_default(&mut self, id: &str) {
+        if let Some(v) = self.link.as_ref().and_then(|l| l.knob_default(id)) {
+            self.panel
+                .set_knob(id, behavior::knob_from_engine(v as i32));
+        }
+    }
+
     fn knob(&mut self, ui: &mut Ui, view: &View, c: &Ctl, rect: Rect) {
         let r = self.hit(ui, c, rect);
-        self.automation_gestures(ui, c, &r);
+        self.automation_gestures(ui, &c.id, &r);
         let (id, mut g) = Self::gesture(ui, c);
         let down = Self::primary_pointer_down(ui, &r);
         if r.hovered() || down {
@@ -2522,13 +2564,8 @@ impl App {
         }
         g.down = down;
         ui.data_mut(|d| d.insert_temp(id, g));
-        // A double click sets the knob to its value in a new empty song (docs/ui_spec.md
-        // section 2); the demo panel has no link and no such song.
-        if r.double_clicked()
-            && let Some(v) = self.link.as_ref().and_then(|l| l.knob_default(&c.id))
-        {
-            self.panel
-                .set_knob(&c.id, behavior::knob_from_engine(v as i32));
+        if r.double_clicked() {
+            self.knob_to_default(&c.id);
         }
 
         // the static body and the pointer turned to the value (no value arc since task-179)
@@ -2547,7 +2584,7 @@ impl App {
 
     fn fader(&mut self, ui: &mut Ui, view: &View, c: &Ctl, rect: Rect) {
         let r = self.hit(ui, c, rect);
-        self.automation_gestures(ui, c, &r);
+        self.automation_gestures(ui, &c.id, &r);
         let (id, mut g) = Self::gesture(ui, c);
         let down = Self::primary_pointer_down(ui, &r);
         if down {

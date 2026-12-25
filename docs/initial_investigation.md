@@ -151,6 +151,14 @@ every block:   if (blk & 15) == 0: mixer_update()    // 0x10012C14; blk starts a
   renders into the shared scratch `unk_1010012C` (a process global, overwritten by each device in
   turn), and only then is the channel mixed into the master (`cmp eax, ebp; jnz` at 0x100136B1).
   A device gets `float **` (slot 14, 0x10013580), an insert `float *` (slot 15).
+- [G] A channel with its own output entry is probably not mixed into the master, so the original
+  would have room for separate outputs that its app never uses. This is an inference from the jump
+  at 0x100136B1 alone: its target has not been read (no IDA database was at hand in task-275), so
+  whether the inserts, the gains and the send run there, and what the entry gets, is not known.
+  The app never takes it.
+- orb's machine outputs (task-275, `Engine::render_routed`, `crates/orb-engine/src/frame/direct.rs`;
+  docs/modular_rack.md 13) are **orb's own design, not a model of that path**: the channel before
+  its inserts, with its level, pan and mute and the master level, crossing over 448 samples.
 - Each block first advances the meter index `song+0xA0`: `i = (i + 23) & 63` (0x10013481). The
   channel peak (`+0xB8` of the channel block) and the master peaks (`song+0`, `+4`, after the
   master gain) take `|bus[i]|` when larger. Display only.
