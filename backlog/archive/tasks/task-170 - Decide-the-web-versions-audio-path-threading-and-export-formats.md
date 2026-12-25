@@ -4,7 +4,8 @@ title: 'Decide: the web version''s audio path, threading and export formats'
 status: To Do
 assignee:
   - '@pingw33n'
-created_date: '2026-11-03 09:16'
+created_date: '2026-11-03T09:16:00Z'
+updated_date: '2026-12-25T15:12:36Z'
 labels:
   - decision
   - ui
@@ -42,3 +43,9 @@ Also to settle:
 <!-- AC:BEGIN -->
 - [ ] #1 The user has chosen the audio path (A, B, C or another) and the answers to the export, settings and sample-rate questions; the final summary records them with the date
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Discarded by the user on 2026-12-25: "version web descartala". Archived, not done.
+<!-- SECTION:NOTES:END -->

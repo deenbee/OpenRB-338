@@ -174,8 +174,8 @@ makes it executable, without `MAP_JIT` (its `runtime/vm/sys/unix/mmap.rs`). The 
 the entitlement `com.apple.security.cs.allow-unsigned-executable-memory`; the narrower
 `allow-jit` is not enough until wasmtime issue 11989, open on 2026-12-21, is solved.
 
-**The web version (m-6)** cannot embed a compiler: the browser has its own WebAssembly engine. Until
-a task of its own connects it, the web version treats every third-party module as missing (5.4).
+**A web version** is not planned: the user discarded it on 2026-12-25 (m-6 and its tasks are
+archived). It could not embed a compiler, since the browser has its own WebAssembly engine.
 
 ### 1.4 The choice
 
@@ -219,7 +219,7 @@ a module's output as a fault (2.4), so canonical NaNs would buy little.
   time and 0.7 ms afterwards.
 
 The runtime lives in a new crate, `orb-modules`, behind a trait of orb-engine (2.1). orb-engine
-gets no dependency and still builds for the web (task-169).
+gets no dependency.
 
 ### 1.5 No compiled code on disk [D]
 
@@ -327,7 +327,7 @@ the full budget of additions need about 3.5 ms per block.
 
 **The overload guard** watches the third-party modules of one rack together. It runs only when the
 rack has a clock: a function that returns nanoseconds, which the player gives it. orb-engine has
-none of its own, for the web version, and an export gives none. The rule, with all times in whole
+none of its own, and an export gives none. The rule, with all times in whole
 nanoseconds:
 
 ```

@@ -5,6 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-11-13T18:19:00Z'
+updated_date: '2026-12-25T15:12:50Z'
 labels:
   - re
   - player
@@ -17,7 +18,7 @@ references:
   - docs/song_load.md
   - docs/ui_spec.md
   - crates/orb-player/src/lib.rs
-priority: medium
+priority: low
 type: feature
 ordinal: 198000
 ---
@@ -43,3 +44,9 @@ The MIDI handling must be a layer that takes timed MIDI bytes and produces the p
 - [ ] #5 A manual check with a virtual port and sendmidi on macOS is recorded in the notes with the commands used
 - [ ] #6 AGENTS.md's scope sentence and docs/ui_spec.md's out-of-scope notes on the MIDI LED are updated to say MIDI is in scope in m-7
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The user, 2026-12-25: "midi y plugin colocalo con baja importancia" (low priority).
+<!-- SECTION:NOTES:END -->

@@ -4,7 +4,8 @@ title: 'OpenRB-338 web build: orb-ui on wasm32 with eframe, served as a static p
 status: To Do
 assignee:
   - '@agent-complex'
-created_date: '2026-11-03 09:16'
+created_date: '2026-11-03T09:16:00Z'
+updated_date: '2026-12-25T15:12:41Z'
 labels:
   - ui
   - tools
@@ -51,3 +52,9 @@ Build: a script `scripts/build-web.sh` (trunk, or wasm-bindgen-cli + wasm-opt, p
 - [ ] #4 Settings persist across reloads in localStorage; a panic shows the error box
 - [ ] #5 docs/building.md has the web build; docs/ui_spec.md lists what differs on the web
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Discarded by the user on 2026-12-25: "version web descartala". Archived, not done.
+<!-- SECTION:NOTES:END -->

@@ -5,6 +5,7 @@ status: To Do
 assignee:
   - '@pingw33n'
 created_date: '2026-11-14T07:36:00Z'
+updated_date: '2026-12-25T15:12:53Z'
 labels:
   - decision
   - ui
@@ -18,7 +19,7 @@ references:
   - crates/orb-player/src/lib.rs
   - crates/orb-ui/src/menu.rs
   - https://github.com/robbert-vdh/nih-plug
-priority: medium
+priority: low
 type: spike
 ordinal: 201000
 ---
@@ -88,3 +89,9 @@ Starting list, from memory, to check: Reason Rack Plugin (whole rack in one inst
 - [ ] #2 Each of the six decisions, and each item of 'Also open', has an outcome (or an explicit deferral) with the date in the final summary
 - [ ] #3 The plugin's implementation tasks are created in m-7 from the outcomes, each depending on this task where it needs a decision
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The user, 2026-12-25: "midi y plugin colocalo con baja importancia" (low priority).
+<!-- SECTION:NOTES:END -->

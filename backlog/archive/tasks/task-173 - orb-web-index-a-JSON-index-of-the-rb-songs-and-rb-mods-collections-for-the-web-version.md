@@ -6,7 +6,8 @@ title: >-
 status: To Do
 assignee:
   - '@agent-worker'
-created_date: '2026-11-03 09:16'
+created_date: '2026-11-03T09:16:00Z'
+updated_date: '2026-12-25T15:12:43Z'
 labels:
   - cli
   - tools
@@ -15,8 +16,8 @@ dependencies: []
 references:
   - crates/orb-cli/src/info.rs
   - crates/orb-cli/src/mods.rs
-  - 'https://github.com/pingw33n/rb-songs'
-  - 'https://github.com/pingw33n/rb-mods'
+  - https://github.com/pingw33n/rb-songs
+  - https://github.com/pingw33n/rb-mods
   - docs/rbm.md
 priority: medium
 type: feature
@@ -43,3 +44,9 @@ The key names and the format version go into docs (docs/rbm.md or a new docs/web
 - [ ] #3 Every song's mod name resolves against the index's mods by the same rule as orb's mod lookup (task-150/151); the songs whose mod is missing are counted in the notes
 - [ ] #4 The format is documented, and the subcommand is hidden from the user help
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Discarded by the user on 2026-12-25: "version web descartala". Archived, not done.
+<!-- SECTION:NOTES:END -->

@@ -4,7 +4,8 @@ title: 'orb-player: web audio output in the browser, as task-170 decides'
 status: To Do
 assignee:
   - '@agent-complex'
-created_date: '2026-11-03 09:16'
+created_date: '2026-11-03T09:16:00Z'
+updated_date: '2026-12-25T15:12:37Z'
 labels:
   - engine
   - ui
@@ -43,3 +44,9 @@ Not in scope: the UI's web build (its own task) and loading songs from the colle
 - [ ] #4 Playback starts after a user gesture and resumes after the tab is hidden and shown again
 - [ ] #5 docs/building.md (or a new docs/web.md) describes the web audio path
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Discarded by the user on 2026-12-25: "version web descartala". Archived, not done.
+<!-- SECTION:NOTES:END -->

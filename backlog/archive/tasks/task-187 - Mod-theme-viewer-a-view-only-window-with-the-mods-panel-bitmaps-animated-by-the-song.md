@@ -7,6 +7,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-11-14T16:46:00Z'
+updated_date: '2026-12-25T15:12:48Z'
 labels:
   - ui
   - re
@@ -49,3 +50,9 @@ In the standalone app the window should be a native window (an egui viewport). e
 - [ ] #7 Every mod of the user's third-party collection (ORB_THIRDPARTY_MODS_DIR) opens in the viewer without a panic, checked by a gated test that skips without the variable
 - [ ] #8 A side-by-side check of the viewer against a screenshot of the original with the same mod and song is recorded in the notes, with any difference explained
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Discarded by the user on 2026-12-25: "el visor de mods descartado". Archived, not done.
+<!-- SECTION:NOTES:END -->

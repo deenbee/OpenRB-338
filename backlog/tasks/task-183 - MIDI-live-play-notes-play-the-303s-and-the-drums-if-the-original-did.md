@@ -5,6 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-11-13T18:20:00Z'
+updated_date: '2026-12-25T15:12:51Z'
 labels:
   - re
   - engine
@@ -17,7 +18,7 @@ references:
   - docs/initial_investigation.md
   - docs/midi.md
   - crates/orb-engine/src/tb303.rs
-priority: medium
+priority: low
 type: feature
 ordinal: 199000
 ---
@@ -42,3 +43,9 @@ Testing happens on a Mac with no MIDI hardware (a virtual CoreMIDI port, VMPK or
 - [ ] #4 No note hangs after its note-off, a stop, a song load or a mod change
 - [ ] #5 A manual check playing the 303 from VMPK or sendmidi through a virtual port on macOS is recorded in the notes
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The user, 2026-12-25: "midi y plugin colocalo con baja importancia" (low priority).
+<!-- SECTION:NOTES:END -->

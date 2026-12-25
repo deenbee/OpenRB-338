@@ -4,8 +4,8 @@ title: Deploy the web version to GitHub Pages from CI on each release tag
 status: To Do
 assignee:
   - '@agent-worker'
-created_date: 2026-11-03 09:17
-updated_date: '2026-11-12T08:13:00Z'
+created_date: '2026-11-03T09:17:00Z'
+updated_date: '2026-12-25T15:12:47Z'
 labels:
   - tools
   - docs
@@ -47,3 +47,9 @@ What to build:
 - [ ] #3 Actions are pinned by SHA and the Pages permissions are limited to the deploy job
 - [ ] #4 README.md links to https://pingw33n.github.io/OpenRB-338/ (the repository name's case); both the exact-case and the lowercase Pages address were checked after the first deploy, with the results in the notes; docs/building.md covers the workflow, the redeploy and the Pages setting
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Discarded by the user on 2026-12-25: "version web descartala". Archived, not done.
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,11 @@
 ---
 id: TASK-169
-title: 'orb-engine, rbs and rbm build for wasm32 and render bit-identical to native'
+title: orb-engine, rbs and rbm build for wasm32 and render bit-identical to native
 status: To Do
 assignee:
   - '@agent-complex'
-created_date: '2026-11-03 09:16'
+created_date: '2026-11-03T09:16:00Z'
+updated_date: '2026-12-25T15:12:34Z'
 labels:
   - engine
   - tests
@@ -46,3 +47,9 @@ What to build:
 - [ ] #4 ci.yml builds the three crates for wasm32-unknown-unknown and runs the wasm-vs-native comparison of the songs that need no external input
 - [ ] #5 docs/building.md describes the wasm build and the comparison; any wasm-specific fact about the numerics goes into the engine docs
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Discarded by the user on 2026-12-25: "version web descartala". Archived, not done.
+<!-- SECTION:NOTES:END -->

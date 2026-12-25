@@ -6,7 +6,8 @@ title: >-
 status: To Do
 assignee:
   - '@agent-complex'
-created_date: '2026-11-03 09:17'
+created_date: '2026-11-03T09:17:00Z'
+updated_date: '2026-12-25T15:12:45Z'
 labels:
   - ui
 milestone: m-6
@@ -17,8 +18,8 @@ references:
   - crates/orb-ui/src/browser.rs
   - crates/orb-ui/src/menu.rs
   - crates/orb-ui/src/session.rs
-  - 'https://github.com/pingw33n/rb-songs'
-  - 'https://github.com/pingw33n/rb-mods'
+  - https://github.com/pingw33n/rb-songs
+  - https://github.com/pingw33n/rb-mods
 priority: medium
 type: feature
 ordinal: 190000
@@ -46,3 +47,9 @@ What to build:
 - [ ] #4 Offline, a missing file and a cancelled download each show a message and leave the current song playing
 - [ ] #5 docs/ui_spec.md describes the collection places
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Discarded by the user on 2026-12-25: "version web descartala". Archived, not done.
+<!-- SECTION:NOTES:END -->

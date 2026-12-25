@@ -5,6 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-11-13T18:20:00Z'
+updated_date: '2026-12-25T15:12:52Z'
 labels:
   - re
   - player
@@ -40,3 +41,9 @@ Reverse engineering is deliberately minimal: enough to follow the original's beh
 - [ ] #4 After 5 minutes against a steady clock the position does not drift from the clock source by more than one tick, checked in a test
 - [ ] #5 A manual check against a DAW sending clock through a virtual port on macOS is recorded in the notes
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The user, 2026-12-25: "midi y plugin colocalo con baja importancia" (low priority).
+<!-- SECTION:NOTES:END -->
