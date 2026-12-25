@@ -48,6 +48,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 # System clipboard read/write for drum pattern copy/paste.
 arboard = "3"
+# The local time of the file browser's dates, daylight saving included (task-273).
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
 orb-ui-art = { path = "../orb-ui-art" }

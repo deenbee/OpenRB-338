@@ -41,6 +41,29 @@ fn the_settings_round_trip_through_toml() {
     assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
 }
 
+/// A file written before the browser's keys, or with a bad `browser_sort`, reads with their
+/// defaults and keeps the rest.
+#[test]
+fn missing_and_bad_browser_keys_read_as_the_defaults() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("ui.toml");
+    for text in [
+        "startup_sound = false\n",
+        "startup_sound = false\nbrowser_sort = \"color\"\n",
+        "startup_sound = false\nbrowser_sort = 3\nbrowser_sort_desc = \"yes\"\n",
+    ] {
+        fs::write(&file, text).unwrap();
+        let s = Settings::load_from(&file);
+        let want = Settings::default();
+        assert!(!s.startup_sound, "{text}");
+        assert_eq!(s.browser_sort, want.browser_sort, "{text}");
+        assert_eq!(s.browser_sort_desc, want.browser_sort_desc, "{text}");
+        assert_eq!(s.browser_width, None, "{text}");
+        assert_eq!(s.browser_height, None, "{text}");
+        assert!(s.recent_files.is_empty(), "{text}");
+    }
+}
+
 /// The Master Rack's TEXTURE switch is `rack_texture` = `off`, `grain` or `desk`; the bool an
 /// older file holds reads as `desk` (on) or `off`.
 #[test]

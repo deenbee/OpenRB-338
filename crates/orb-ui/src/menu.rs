@@ -624,7 +624,10 @@ impl App {
         }
         self.settled = true;
         // the rack preset that sits beside the song file (`NAME.rbr`), if any
-        let rack_file = path.as_deref().map(rack_file::sibling_path);
+        let rack_file = path.as_deref().and_then(rack_file::beside);
+        if let Some(path) = &path {
+            self.note_recent_file(path);
+        }
         self.doc = Document {
             source,
             facts_1x,
@@ -637,10 +640,10 @@ impl App {
         // A song without a saved rack gets the rack's default state (bypass, no cables:
         // task-215), not the previous song's; one with a `NAME.rbr` gets that rack.
         self.reset_rack();
-        if let Some(file) = rack_file.filter(|f| f.is_file()) {
+        if let Some(file) = rack_file {
             match rack_file::read_rack_colored(&file) {
                 Ok(read) => {
-                    let (active, report) = (read.settings.active, read.report);
+                    let (active, report) = (read.settings.active, read.report.clone());
                     self.master_rack.apply_read(read);
                     self.status = Some(rack_file::loaded_message(&file, &report, active));
                 }
@@ -779,6 +782,7 @@ impl App {
         });
         match result {
             Ok(song) => {
+                self.note_recent_file(path);
                 self.doc.facts_1x = None;
                 self.doc.source = song;
                 self.doc.path = Some(path.to_path_buf());
@@ -812,6 +816,19 @@ impl App {
                 self.after_save = None;
                 self.fail(e);
             }
+        }
+    }
+
+    /// Puts a song that was opened or saved first in the recent files (File > Open).
+    fn note_recent_file(&mut self, path: &Path) {
+        // a file named on the command line may be relative to where the app was started
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        if self.settings.recent_files.first() == Some(&path) {
+            return;
+        }
+        self.settings.note_recent_file(&path);
+        if let Err(e) = self.settings.save() {
+            self.fail(e);
         }
     }
 
@@ -866,7 +883,7 @@ impl App {
     pub fn load_rack_file(&mut self, path: &Path) {
         match rack_file::read_rack_colored(path) {
             Ok(read) => {
-                let (active, report) = (read.settings.active, read.report);
+                let (active, report) = (read.settings.active, read.report.clone());
                 self.master_rack.apply_read(read);
                 self.send_rack();
                 self.status = Some(rack_file::loaded_message(path, &report, active));
@@ -2808,5 +2825,44 @@ mod rack_tests {
             .collect();
         names.sort();
         assert_eq!(names, ["old.rbs"]);
+    }
+}
+
+/// The recent songs of File > Open (task-273): those opened or saved.
+#[cfg(test)]
+mod recent_files_tests {
+    use std::path::Path;
+
+    use crate::app::App;
+    use crate::link::Link;
+    use crate::model::Panel;
+    use crate::settings::Settings;
+
+    #[test]
+    fn songs_opened_or_saved_are_the_recent_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ui.toml");
+        let song = |name: &str| dir.path().join(name);
+        let diag = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/songs/diag/songs/303_saw_lowcut.rbs");
+        std::fs::copy(&diag, song("a.rbs")).unwrap();
+        std::fs::copy(&diag, song("b.rbs")).unwrap();
+        let samples = rbm::standard::builtin_samples();
+        let tables = std::sync::Arc::new(orb_engine::tables::Tables::new());
+        let (link, _audio) = Link::new(tables, Some(samples.clone()));
+        let mut app = App::with_link(Panel::new(), link, None);
+        app.samples = Some(samples);
+        app.settings = Settings::load_from(&file);
+        app.open_now(&song("a.rbs"));
+        app.open_now(&song("b.rbs"));
+        // a song that does not open is not recent
+        app.open_now(&song("missing.rbs"));
+        app.errors.clear();
+        app.save_to(&song("c.rbs"));
+        assert!(app.errors.is_empty(), "{:?}", app.errors);
+        app.open_now(&song("a.rbs"));
+        let want = [song("a.rbs"), song("c.rbs"), song("b.rbs")];
+        assert_eq!(app.settings.recent_files, want);
+        assert_eq!(Settings::load_from(&file).recent_files, want);
     }
 }

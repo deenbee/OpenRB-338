@@ -9,7 +9,9 @@
 //! Rack's zoom), `rack_cable_anim` (a bool: the cables swing after a flip), `tracker_zoom`
 //! (0.75 to 1.5: ORB-TKR's zoom, task-223; a missing or non-number value is 1) and
 //! `tracker_vu_mode` (`peak` or `avg`: ORB-TKR's VU ballistics, task-225; a missing or bad
-//! value is `peak`). Nothing of the
+//! value is `peak`). The browser also keeps `recent_files` (paths, newest first: the songs
+//! last opened or saved), `browser_sort` (`name`, `date` or `size`), `browser_sort_desc` and,
+//! once dragged, `browser_width` and `browser_height` (task-273). Nothing of the
 //! rack's patch is stored (task-215): the rack starts as the default patch with no CV cable,
 //! and the `rack_lfo`, `rack_cv` and `rack_cv_trim` of an older file are ignored and gone at
 //! the next write. The patch lives in the `.rbr` beside a saved song or one saved by hand.
@@ -39,9 +41,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::browser::SortKey;
 use crate::tracker_vu::VuMode;
 
-/// How many recent folders are kept.
+/// How many recent folders, and how many recent songs, are kept.
 pub const MAX_RECENT: usize = 8;
 
 /// Which UI variant the app draws: the classic ReBirth look or the modern redesign.
@@ -203,6 +206,16 @@ pub struct Settings {
     pub mods_dir: Option<PathBuf>,
     /// The folders files were last chosen in, newest first.
     pub recent: Vec<PathBuf>,
+    /// The songs last opened or saved, newest first.
+    pub recent_files: Vec<PathBuf>,
+    /// The column the file browser's list is ordered by (`browser_sort`: `name`, `date` or
+    /// `size`) and whether downward (`browser_sort_desc`).
+    pub browser_sort: SortKey,
+    pub browser_sort_desc: bool,
+    /// The file browser's width and the height of its list, once the user dragged them
+    /// (`browser_width`, `browser_height`).
+    pub browser_width: Option<f32>,
+    pub browser_height: Option<f32>,
     /// The folder of the last song chosen in Open, Save As or Export (task-144): where those
     /// dialogs start while it exists.
     pub last_song_dir: Option<PathBuf>,
@@ -252,6 +265,11 @@ impl Default for Settings {
             songs_dir: None,
             mods_dir: None,
             recent: Vec::new(),
+            recent_files: Vec::new(),
+            browser_sort: SortKey::Name,
+            browser_sort_desc: false,
+            browser_width: None,
+            browser_height: None,
             last_song_dir: None,
             last_mod_dir: None,
             preferred_mods: BTreeMap::new(),
@@ -328,6 +346,13 @@ struct Stored<'a> {
     tb303_auto_play_2: bool,
     show_automation: bool,
     recent: Vec<&'a Path>,
+    recent_files: Vec<&'a Path>,
+    browser_sort: &'static str,
+    browser_sort_desc: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    browser_width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    browser_height: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_song_dir: Option<&'a Path>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -451,6 +476,32 @@ impl Settings {
                 }
             }
         }
+        if let Some(list) = table.get("recent_files").and_then(|v| v.as_array()) {
+            for p in list.iter().filter_map(path_of) {
+                if s.recent_files.len() < MAX_RECENT && !s.recent_files.contains(&p) {
+                    s.recent_files.push(p);
+                }
+            }
+        }
+        if let Some(k) = table
+            .get("browser_sort")
+            .and_then(|v| v.as_str())
+            .and_then(SortKey::from_key)
+        {
+            s.browser_sort = k;
+        }
+        if let Some(b) = table.get("browser_sort_desc").and_then(|v| v.as_bool()) {
+            s.browser_sort_desc = b;
+        }
+        let side = |key: &str| {
+            table
+                .get(key)
+                .and_then(number)
+                .map(|x| x as f32)
+                .filter(|x| x.is_finite() && *x > 0.0)
+        };
+        s.browser_width = side("browser_width");
+        s.browser_height = side("browser_height");
         if let Some(t) = table.get("preferred_mods").and_then(|v| v.as_table()) {
             for (name, file) in t {
                 if let Some(f) = file.as_str().filter(|f| !f.is_empty()) {
@@ -574,6 +625,15 @@ impl Settings {
             tb303_auto_play_2: self.tb303_auto_play_2,
             show_automation: self.show_automation,
             recent: self.recent.iter().filter_map(|p| storable(p)).collect(),
+            recent_files: self
+                .recent_files
+                .iter()
+                .filter_map(|p| storable(p))
+                .collect(),
+            browser_sort: self.browser_sort.key(),
+            browser_sort_desc: self.browser_sort_desc,
+            browser_width: self.browser_width,
+            browser_height: self.browser_height,
             last_song_dir: self.last_song_dir.as_deref().and_then(storable),
             last_mod_dir: self.last_mod_dir.as_deref().and_then(storable),
             preferred_mods: self
@@ -610,6 +670,13 @@ impl Settings {
                 let _ = std::fs::remove_file(&tmp);
                 format!("{}: cannot write: {e}", file.display())
             })
+    }
+
+    /// Puts `file` first in the recent songs.
+    pub fn note_recent_file(&mut self, file: &Path) {
+        self.recent_files.retain(|f| f != file);
+        self.recent_files.insert(0, file.to_path_buf());
+        self.recent_files.truncate(MAX_RECENT);
     }
 
     /// Puts `dir` first in the recent folders.

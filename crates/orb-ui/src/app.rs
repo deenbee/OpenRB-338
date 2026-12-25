@@ -288,13 +288,10 @@ pub struct App {
 }
 
 impl App {
+    /// The app with the default settings and no settings file, as the tests want it: nothing
+    /// they do reaches the user's. The program reads the file and uses [`App::with_settings`].
     pub fn new(panel: Panel, shot: Option<Shot>) -> Self {
-        let settings = if cfg!(test) {
-            Settings::default()
-        } else {
-            Settings::load()
-        };
-        Self::with_settings(panel, shot, settings)
+        Self::with_settings(panel, shot, Settings::default())
     }
 
     /// [`App::new`] with the app settings given (what the settings file held at start).

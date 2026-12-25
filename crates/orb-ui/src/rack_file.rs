@@ -76,6 +76,11 @@ pub fn sibling_path(song: &Path) -> PathBuf {
     song.with_extension(EXTENSION)
 }
 
+/// The preset opening the song `song` loads: its [`sibling_path`], when that is a file.
+pub fn beside(song: &Path) -> Option<PathBuf> {
+    Some(sibling_path(song)).filter(|f| f.is_file())
+}
+
 /// The text of the preset file for one bank (tests): the default patch with `settings` in
 /// bank 1, every input's trim at 50 % (but the plugged cables').
 #[cfg(test)]
@@ -724,7 +729,7 @@ pub fn lfo_off() -> LfoUnitSettings {
 
 /// What reading a file changed: what could not be used was dropped or ignored, what was out of
 /// range was clamped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CableReport {
     /// The cables dropped: an unknown output or control key, a trim that is not a number, or
     /// an output or control that already has a cable.
@@ -737,6 +742,9 @@ pub struct CableReport {
     /// The `rack` entries dropped (an unknown, repeated, fixed or past-the-limit module) and
     /// the tables of instances that are not in `rack`, ignored.
     pub modules_dropped: usize,
+    /// The kinds of the `rack` entries dropped that this app does not have, one for each such
+    /// entry (all of them counted in `modules_dropped`).
+    pub unknown_modules: Vec<String>,
     /// The `[[audio]]` cables dropped: an unknown port, a port that already has a cable, a
     /// cycle, a module that is not in the rack.
     pub audio_dropped: usize,
@@ -1137,7 +1145,15 @@ pub fn patch_from_values(
         let m = item.as_str().and_then(module_from_key);
         match m {
             Some(m) if !patch.contains(m) && patch.place_unrouted(m).is_ok() => {}
-            _ => report.modules_dropped += 1,
+            _ => {
+                report.modules_dropped += 1;
+                if let Some(key) = item.as_str() {
+                    let kind = key.split_once('#').map_or(key, |(kind, _)| kind);
+                    if !ModuleKind::ALL.into_iter().any(|k| kind_key(k) == kind) {
+                        report.unknown_modules.push(kind.to_string());
+                    }
+                }
+            }
         }
     }
     match audio {

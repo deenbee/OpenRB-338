@@ -15,8 +15,11 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The program with a settings file of its own, never the user's.
 fn run(args: &[&str]) -> std::process::Output {
+    let d = tempfile::tempdir().unwrap();
     test_command(env!("CARGO_BIN_EXE_OpenRB-F38"))
+        .env("ORB_UI_CONFIG", d.path().join("ui.toml"))
         .args(args)
         .output()
         .unwrap()

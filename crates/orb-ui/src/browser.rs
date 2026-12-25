@@ -15,24 +15,40 @@
 //! }
 //! ```
 //!
-//! What it does: lists a folder (folders first, then the files of the mode's extensions, or
-//! every file with "All files"), navigates by mouse (click, double click, the Up button, the
-//! places and the recent folders on the left) and by keyboard (Up/Down/PageUp/PageDown/Home/End
-//! select, Enter opens a folder or accepts a file, Backspace and Alt+Up go to the parent,
-//! Ctrl/Cmd+L edits the path, typing a letter jumps to the next name that starts with it, Esc
-//! cancels). The save and export modes have a name field and ask before replacing a file; every
-//! problem (a folder that cannot be read, a bad name, a missing folder, a mod orb cannot load) is
-//! shown in the dialog. A mod that is not recrypted is listed and marked "needs orb mod recrypt"
-//! (docs/rbm.md section 12.4); it cannot be chosen. The folders (songs, mods, recent) are kept
-//! in [`Settings`].
+//! What it does: lists a folder in a table of name, date and size (folders first, then the files
+//! of the mode's extensions, or every file with "All files"), sorted by the heading clicked,
+//! narrowed by the search box and the date filter (task-273), and in the reading modes also over
+//! the folders below ("Include subfolders"). For songs it marks those with a `NAME.rbr`, filters
+//! by that, and says of the selected one what File > Info reads and what its rack holds. It
+//! navigates by mouse (click, double click, the Up button, the places, recent files and recent
+//! folders on the left) and by keyboard (Up/Down/PageUp/PageDown/Home/End select, Enter opens a
+//! folder or accepts a file, Backspace and Alt+Up go to the parent, Ctrl/Cmd+L edits the path,
+//! Ctrl/Cmd+F goes to the search, typing a letter jumps to the next name that starts with it,
+//! Esc empties the search, then cancels). The save and export modes have a name field and ask
+//! before replacing a file; every problem (a folder that cannot be read, a bad name, a missing
+//! folder, a mod orb cannot load) is shown in the dialog. A mod that is not recrypted is listed
+//! and marked "needs orb mod recrypt" (docs/rbm.md section 12.4); it cannot be chosen. The
+//! folders, the order and the dialog's size are kept in [`Settings`].
+
+mod facts;
+mod query;
+mod scan;
+mod view;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Weak;
+use std::time::{Duration, SystemTime};
 
+use chrono::NaiveDate;
 use eframe::egui::{
     self, Align, Color32, Context, Event, Frame, Id, Key, Layout, Margin, Modal, Modifiers, Rect,
-    RichText, Sense, Stroke, TextEdit, Ui, Vec2,
+    RichText, Stroke, TextEdit, Ui,
 };
+
+pub use facts::{Facts, RackLine, SongLine};
+pub use query::{DateFilter, RackFilter, SortKey};
+pub use scan::{Entry, MAX_FOUND, SearchState};
 
 use crate::palette::{AMBER, BG, INK, INK_DIM, SLATE_DARK, SLATE_LINE};
 use crate::settings::{self, Settings};
@@ -46,6 +62,13 @@ const ORANGE: Color32 = Color32::from_rgb(0xf0, 0x8a, 0x24);
 const GOLD: Color32 = Color32::from_rgb(0xcd, 0xb5, 0x4a);
 
 const ROW_H: f32 = 20.0;
+/// The dialog's width and the list's height until the user drags the grip.
+const WIDTH: f32 = 640.0;
+const LIST_H: f32 = 270.0;
+/// How often the dialog is drawn again while something is being read.
+const READING_REPAINT: Duration = Duration::from_millis(50);
+/// How soon an idle window with a date filter looks whether the day has changed.
+const DATE_REPAINT: Duration = Duration::from_secs(60);
 
 /// What the browser is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,14 +227,6 @@ impl ModStatus {
     }
 }
 
-#[derive(Clone, Debug)]
-struct Entry {
-    name: String,
-    path: PathBuf,
-    dir: bool,
-    size: u64,
-}
-
 pub struct Browser {
     mode: Mode,
     dir: PathBuf,
@@ -221,8 +236,30 @@ pub struct Browser {
     /// The WAV sample format, when the export offers a choice (the Master Rack is on).
     wav_quality: Option<WavQuality>,
     show_all: bool,
-    entries: Vec<Entry>,
+    /// The folders and files of `dir`.
+    listing: Vec<Entry>,
+    /// The files a search of `dir` and below has found so far.
+    found: Vec<Entry>,
+    /// What is shown, in order: indices into `found` while searching below, else `listing`.
+    view: Vec<usize>,
+    /// The row selected, an index into `view`.
     selected: Option<usize>,
+    search: String,
+    include_sub: bool,
+    date: DateFilter,
+    /// The local day the date filter counts from.
+    today: NaiveDate,
+    rack: RackFilter,
+    sort: SortKey,
+    descending: bool,
+    below: Option<scan::Search>,
+    search_limit: usize,
+    /// The thread reading the selected song, once one was selected.
+    reader: Option<facts::Reader>,
+    facts_for: Option<PathBuf>,
+    facts: Option<Facts>,
+    /// The recent songs that are there, for File > Open.
+    recent_files: Vec<PathBuf>,
     error: Option<String>,
     /// The errors of the settings writes (the recent-folder note, "Use as ... folder"): they
     /// are not about the dialog's input, the app shows them in its error box
@@ -235,6 +272,8 @@ pub struct Browser {
     view_h: f32,
     scroll_to_selected: bool,
     first_frame: bool,
+    /// The height of the dialog without its table, as the last frame drew it.
+    chrome_h: Option<f32>,
     /// Where the widgets were drawn in the last frame, by name (`row:NAME`, `place:LABEL`,
     /// `button:LABEL`): lets tests (and a UI test driver) click them.
     hits: Vec<(String, Rect)>,
@@ -265,6 +304,17 @@ impl Browser {
             .find(|d| d.is_dir())
             .cloned()
             .unwrap_or_else(settings::documents_dir);
+        let recent_files = if mode == Mode::OpenSong {
+            // one that is gone is left out
+            settings
+                .recent_files
+                .iter()
+                .filter(|p| p.is_file())
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut b = Self {
             mode,
             dir: dir.clone(),
@@ -273,8 +323,23 @@ impl Browser {
             format: ExportFormat::Wav,
             wav_quality: None,
             show_all: false,
-            entries: Vec::new(),
+            listing: Vec::new(),
+            found: Vec::new(),
+            view: Vec::new(),
             selected: None,
+            search: String::new(),
+            include_sub: false,
+            date: DateFilter::Any,
+            today: query::local_day(SystemTime::now()).0,
+            rack: RackFilter::All,
+            sort: settings.browser_sort,
+            descending: settings.browser_sort_desc,
+            below: None,
+            search_limit: MAX_FOUND,
+            reader: None,
+            facts_for: None,
+            facts: None,
+            recent_files,
             error: None,
             failures: Vec::new(),
             confirm: None,
@@ -283,6 +348,7 @@ impl Browser {
             view_h: 0.0,
             scroll_to_selected: false,
             first_frame: true,
+            chrome_h: None,
             hits: Vec::new(),
         };
         b.go(dir);
@@ -311,7 +377,7 @@ impl Browser {
     }
 
     /// The rectangle a widget had in the last frame (`row:NAME`, `place:LABEL`,
-    /// `recent:LABEL`, `button:LABEL`).
+    /// `recent:LABEL`, `recent_file:NAME`, `button:LABEL`, `sort:name`, `search`, `dialog`).
     pub fn hit(&self, name: &str) -> Option<Rect> {
         self.hits.iter().find(|(n, _)| n == name).map(|(_, r)| *r)
     }
@@ -346,13 +412,119 @@ impl Browser {
         self.format
     }
 
+    /// The row `i` of the list.
+    fn entry(&self, i: usize) -> &Entry {
+        let from = if self.searching_below() {
+            &self.found
+        } else {
+            &self.listing
+        };
+        &from[self.view[i]]
+    }
+
+    /// The rows of the list, in order.
+    pub fn entries(&self) -> Vec<&Entry> {
+        (0..self.view.len()).map(|i| self.entry(i)).collect()
+    }
+
     /// The listed entries' names, in order (folders first).
     pub fn names(&self) -> Vec<&str> {
-        self.entries.iter().map(|e| e.name.as_str()).collect()
+        self.entries().iter().map(|e| e.name.as_str()).collect()
     }
 
     pub fn selected_name(&self) -> Option<&str> {
-        self.selected.map(|i| self.entries[i].name.as_str())
+        self.selected.map(|i| self.entry(i).name.as_str())
+    }
+
+    fn selected_path(&self) -> Option<&Path> {
+        self.selected.map(|i| self.entry(i).path.as_path())
+    }
+
+    /// The text of the search box.
+    pub fn search(&self) -> &str {
+        &self.search
+    }
+
+    pub fn set_search(&mut self, text: &str) {
+        self.search = text.to_string();
+        self.refresh();
+    }
+
+    pub fn set_include_subfolders(&mut self, on: bool) {
+        self.include_sub = on;
+        self.refresh();
+    }
+
+    pub fn set_date_filter(&mut self, date: DateFilter) {
+        self.date = date;
+        self.refresh();
+    }
+
+    /// Takes `day` as today: a window left open over midnight narrows by the new day.
+    pub fn follow_date(&mut self, day: NaiveDate) {
+        if day != self.today {
+            self.today = day;
+            if self.date != DateFilter::Any {
+                self.refresh();
+            }
+        }
+    }
+
+    pub fn set_rack_filter(&mut self, rack: RackFilter) {
+        self.rack = rack;
+        self.refresh();
+    }
+
+    /// How many files a search of the subfolders finds at most ([`MAX_FOUND`]; tests use less).
+    pub fn set_search_limit(&mut self, limit: usize) {
+        self.search_limit = limit;
+        self.below = None;
+        self.refresh();
+    }
+
+    /// The order of the list, and whether it is downward.
+    pub fn sort(&self) -> (SortKey, bool) {
+        (self.sort, self.descending)
+    }
+
+    /// A click on a heading: sorts by it, a second one the other way; kept in the settings.
+    pub fn click_heading(&mut self, key: SortKey, settings: &mut Settings) {
+        self.descending = if self.sort == key {
+            !self.descending
+        } else {
+            key.starts_descending()
+        };
+        self.sort = key;
+        settings.browser_sort = self.sort;
+        settings.browser_sort_desc = self.descending;
+        self.save_settings(settings);
+        self.refresh();
+    }
+
+    /// Whether the list shows the search of the folder and those below it: asked for, with
+    /// something to narrow by. A writing mode writes into the folder shown, so it has none.
+    pub fn searching_below(&self) -> bool {
+        self.include_sub && !self.mode.writes() && !self.query().is_empty()
+    }
+
+    /// How the search below stands.
+    pub fn search_state(&self) -> SearchState {
+        self.below
+            .as_ref()
+            .map(scan::Search::state)
+            .unwrap_or_default()
+    }
+
+    /// The facts of the selected song, once read.
+    pub fn facts(&self) -> Option<&Facts> {
+        self.facts.as_ref()
+    }
+
+    /// One token for each thread the browser has running: gone when the thread is (tests).
+    pub fn workers(&self) -> Vec<Weak<()>> {
+        let search = self.below.as_ref().map(scan::Search::alive);
+        let reader = self.reader.as_ref().map(facts::Reader::alive);
+        search.into_iter().chain(reader).collect()
     }
 
     pub fn set_show_all(&mut self, all: bool) {
@@ -372,68 +544,118 @@ impl Browser {
         }
     }
 
+    fn file_filter(&self) -> scan::FileFilter {
+        scan::FileFilter {
+            extensions: self.extensions(),
+            show_all: self.show_all,
+            ai_songs: self.mode == Mode::OpenSong,
+        }
+    }
+
+    fn query(&self) -> query::Query {
+        let rack = if self.song_mode() {
+            self.rack
+        } else {
+            RackFilter::All
+        };
+        query::Query::new(&self.search, self.date, rack)
+    }
+
+    /// Starts or stops the search below as the choices ask, and makes the list anew; the
+    /// selection stays on its file while that is listed.
+    fn refresh(&mut self) {
+        let keep = self.selected_path().map(Path::to_path_buf);
+        self.refresh_keeping(keep);
+    }
+
+    fn refresh_keeping(&mut self, keep: Option<PathBuf>) {
+        // `selected` and `view` belong to the old list: forget them before it changes
+        self.selected = None;
+        self.view.clear();
+        if self.searching_below() {
+            if self.below.is_none() {
+                self.found.clear();
+                self.below = Some(scan::Search::start(
+                    self.dir.clone(),
+                    self.file_filter(),
+                    self.search_limit,
+                ));
+            }
+        } else {
+            self.below = None;
+            self.found = Vec::new();
+        }
+        let from = if self.searching_below() {
+            &self.found
+        } else {
+            &self.listing
+        };
+        self.view = query::view(from, &self.query(), self.sort, self.descending, self.today);
+        self.selected = keep.and_then(|p| self.position(&p));
+    }
+
+    fn position(&self, path: &Path) -> Option<usize> {
+        (0..self.view.len()).find(|&i| self.entry(i).path == path)
+    }
+
     /// Lists `dir` and makes it the current folder; on an error the folder stays and the error
-    /// is shown.
+    /// is shown. The search text is emptied; the filters stay.
     pub fn go(&mut self, dir: PathBuf) {
         let dir = clean(dir);
         match self.read_entries(&dir) {
             Ok(entries) => {
+                self.selected = None;
+                self.view.clear();
+                self.below = None;
                 self.dir = dir;
                 self.path_text = self.dir.display().to_string();
-                self.entries = entries;
-                self.selected = None;
+                self.listing = entries;
+                self.search.clear();
                 self.scroll = 0.0;
                 self.error = None;
                 self.confirm = None;
+                self.refresh();
             }
             Err(e) => self.error = Some(e),
         }
     }
 
+    /// Reads the folder again, for another set of extensions.
     fn reload(&mut self) {
-        let dir = self.dir.clone();
-        let keep = self.selected_name().map(str::to_string);
-        self.go(dir);
-        self.selected = keep.and_then(|n| self.entries.iter().position(|e| e.name == n));
+        let keep = self.selected_path().map(Path::to_path_buf);
+        self.selected = None;
+        self.view.clear();
+        self.below = None;
+        match self.read_entries(&self.dir) {
+            Ok(entries) => {
+                self.listing = entries;
+                self.error = None;
+                self.confirm = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+        self.refresh_keeping(keep);
     }
 
     fn read_entries(&self, dir: &Path) -> Result<Vec<Entry>, String> {
-        let rd =
-            std::fs::read_dir(dir).map_err(|e| format!("{}: cannot open: {e}", dir.display()))?;
-        let exts = self.extensions();
-        let mut out = Vec::new();
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
-                continue;
-            }
-            let path = e.path();
-            // `metadata` follows links, so a link to a folder is a folder.
-            let Ok(md) = std::fs::metadata(&path) else {
-                continue;
-            };
-            let dir = md.is_dir();
-            if !dir && !self.show_all {
-                let ext = path
-                    .extension()
-                    .and_then(|x| x.to_str())
-                    .map(str::to_ascii_lowercase);
-                // File > Open also lists the AI songs (`NAME.orb.json`, task-232)
-                let ai_song =
-                    self.mode == Mode::OpenSong && name.to_ascii_lowercase().ends_with(".orb.json");
-                if !ai_song && !ext.is_some_and(|x| exts.contains(&x.as_str())) {
-                    continue;
-                }
-            }
-            out.push(Entry {
-                name,
-                path,
-                dir,
-                size: md.len(),
-            });
+        scan::list(dir, &self.file_filter())
+            .map_err(|e| format!("{}: cannot open: {e}", dir.display()))
+    }
+
+    /// Goes to the folder of `path` and selects it.
+    fn show_file(&mut self, path: &Path) {
+        if let Some(dir) = path.parent() {
+            self.go(dir.to_path_buf());
         }
-        out.sort_by_key(|e| (!e.dir, e.name.to_lowercase()));
-        Ok(out)
+        // the date and rack filters may hide it
+        if self.position(path).is_none() {
+            self.date = DateFilter::Any;
+            self.rack = RackFilter::All;
+            self.refresh();
+        }
+        if let Some(i) = self.position(path) {
+            self.select(i);
+        }
     }
 
     /// Goes to the parent folder, selecting the folder that was left.
@@ -446,16 +668,16 @@ impl Browser {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned());
         self.go(parent);
-        self.selected = left.and_then(|n| self.entries.iter().position(|e| e.name == n));
+        self.selected = left.and_then(|n| self.names().iter().position(|e| *e == n));
         self.scroll_to_selected = true;
     }
 
     /// Moves the selection by `delta` rows (clamped); `None` selects the first or last.
     pub fn move_selection(&mut self, delta: isize) {
-        if self.entries.is_empty() {
+        if self.view.is_empty() {
             return;
         }
-        let last = self.entries.len() as isize - 1;
+        let last = self.view.len() as isize - 1;
         let from = self
             .selected
             .map_or(if delta > 0 { -1 } else { last + 1 }, |i| i as isize);
@@ -467,9 +689,9 @@ impl Browser {
         self.scroll_to_selected = true;
         self.confirm = None;
         self.error = None;
-        let e = &self.entries[i];
+        let e = self.entry(i).clone();
         if !e.dir && self.mode.writes() {
-            self.name = e.name.clone();
+            self.name = e.name;
             if let Some(f) = ExportFormat::of_path(&e.path) {
                 self.format = f;
             }
@@ -477,14 +699,14 @@ impl Browser {
     }
 
     /// Selects the first entry after the selection whose name starts with `prefix`
-    /// (case-insensitive).
+    /// (ignoring case and accents, as the search does).
     pub fn type_ahead(&mut self, prefix: &str) {
-        let p = prefix.to_lowercase();
-        let n = self.entries.len();
+        let p = query::fold(prefix);
+        let n = self.view.len();
         let start = self.selected.map_or(0, |i| i + 1);
         if let Some(i) = (0..n)
             .map(|k| (start + k) % n)
-            .find(|&i| self.entries[i].name.to_lowercase().starts_with(&p))
+            .find(|&i| self.entry(i).folded.starts_with(&p))
         {
             self.select(i);
         }
@@ -528,19 +750,32 @@ impl Browser {
     /// file or the typed name.
     pub fn activate(&mut self, settings: &mut Settings) -> Poll {
         if let Some(i) = self.selected
-            && self.entries[i].dir
+            && self.entry(i).dir
         {
-            let p = self.entries[i].path.clone();
+            let p = self.entry(i).path.clone();
             self.go(p);
             return Poll::Open;
         }
         self.accept(settings)
     }
 
+    /// Enter in the search box: enters the selected folder; a reading mode opens the selected
+    /// file, or first selects the first one found. It never saves.
+    fn enter_in_search(&mut self, settings: &mut Settings) -> Poll {
+        match self.selected {
+            Some(i) if self.entry(i).dir || !self.mode.writes() => self.activate(settings),
+            None if !self.mode.writes() && !self.view.is_empty() => {
+                self.select(0);
+                Poll::Open
+            }
+            _ => Poll::Open,
+        }
+    }
+
     /// The path the dialog would choose now, or why it cannot.
     pub fn target(&self) -> Result<PathBuf, String> {
         if !self.mode.writes() {
-            return match self.selected.map(|i| &self.entries[i]) {
+            return match self.selected.map(|i| self.entry(i)) {
                 Some(e) if !e.dir => Ok(e.path.clone()),
                 _ => Err("Select a file first.".into()),
             };
@@ -680,20 +915,95 @@ impl Browser {
             .clone()
     }
 
+    /// Takes what the search below has found since the last frame.
+    fn receive_found(&mut self) {
+        let keep = self.selected_path().map(Path::to_path_buf);
+        if let Some(search) = &mut self.below
+            && search.take(&mut self.found)
+        {
+            self.refresh_keeping(keep);
+        }
+    }
+
+    /// Asks for the facts of the selected song when the selection changed, and takes them once
+    /// they are read.
+    fn read_facts(&mut self) {
+        let wanted = self
+            .selected
+            .filter(|_| self.song_mode())
+            .map(|i| self.entry(i))
+            .filter(|e| {
+                !e.dir
+                    && (crate::menu::is_ai_song(&e.path)
+                        || e.path
+                            .extension()
+                            .is_some_and(|x| x.eq_ignore_ascii_case("rbs")))
+            })
+            .map(|e| e.path.clone());
+        if wanted != self.facts_for {
+            self.facts = None;
+            if let Some(path) = &wanted {
+                if self.reader.is_none() {
+                    self.reader = facts::Reader::start();
+                }
+                if let Some(r) = &mut self.reader {
+                    r.request(path.clone());
+                }
+            }
+            self.facts_for = wanted;
+        }
+        if let Some(f) = self.reader.as_mut().and_then(facts::Reader::take)
+            && self.facts_for.is_some()
+        {
+            self.facts = Some(f);
+        }
+    }
+
     /// Draws the dialog over the app and handles its input for one frame.
     pub fn show(&mut self, ctx: &Context, settings: &mut Settings) -> Poll {
         let name_id = Id::unique("orb_browser_name");
         let path_id = Id::unique("orb_browser_path");
+        let search_id = Id::unique("orb_browser_search");
         let mut poll = Poll::Open;
         let screen = ctx.content_rect();
-        let width = (screen.width() - 24.0).clamp(300.0, 620.0);
-        let list_h = (screen.height() - 230.0).clamp(80.0, 270.0);
+        let max_w = (screen.width() - 24.0).max(288.0);
+        let width = settings.browser_width.unwrap_or(WIDTH).clamp(288.0, max_w);
+        // a margin around the dialog, given up where the window is small
+        let max_h = if screen.height() >= 400.0 {
+            screen.height() - 42.0
+        } else {
+            screen.height() - 4.0
+        };
+        let wanted_h = settings.browser_height.unwrap_or(LIST_H);
+        let fact_rows: usize = match screen.height() {
+            h if h >= 500.0 => 4,
+            h if h >= 420.0 => 3,
+            h if h >= 330.0 => 2,
+            _ => 1,
+        };
+        // until a frame has measured it: a close guess, so the first frames do not jump
+        let chrome_h = self.chrome_h.unwrap_or_else(|| {
+            let facts = if self.song_mode() {
+                fact_rows as f32 * 15.0 + 3.0
+            } else {
+                0.0
+            };
+            let name = if self.mode.writes() { 23.0 } else { 0.0 };
+            111.0 + facts + name
+        });
+        let list_h = wanted_h.min(max_h - chrome_h - view::HEAD_H).max(40.0);
 
         self.hits.clear();
+        self.follow_date(query::local_day(SystemTime::now()).0);
+        if self.date != DateFilter::Any {
+            ctx.request_repaint_after(DATE_REPAINT);
+        }
+        self.receive_found();
         // Keys first, so the widgets do not take them.
         let path_focus = ctx.memory(|m| m.has_focus(path_id));
         let name_focus = ctx.memory(|m| m.has_focus(name_id));
-        let typing = path_focus || name_focus;
+        let search_focus = ctx.memory(|m| m.has_focus(search_id));
+        let typing = path_focus || name_focus || search_focus;
         let key = |k: Key, m: Modifiers| ctx.input_mut(|i| i.consume_key(m, k));
         if self.confirm.is_some() {
             // The safe answer is the default: Enter, Esc and N go back, only Y replaces. The
@@ -709,8 +1019,12 @@ impl Browser {
                 self.decline_overwrite();
             }
         } else {
-            if key(Key::Escape, Modifiers::NONE) {
-                return Poll::Cancelled;
+            // with a filter's list open, Esc closes that list
+            if !egui::Popup::is_any_open(ctx) && key(Key::Escape, Modifiers::NONE) {
+                if self.search.is_empty() {
+                    return Poll::Cancelled;
+                }
+                self.set_search("");
             }
             if key(Key::ArrowDown, Modifiers::NONE) {
                 self.move_selection(1);
@@ -725,11 +1039,11 @@ impl Browser {
             if key(Key::PageUp, Modifiers::NONE) {
                 self.move_selection(-page);
             }
-            if !typing && key(Key::Home, Modifiers::NONE) && !self.entries.is_empty() {
+            if !typing && key(Key::Home, Modifiers::NONE) && !self.view.is_empty() {
                 self.select(0);
             }
-            if !typing && key(Key::End, Modifiers::NONE) && !self.entries.is_empty() {
-                self.select(self.entries.len() - 1);
+            if !typing && key(Key::End, Modifiers::NONE) && !self.view.is_empty() {
+                self.select(self.view.len() - 1);
             }
             if key(Key::ArrowUp, Modifiers::ALT)
                 || (!typing && key(Key::Backspace, Modifiers::NONE))
@@ -739,11 +1053,25 @@ impl Browser {
             if ctx.input_mut(|i| i.consume_shortcut(&shortcuts::EDIT_PATH)) {
                 ctx.memory_mut(|m| m.request_focus(path_id));
             }
+            if ctx.input_mut(|i| i.consume_shortcut(&shortcuts::FIND)) {
+                ctx.memory_mut(|m| m.request_focus(search_id));
+            }
+            for (sc, by) in [
+                (shortcuts::SORT_NAME, SortKey::Name),
+                (shortcuts::SORT_DATE, SortKey::Date),
+                (shortcuts::SORT_SIZE, SortKey::Size),
+            ] {
+                if ctx.input_mut(|i| i.consume_shortcut(&sc)) {
+                    self.click_heading(by, settings);
+                }
+            }
             if key(Key::Enter, Modifiers::NONE) {
                 poll = if path_focus {
                     self.go_to_text(settings)
                 } else if name_focus {
                     self.accept(settings)
+                } else if search_focus {
+                    self.enter_in_search(settings)
                 } else {
                     self.activate(settings)
                 };
@@ -785,18 +1113,25 @@ impl Browser {
                     .strong()
                     .size(15.0),
             );
-            ui.add_space(4.0);
             self.path_row(ui, path_id);
-            ui.add_space(4.0);
+            self.filter_row(ui, search_id, width);
             ui.horizontal_top(|ui| {
-                self.sidebar(ui, settings, list_h);
+                let table_h = view::HEAD_H + list_h;
+                if width >= view::SIDE_FROM && self.sidebar(ui, settings, table_h) {
+                    poll = self.activate(settings);
+                }
                 ui.vertical(|ui| {
-                    if self.draw_list(ui, list_h) {
+                    if self.table(ui, list_h, settings) {
                         poll = self.activate(settings);
                     }
                 });
             });
-            ui.add_space(4.0);
+            self.search_line(ui);
+            // after the input of this frame, so a new selection is asked for at once
+            self.read_facts();
+            if self.song_mode() {
+                self.facts_lines(ui, fact_rows);
+            }
             if self.mode.writes() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Name").color(INK_DIM));
@@ -826,7 +1161,7 @@ impl Browser {
                 if self.format == ExportFormat::Wav
                     && let Some(current) = self.wav_quality
                 {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("WAV (Master Rack)").color(INK_DIM));
                         for q in WavQuality::ALL {
                             if ui.selectable_label(current == q, q.label()).clicked() {
@@ -836,8 +1171,21 @@ impl Browser {
                     });
                 }
             }
-            self.status_and_buttons(ui, settings, &mut poll);
+            self.status_and_buttons(ui, settings, &mut poll, (width, list_h));
         });
+        let dialog = resp.response.rect;
+        self.hits.push(("dialog".into(), dialog));
+        // what the next frame has left for the list
+        let chrome = dialog.height() - list_h - view::HEAD_H;
+        if (chrome - chrome_h).abs() > 0.5 {
+            ctx.request_repaint();
+        }
+        self.chrome_h = Some(chrome);
+        let reading = (self.searching_below() && !self.search_state().done)
+            || (self.facts_for.is_some() && self.facts.is_none() && self.reader.is_some());
+        if reading {
+            ctx.request_repaint_after(READING_REPAINT);
+        }
         if resp.should_close() && self.confirm.is_none() && poll == Poll::Open {
             return Poll::Cancelled;
         }
@@ -866,71 +1214,6 @@ impl Browser {
         });
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, settings: &mut Settings, height: f32) {
-        let size = Vec2::new(130.0, height + 60.0);
-        ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
-            ui.set_width(130.0);
-            let mut places: Vec<(String, PathBuf)> = Vec::new();
-            let songs = settings
-                .songs_dir
-                .clone()
-                .unwrap_or_else(settings::documents_dir);
-            let mods = settings
-                .mods_dir
-                .clone()
-                .unwrap_or_else(settings::documents_dir);
-            places.push(("Songs".into(), songs));
-            places.push(("Mods".into(), mods));
-            places.push(("Documents".into(), settings::documents_dir()));
-            if let Some(h) = settings::home_dir() {
-                places.push(("Home".into(), h));
-            }
-            ui.label(RichText::new("Places").color(INK_DIM));
-            for (label, p) in places {
-                let r = ui
-                    .selectable_label(self.dir == p, label.as_str())
-                    .on_hover_text(p.display().to_string());
-                self.hits.push((format!("place:{label}"), r.rect));
-                if r.clicked() {
-                    self.go(p);
-                }
-            }
-            ui.add_space(4.0);
-            ui.label(RichText::new("Recent folders").color(INK_DIM));
-            let recent = settings.recent.clone();
-            if recent.is_empty() {
-                ui.label(RichText::new("none yet").color(INK_DIM));
-            }
-            for p in recent {
-                let label = p.file_name().map_or_else(
-                    || p.display().to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                let r = ui
-                    .selectable_label(self.dir == p, label.as_str())
-                    .on_hover_text(p.display().to_string());
-                self.hits.push((format!("recent:{label}"), r.rect));
-                if r.clicked() {
-                    self.go(p);
-                }
-            }
-            ui.add_space(6.0);
-            let b = ui.button("Use as songs folder");
-            self.hits
-                .push(("button:Use as songs folder".into(), b.rect));
-            if b.clicked() {
-                settings.songs_dir = Some(self.dir.clone());
-                self.save_settings(settings);
-            }
-            let b = ui.button("Use as mods folder");
-            self.hits.push(("button:Use as mods folder".into(), b.rect));
-            if b.clicked() {
-                settings.mods_dir = Some(self.dir.clone());
-                self.save_settings(settings);
-            }
-        });
-    }
-
     fn save_settings(&mut self, settings: &Settings) {
         if let Err(e) = settings.save() {
             self.failures.push(e);
@@ -943,129 +1226,13 @@ impl Browser {
         std::mem::take(&mut self.failures)
     }
 
-    /// Draws the list; true when a row was double clicked.
-    fn draw_list(&mut self, ui: &mut Ui, height: f32) -> bool {
-        let mut activated = false;
-        let mut clicked = None;
-        let n = self.entries.len();
-        ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
-            Frame::new().fill(BG).show(ui, |ui| {
-                ui.set_min_size(Vec2::new(ui.available_width(), height));
-                let mut area = egui::ScrollArea::vertical()
-                    .id_salt("orb_browser_list")
-                    .auto_shrink([false, false])
-                    .max_height(height);
-                if self.scroll_to_selected {
-                    if let Some(i) = self.selected {
-                        let top = i as f32 * ROW_H;
-                        let mut off = self.scroll;
-                        if top < off {
-                            off = top;
-                        } else if top + ROW_H > off + self.view_h {
-                            off = top + ROW_H - self.view_h;
-                        }
-                        area = area.vertical_scroll_offset(off.max(0.0));
-                    }
-                    self.scroll_to_selected = false;
-                }
-                let out = area.show_rows(ui, ROW_H, n, |ui, range| {
-                    for i in range {
-                        let e = self.entries[i].clone();
-                        let is_mod = self.mode == Mode::ChooseMod && !e.dir;
-                        let status = is_mod.then(|| self.mod_status(&e.path));
-                        let (rect, r) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), ROW_H),
-                            Sense::click(),
-                        );
-                        self.hits.push((format!("row:{}", e.name), rect));
-                        if self.selected == Some(i) {
-                            ui.painter().rect_filled(rect, 2.0, SLATE);
-                            ui.painter().rect_stroke(
-                                rect,
-                                2.0,
-                                Stroke::new(1.0, ORANGE),
-                                egui::StrokeKind::Inside,
-                            );
-                        } else if r.hovered() {
-                            ui.painter().rect_filled(rect, 2.0, SLATE_DARK);
-                        }
-                        let font = egui::FontId::proportional(13.0);
-                        let (label, color) = if e.dir {
-                            (format!("{}/", e.name), GOLD)
-                        } else if matches!(status, Some(ModStatus::NeedsRecrypt)) {
-                            (e.name.clone(), AMBER)
-                        } else if matches!(status, Some(ModStatus::Invalid(_))) {
-                            (e.name.clone(), RED)
-                        } else {
-                            (e.name.clone(), INK)
-                        };
-                        let p = ui.painter();
-                        p.text(
-                            rect.left_center() + Vec2::new(6.0, 0.0),
-                            egui::Align2::LEFT_CENTER,
-                            label,
-                            font.clone(),
-                            color,
-                        );
-                        let right = match &status {
-                            Some(ModStatus::NeedsRecrypt) => {
-                                Some(("needs orb mod recrypt".to_string(), AMBER))
-                            }
-                            Some(ModStatus::Invalid(_)) => Some(("not a mod".to_string(), RED)),
-                            _ if !e.dir => Some((human_size(e.size), INK_DIM)),
-                            _ => None,
-                        };
-                        if let Some((t, c)) = right {
-                            p.text(
-                                rect.right_center() - Vec2::new(6.0, 0.0),
-                                egui::Align2::RIGHT_CENTER,
-                                t,
-                                egui::FontId::proportional(11.0),
-                                c,
-                            );
-                        }
-                        if r.clicked() {
-                            clicked = Some(i);
-                        }
-                        if r.double_clicked() {
-                            activated = true;
-                        }
-                    }
-                });
-                self.scroll = out.state.clamped_offset().y;
-                self.view_h = out.inner_rect.height();
-                if n == 0 {
-                    ui.painter().text(
-                        out.inner_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "no matching files",
-                        egui::FontId::proportional(12.0),
-                        INK_DIM,
-                    );
-                }
-            });
-        });
-        if let Some(i) = clicked {
-            // A click does not move the view: the row is under the pointer already.
-            self.select(i);
-            self.scroll_to_selected = false;
-        }
-        activated
-    }
-
-    fn status_and_buttons(&mut self, ui: &mut Ui, settings: &mut Settings, poll: &mut Poll) {
-        ui.horizontal(|ui| {
-            let mut all = self.show_all;
-            if ui.checkbox(&mut all, "All files").changed() {
-                self.set_show_all(all);
-            }
-            let exts = self
-                .extensions()
-                .iter()
-                .map(|e| format!("*.{e}"))
-                .collect::<Vec<_>>();
-            ui.label(RichText::new(exts.join(" ")).color(INK_DIM).small());
-        });
+    fn status_and_buttons(
+        &mut self,
+        ui: &mut Ui,
+        settings: &mut Settings,
+        poll: &mut Poll,
+        size: (f32, f32),
+    ) {
         if let Some(path) = self.confirm.clone() {
             ui.add_space(2.0);
             ui.colored_label(
@@ -1094,14 +1261,30 @@ impl Browser {
             ui.add_space(2.0);
             ui.colored_label(RED, e.as_str());
         }
-        ui.add_space(4.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button(self.mode.button()).clicked() {
-                *poll = self.activate(settings);
+        ui.horizontal(|ui| {
+            let mut all = self.show_all;
+            if ui.checkbox(&mut all, "All files").changed() {
+                self.set_show_all(all);
             }
-            if ui.button("Cancel").clicked() {
-                *poll = Poll::Cancelled;
-            }
+            let exts = self
+                .extensions()
+                .iter()
+                .map(|e| format!("*.{e}"))
+                .collect::<Vec<_>>();
+            ui.label(RichText::new(exts.join(" ")).color(INK_DIM).small());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.grip(ui, settings, size);
+                let b = ui.button(self.mode.button());
+                self.hits.push(("button:accept".into(), b.rect));
+                if b.clicked() {
+                    *poll = self.activate(settings);
+                }
+                let b = ui.button("Cancel");
+                self.hits.push(("button:Cancel".into(), b.rect));
+                if b.clicked() {
+                    *poll = Poll::Cancelled;
+                }
+            });
         });
     }
 }

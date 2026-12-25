@@ -989,14 +989,56 @@ panel; Ctrl+O opens a song through it (`App::open_song`), `OpenRB-338 --browse o
 starts with it open. The panel takes no key or click while a browser is open. The menu (section
 18) acts on the paths: `App::chosen(mode, path)`.
 
+- **Layout** (task-273): the title; the Up button and the path; the search box, "Include
+  subfolders", the date filter and the rack filter; the places (with recent files and recent
+  folders) at the left of the table; the table (headings Name, Date modified, Size, Rack); the
+  line of the search below, while one is on; the facts of the selected song; the name field and
+  formats of a writing mode; "All files", Cancel, the mode's button and the resize grip. The
+  dialog is 640 wide with a 270 high list until the grip in its corner is dragged
+  (`browser_width`, `browser_height`), and always fits the window: under 440 wide the places are
+  left out, under 420 of table the date column shows the day only, and a low window has two or
+  one lines of facts. The window's size is changed by mouse only (the grip).
 - **Keys.** Up/Down/PageUp/PageDown/Home/End select; Enter enters a folder or accepts the file
   (in the name field: accepts the typed name); Backspace and Alt+Up go to the parent (the folder
-  left is selected); Ctrl+L (Cmd+L on macOS) edits the path (Enter goes there; `~` is the home folder); a typed
-  letter jumps to the next name that starts with it; Esc cancels (in the overwrite question it
-  answers no). Mouse: click selects, double click opens, the Up button, the Places and Recent
-  folders on the left.
-- **Lists** folders first, then files, by name ignoring case; hidden names (a leading dot) are not
-  shown; "All files" lifts the extension filter. Large folders are drawn by visible rows only.
+  left is selected); Ctrl+L (Cmd+L on macOS) edits the path (Enter goes there; `~` is the home
+  folder); Ctrl+F (Cmd+F) goes to the search box; Ctrl+1, Ctrl+2 and Ctrl+3 (Cmd on macOS) sort
+  by name, date modified and size, and the same key again reverses; a letter typed outside the
+  text fields jumps to the next name that starts with it, ignoring case and accents; Esc empties
+  the search box, and cancels when it is empty (in the overwrite question it answers no; with a
+  filter's list open it closes the list). Enter in the search box selects the first file, then
+  opens the selected one; in a writing mode it only enters a folder, and never saves. Mouse:
+  click selects, double click opens, a click on a heading sorts.
+- **Lists** folders first, then files; hidden names (a leading dot) are not shown; "All files"
+  lifts the extension filter. Large folders are drawn by visible rows only. The order is by
+  name (ignoring case), date modified or size; a second click on the heading reverses it, a first
+  click on Date or Size puts the newest or largest first. Folders sort by name under Size. The
+  order is kept (`browser_sort`, `browser_sort_desc`), for every mode. Long names are cut with an
+  ellipsis (the full path on hover).
+- **Search** (`browser/query.rs`): the name holds every word typed, in any order, without regard
+  to case or accents. The date filter (Any date, Today, Last 7 days, Last 30 days, This year)
+  takes whole calendar days of the local time: the last 7 days are today and the 6 before. Every
+  range ends with today, so a file dated later shows only under Any date; a window left open over
+  midnight takes the new day. The date and rack filters narrow files only; folders stay. A change
+  of folder empties the box, the filters stay.
+- **Include subfolders** (reading modes only: a writing mode writes into the folder shown): while
+  the box or a filter narrows something, the list shows the files of the folder and of all below
+  it, each with its folder. A thread reads them (`browser/scan.rs`), nearest folders first, and
+  results show as they come; typing narrows what was read without reading again. It stops at a
+  change of folder, when nothing narrows any more and when the dialog closes. Links to folders
+  (symbolic links, Windows junctions) are not followed. It takes at most 10,000 files and 20,000
+  folders, says when it stopped there, and says how many folders it could not read.
+- **Rack column and facts** (songs only): a song with its `NAME.rbr` beside it is marked, by the
+  rule of opening (`rack_file::beside`), from the folder's names, without opening any `.rbr`. The
+  filter is All, With rack or Without rack. For the selected song a thread reads what File > Info
+  reads (title, tempo, mod) and the `.rbr` (`browser/facts.rs`): POWER on or bypass, the number
+  and names of the movable modules (MASTER IN and OUT and the meter are not counted), a warning
+  with the module kinds this app does not have, the reader's note on anything else it drops, or
+  that the file cannot be read. A newer file version is refused by the reader and shown so. The
+  thread keeps only the latest request, so walking the list queues no reads. Third-party modules
+  wait for task-252.
+- **Recent files** (File > Open): the last 8 songs opened or saved (`recent_files`), those still
+  there. A click shows the song in its folder (lifting a date or rack filter that hides it), a
+  double click opens it.
 - **Writing modes** take a name: a song name without `.rbs` gets it; an export name without an
   extension gets the selected format's, one with another extension than wav/flac/ogg is refused.
   An existing file asks "Replace it?" inside the dialog (only Y or the Replace button replaces; Enter, Esc and N go back, and the letter typed does not reach the name field). A click outside the dialog cancels it; the panel behind gets no click. The browser returns paths only: it never writes a file, and the errors of the actual write belong to the caller (task-047).
@@ -1021,7 +1063,8 @@ starts with it open. The panel takes no key or click while a browser is open. Th
   place, the Mods menu's folder). "Use as songs/mods folder" in the dialog sets those to the
   folder shown. The last 8 folders a file was chosen in are the recent folders. All of it is a
   TOML file (task-107) of `songs_dir`, `mods_dir`, `last_song_dir`, `last_mod_dir`, `recent`
-  (an array) and `startup_sound` at `$ORB_UI_CONFIG`, else `OpenRB-338/ui.toml` (task-068;
+  and `recent_files` (arrays), the browser's order and size, and `startup_sound` at
+  `$ORB_UI_CONFIG`, else `OpenRB-338/ui.toml` (task-068;
   settings of the old `rb/` folder are not carried over) in `$XDG_CONFIG_HOME` (Linux
   `~/.config`, macOS `~/Library/Application Support`, Windows `%APPDATA%`); it is rewritten
   whole, through a temporary file and a rename, when a path is chosen or a folder set. A

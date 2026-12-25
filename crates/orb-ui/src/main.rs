@@ -332,7 +332,7 @@ fn main() -> eframe::Result {
                 Some(DebugPanic::Start) | None => {}
             }
             let shot = shot.map(Shot::new);
-            let mut app = App::new(panel, shot);
+            let mut app = App::with_settings(panel, shot, Settings::load());
             app.menu = true;
             app.enable_logo_anim();
             app.settings = settings;

@@ -172,7 +172,7 @@ pub(super) fn numbered(title: &str, inst: u8) -> String {
 }
 
 /// A module's name in a message: `ORB-EQ1 #2`.
-pub(super) fn module_name(m: ModuleRef) -> String {
+pub(crate) fn module_name(m: ModuleRef) -> String {
     numbered(kind_name(m.kind), m.inst)
 }
 

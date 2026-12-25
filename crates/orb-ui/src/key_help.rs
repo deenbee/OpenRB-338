@@ -548,6 +548,22 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
                     vec![],
                 ),
                 menu_row(is_mac, &shortcuts::EDIT_PATH, "Edit the browser's path"),
+                menu_row(is_mac, &shortcuts::FIND, "Go to the browser's search box"),
+                menu_row(
+                    is_mac,
+                    &shortcuts::SORT_NAME,
+                    "Sort the browser by name; again to reverse",
+                ),
+                menu_row(
+                    is_mac,
+                    &shortcuts::SORT_DATE,
+                    "Sort the browser by date modified; again to reverse",
+                ),
+                menu_row(
+                    is_mac,
+                    &shortcuts::SORT_SIZE,
+                    "Sort the browser by size; again to reverse",
+                ),
             ],
         },
         Group {

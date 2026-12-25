@@ -63,6 +63,9 @@ and Windows.
   effects, or all four machines' patterns, as they are now or over the whole loop.
 - **Audio export** of the loop to WAV, FLAC or Ogg Vorbis: the original's 16-bit render, or
   through the Master Rack with 24-bit WAV at 44.1 or 48 kHz.
+- **Finding a song:** File > Open searches by name (without regard to accents) and by date, also
+  in the folders below, sorts by name, date or size, lists recent songs, marks those with a Master
+  Rack and says what the selected song's rack holds.
 - **Plays from the computer keyboard:** program the synths and select patterns without a mouse
   (Help > Keyboard Shortcuts).
 - **Your own look:** Options > Grain Tone, Desk Texture and Wood Border change the panel's

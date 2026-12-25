@@ -44,6 +44,7 @@ mod plate;
 mod rotary;
 
 pub(crate) use mark::RackMark;
+pub(crate) use plate::module_name;
 use plate::{Plate, numbered};
 
 // the ZOOM's range and steps, shared with ORB-TKR (task-223)

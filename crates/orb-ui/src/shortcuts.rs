@@ -14,6 +14,12 @@ pub const KEYS_SYNTH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAN
 pub const KEYS_PATTERNS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
 /// The file browser's path field.
 pub const EDIT_PATH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
+/// The file browser's search box.
+pub const FIND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+/// The file browser's order by name, date modified and size; a second press reverses it.
+pub const SORT_NAME: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num1);
+pub const SORT_DATE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num2);
+pub const SORT_SIZE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num3);
 
 /// Standard Copy.
 pub const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
@@ -108,8 +114,19 @@ mod tests {
 
     #[test]
     fn text_names_cmd_on_mac_and_ctrl_elsewhere() {
-        let all = [NEW, OPEN, SAVE, KEYS_SYNTH, KEYS_PATTERNS, EDIT_PATH];
-        let keys = ["N", "O", "S", "F", "G", "L"];
+        let all = [
+            NEW,
+            OPEN,
+            SAVE,
+            KEYS_SYNTH,
+            KEYS_PATTERNS,
+            EDIT_PATH,
+            FIND,
+            SORT_NAME,
+            SORT_DATE,
+            SORT_SIZE,
+        ];
+        let keys = ["N", "O", "S", "F", "G", "L", "F", "1", "2", "3"];
         for (sc, k) in all.iter().zip(keys) {
             assert_eq!(text_for(sc, true), format!("Cmd+{k}"));
             assert_eq!(text_for(sc, false), format!("Ctrl+{k}"));
