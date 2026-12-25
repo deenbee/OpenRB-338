@@ -11,12 +11,23 @@ use crate::art;
 /// The width of a cheek, in points (the Master Rack's).
 pub const WOOD_W: f32 = 22.0;
 /// The room between a cheek and the content.
-const GAP: f32 = 8.0;
+pub const GAP: f32 = 8.0;
 
 /// Draws `add` between two wood cheeks as tall as it, and returns what `add` returned.
 pub fn cheeks<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    cheeks_sized(ui, WOOD_W, GAP, add).0
+}
+
+/// [`cheeks`] with cheeks `wood` wide and `gap` from the content, for a window with less room;
+/// also where the two were drawn.
+pub fn cheeks_sized<R>(
+    ui: &mut Ui,
+    wood: f32,
+    gap: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, [Rect; 2]) {
     let (left, right) = art::wood_part_names();
-    let side = (WOOD_W + GAP) as i8;
+    let side = (wood + gap) as i8;
     let out = egui::Frame::new()
         .inner_margin(Margin {
             left: side,
@@ -26,15 +37,12 @@ pub fn cheeks<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         })
         .show(ui, add);
     let r = out.response.rect;
-    paint_part(
-        ui,
-        left,
-        Rect::from_min_size(r.min, vec2(WOOD_W, r.height())),
-    );
-    paint_part(
-        ui,
-        right,
-        Rect::from_min_size(pos2(r.max.x - WOOD_W, r.min.y), vec2(WOOD_W, r.height())),
-    );
-    out.inner
+    let size = vec2(wood, r.height());
+    let at = [
+        Rect::from_min_size(r.min, size),
+        Rect::from_min_size(pos2(r.max.x - wood, r.min.y), size),
+    ];
+    paint_part(ui, left, at[0]);
+    paint_part(ui, right, at[1]);
+    (out.inner, at)
 }

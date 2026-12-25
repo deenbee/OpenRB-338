@@ -34,6 +34,8 @@ mod facts;
 mod query;
 mod scan;
 mod view;
+#[cfg(test)]
+mod wood_tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -53,6 +55,7 @@ pub use scan::{Entry, MAX_FOUND, SearchState};
 use crate::palette::{AMBER, BG, INK, INK_DIM, SLATE_DARK, SLATE_LINE};
 use crate::settings::{self, Settings};
 use crate::shortcuts;
+use crate::wood;
 
 // The art's palette (crates/orb-ui-art/src/svg.rs `pal`); the colors the windows share are in
 // `crate::palette`.
@@ -65,10 +68,42 @@ const ROW_H: f32 = 20.0;
 /// The dialog's width and the list's height until the user drags the grip.
 const WIDTH: f32 = 640.0;
 const LIST_H: f32 = 270.0;
+/// The dialog's margin around its content, and its outline.
+const PAD: f32 = 10.0;
+const LINE: f32 = 1.0;
+/// The narrowest a side gets (margin, cheek and gap together) in a small window.
+const MIN_SIDE: f32 = 10.0;
 /// How often the dialog is drawn again while something is being read.
 const READING_REPAINT: Duration = Duration::from_millis(50);
 /// How soon an idle window with a date filter looks whether the day has changed.
 const DATE_REPAINT: Duration = Duration::from_secs(60);
+
+/// The dialog's two sides: the margin, the wooden cheek and the room to the content.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sides {
+    margin: f32,
+    wood: f32,
+    gap: f32,
+}
+
+impl Sides {
+    /// The sides of a content `width` wide on a screen `screen` wide: the content keeps its
+    /// width, the cheeks take what is left, as wide as the other windows' where there is room.
+    fn beside(width: f32, screen: f32) -> Self {
+        let full = PAD + wood::WOOD_W + wood::GAP;
+        // one point is left free at each edge of the screen
+        let free = (screen - width) / 2.0 - LINE - 1.0;
+        let side = free.floor().clamp(MIN_SIDE, full);
+        // the margin goes first, then the cheek and the gap get narrower
+        let margin = (side - wood::WOOD_W - wood::GAP).max(0.0);
+        let cheek = (side - margin - 2.0).min(wood::WOOD_W);
+        Self {
+            margin,
+            wood: cheek,
+            gap: side - margin - cheek,
+        }
+    }
+}
 
 /// What the browser is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -967,7 +1002,9 @@ impl Browser {
         let mut poll = Poll::Open;
         let screen = ctx.content_rect();
         let max_w = (screen.width() - 24.0).max(288.0);
+        // the content's width: the wooden sides are outside it
         let width = settings.browser_width.unwrap_or(WIDTH).clamp(288.0, max_w);
+        let sides = Sides::beside(width, screen.width());
         // a margin around the dialog, given up where the window is small
         let max_h = if screen.height() >= 400.0 {
             screen.height() - 42.0
@@ -1097,81 +1134,91 @@ impl Browser {
 
         let frame = Frame::new()
             .fill(SLATE_DARK)
-            .stroke(Stroke::new(1.0, SLATE_LINE))
-            .inner_margin(Margin::same(10))
+            .stroke(Stroke::new(LINE, SLATE_LINE))
+            .inner_margin(Margin {
+                left: sides.margin as i8,
+                right: sides.margin as i8,
+                top: PAD as i8,
+                bottom: PAD as i8,
+            })
             .corner_radius(3.0);
         let modal = Modal::new(Id::unique("orb_browser"))
             .frame(frame)
             .backdrop_color(Color32::from_black_alpha(170));
         let first = std::mem::take(&mut self.first_frame);
         let resp = modal.show(ctx, |ui| {
-            ui.set_width(width);
-            style(ui);
-            ui.label(
-                RichText::new(self.mode.title())
-                    .color(INK)
-                    .strong()
-                    .size(15.0),
-            );
-            self.path_row(ui, path_id);
-            self.filter_row(ui, search_id, width);
-            ui.horizontal_top(|ui| {
-                let table_h = view::HEAD_H + list_h;
-                if width >= view::SIDE_FROM && self.sidebar(ui, settings, table_h) {
-                    poll = self.activate(settings);
-                }
-                ui.vertical(|ui| {
-                    if self.table(ui, list_h, settings) {
+            let ((), cheeks) = wood::cheeks_sized(ui, sides.wood, sides.gap, |ui| {
+                ui.set_width(width);
+                style(ui);
+                ui.label(
+                    RichText::new(self.mode.title())
+                        .color(INK)
+                        .strong()
+                        .size(15.0),
+                );
+                self.path_row(ui, path_id);
+                self.filter_row(ui, search_id, width);
+                ui.horizontal_top(|ui| {
+                    let table_h = view::HEAD_H + list_h;
+                    if width >= view::SIDE_FROM && self.sidebar(ui, settings, table_h) {
                         poll = self.activate(settings);
                     }
-                });
-            });
-            self.search_line(ui);
-            // after the input of this frame, so a new selection is asked for at once
-            self.read_facts();
-            if self.song_mode() {
-                self.facts_lines(ui, fact_rows);
-            }
-            if self.mode.writes() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Name").color(INK_DIM));
-                    let w = ui.available_width()
-                        - if self.mode == Mode::Export {
-                            150.0
-                        } else {
-                            0.0
-                        };
-                    ui.add(
-                        TextEdit::singleline(&mut self.name)
-                            .id(name_id)
-                            .desired_width(w.max(60.0)),
-                    );
-                    if self.mode == Mode::Export {
-                        for f in ExportFormat::ALL {
-                            let on = self.format == f;
-                            if ui.selectable_label(on, f.extension()).clicked() && !on {
-                                self.set_format(f);
-                            }
+                    ui.vertical(|ui| {
+                        if self.table(ui, list_h, settings) {
+                            poll = self.activate(settings);
                         }
-                    }
+                    });
                 });
-                if first {
-                    ui.memory_mut(|m| m.request_focus(name_id));
+                self.search_line(ui);
+                // after the input of this frame, so a new selection is asked for at once
+                self.read_facts();
+                if self.song_mode() {
+                    self.facts_lines(ui, fact_rows);
                 }
-                if self.format == ExportFormat::Wav
-                    && let Some(current) = self.wav_quality
-                {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("WAV (Master Rack)").color(INK_DIM));
-                        for q in WavQuality::ALL {
-                            if ui.selectable_label(current == q, q.label()).clicked() {
-                                self.wav_quality = Some(q);
+                if self.mode.writes() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Name").color(INK_DIM));
+                        let w = ui.available_width()
+                            - if self.mode == Mode::Export {
+                                150.0
+                            } else {
+                                0.0
+                            };
+                        ui.add(
+                            TextEdit::singleline(&mut self.name)
+                                .id(name_id)
+                                .desired_width(w.max(60.0)),
+                        );
+                        if self.mode == Mode::Export {
+                            for f in ExportFormat::ALL {
+                                let on = self.format == f;
+                                if ui.selectable_label(on, f.extension()).clicked() && !on {
+                                    self.set_format(f);
+                                }
                             }
                         }
                     });
+                    if first {
+                        ui.memory_mut(|m| m.request_focus(name_id));
+                    }
+                    if self.format == ExportFormat::Wav
+                        && let Some(current) = self.wav_quality
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("WAV (Master Rack)").color(INK_DIM));
+                            for q in WavQuality::ALL {
+                                if ui.selectable_label(current == q, q.label()).clicked() {
+                                    self.wav_quality = Some(q);
+                                }
+                            }
+                        });
+                    }
                 }
-            }
-            self.status_and_buttons(ui, settings, &mut poll, (width, list_h));
+                self.status_and_buttons(ui, settings, &mut poll, (width, list_h));
+            });
+            let [left, right] = cheeks;
+            self.hits.push(("wood:left".into(), left));
+            self.hits.push(("wood:right".into(), right));
         });
         let dialog = resp.response.rect;
         self.hits.push(("dialog".into(), dialog));

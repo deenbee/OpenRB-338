@@ -998,6 +998,11 @@ starts with it open. The panel takes no key or click while a browser is open. Th
   (`browser_width`, `browser_height`), and always fits the window: under 440 wide the places are
   left out, under 420 of table the date column shows the day only, and a low window has two or
   one lines of facts. The window's size is changed by mouse only (the grip).
+- **Wooden sides** (task-277): Open, Save, Export and Choose mod have the cheeks of the editor
+  windows (`wood.rs`) in the wood chosen under Options, as tall as the content. They are outside
+  it: its width, and the kept `browser_width`, do not count them. In a window without room for
+  them at full size the margin beside them goes first, then they get narrower, down to 8 points
+  where the content fills the window, as in the smallest one.
 - **Keys.** Up/Down/PageUp/PageDown/Home/End select; Enter enters a folder or accepts the file
   (in the name field: accepts the typed name); Backspace and Alt+Up go to the parent (the folder
   left is selected); Ctrl+L (Cmd+L on macOS) edits the path (Enter goes there; `~` is the home
