@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-12-22T00:53:04Z'
-updated_date: '2026-12-23T00:13:25Z'
+updated_date: '2026-12-26T16:20:21Z'
 labels:
   - tools
   - docs
@@ -54,4 +54,6 @@ clears lazily because orb_reset has fuel for about 2 MB of clearing.
 
 <!-- SECTION:NOTES:BEGIN -->
 The user, 2026-12-22: "si el modulo tiene skin propio se usa ese, en caso que el modulo no tenga skin se usan los predeterminados funcional con el boton de alternar skins" and "al igual que los knobs se usan knobs predeterminados en caso que el modulo no tenga knobs propietarios del mismo". docs/third_party_modules.md 7.1 has the rule: panel.svg and the knobs own art are optional and independent of each other.
+
+2026-12-26: task-245 is decided, GPL-3.0-only for the SDK, the C header and the example; the README asks that all modules be free software (docs/third_party_modules.md 9.4).
 <!-- SECTION:NOTES:END -->

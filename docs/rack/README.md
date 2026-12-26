@@ -453,6 +453,8 @@ To install it, you will copy the folder into the `modules` folder beside the pro
 file `ui.toml`
 ([where modules live](../third_party_modules.md#6-where-modules-live-and-how-they-load)).
 
-The developer kit will be free and open source; its exact license is not decided yet. The step by
-step instructions will be added here with it. To take part, open an issue on the
+The developer kit will be free software under the GNU GPL v3.0, like OpenRB-F38, and modules made
+with it have to be free software too, with their source
+([the license](../third_party_modules.md#94-the-license-modules-are-free-software)). Their authors
+may charge for them. The step by step instructions will be added here with the kit. To take part, open an issue on the
 [issues page](https://github.com/deenbee/OpenRB-338/issues).

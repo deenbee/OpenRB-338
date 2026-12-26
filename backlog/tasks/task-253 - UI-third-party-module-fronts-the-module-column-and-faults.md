@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-12-22T00:52:52Z'
-updated_date: '2026-12-23T23:13:14Z'
+updated_date: '2026-12-26T16:20:20Z'
 labels:
   - ui
   - tests
@@ -59,4 +59,6 @@ a button on the plate of a module saved by another major version (5.3).
 The user, 2026-12-22: "si el modulo tiene skin propio se usa ese, en caso que el modulo no tenga skin se usan los predeterminados funcional con el boton de alternar skins" and "al igual que los knobs se usan knobs predeterminados en caso que el modulo no tenga knobs propietarios del mismo". docs/third_party_modules.md 7.1 has the rule: panel.svg and the knobs own art are optional and independent of each other.
 
 From the user's idea of a tape machine module (draft-004, 2026-12-23): the panel of docs/third_party_modules.md 7 has a bar meter and an LED, but no needle and no picture that turns or glows with a meter. Consider adding both (a needle meter with VU ballistics, a turning or glowing picture) to the format before building this task: it is cheaper than changing the format later.
+
+2026-12-26, from task-245: the module's tooltip shows its license too, with the author (docs/third_party_modules.md 9.4).
 <!-- SECTION:NOTES:END -->

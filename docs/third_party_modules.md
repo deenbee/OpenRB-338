@@ -12,9 +12,8 @@ of 2.3, the folder of 6.1 and the limits of 6.4. The rest is for orb's own devel
 
 - **[U]**: the user's decision (task-217, 2026-12-17, or an earlier one named there).
 - **[D]**: a design decision of this document.
-- **[?]**: waits for a `Decide:` task: the license of the SDK (task-245). The text describes the
-  recommended option. The runtime (task-244) and the modules folder (task-246) were decided on
-  2026-12-22.
+- The runtime (task-244) and the modules folder (task-246) were decided on 2026-12-22, the license
+  of the SDK (task-245) on 2026-12-26. No `Decide:` task is open.
 
 **Fixed before this document** [U]:
 
@@ -712,7 +711,7 @@ TOML 1.0 in UTF-8, at most 64 KiB.
 | `module.version` | string | `MAJOR.MINOR.PATCH`, Semantic Versioning 2.0, no suffix |
 | `module.abi` | string | `"1.0"`: what `orb_abi` returns |
 | `module.author` | string | 1 to 64 characters |
-| `module.license` | string | an SPDX expression, or `"LicenseRef-..."`; the text is in `LICENSE` |
+| `module.license` | string | an SPDX expression, or `"LicenseRef-..."`; the text is in `LICENSE`. With the SDK: GPL-3.0-only or compatible with it (9.4) |
 | `module.description` | string | optional, at most 200 characters |
 | `module.homepage` | string | optional, an `https://` address; shown as text, never opened by orb alone |
 | `module.latency` | integer | 0 to 4096 frames at 44100 Hz; 0 if left out |
@@ -784,7 +783,7 @@ name = "Tape Delay"             # on the plate, in the column and in messages
 version = "1.2.0"               # of the module, semantic versioning
 abi = "1.0"                     # the ABI it was built for
 author = "Acme Audio"
-license = "MIT"                 # an SPDX expression
+license = "GPL-3.0-only"        # an SPDX expression; free software (9.4)
 description = "A stereo tape echo with a soft, darkening repeat."
 homepage = "https://example.com/tapedelay"
 latency = 0                     # frames the output is late, at 44100 Hz
@@ -1231,7 +1230,7 @@ ordinary hostile modules, not a promise against every attack on the processor (S
 
 ## 9. The SDK and the tools
 
-### 9.1 `orb-module-sdk` [?] (its license: task-245)
+### 9.1 `orb-module-sdk` [D]
 
 A crate of this repository, `crates/orb-module-sdk`, without dependencies at run time, published
 on crates.io when the user says so. A module written with it has no `unsafe` code:
@@ -1289,6 +1288,7 @@ errors, 1 with one.
 | Check | Error if | How |
 |---|---|---|
 | The manifest and the art | anything of 4 and 7 | |
+| Its license is free (9.4) | `module.license` is not on the list of free licenses compatible with GPL-3.0-only, or `LICENSE` is missing or empty | the list is in the check; `LicenseRef-...` is an error |
 | It loads | 3.4 fails | |
 | Its memory is fixed | warning: `memory.grow` or `table.grow` is called after `orb_init` | reported only. It is allowed: the call returns -1, as when the module plays (3.1) |
 | No faults | any | 10 s of noise, a sine sweep, impulses, silence and full-scale squares; controls at their defaults, all at `min`, all at `max`, and 200 random sets with a fixed seed, changed every 32 frames |
@@ -1302,6 +1302,21 @@ errors, 1 with one.
 `check` cannot prove that a module allocates nothing on the audio thread. It does not have to: the
 module's memory is fixed, and a grow inside `orb_process` just fails. orb's side is proved by
 `no_alloc.rs`.
+
+### 9.4 The license: modules are free software [U]
+
+The user decided on 2026-12-26 (task-245) that modules made with the kit have to be free, not
+closed. So the SDK, its C header, the template and the example are **GPL-3.0-only**, like the rest
+of the program. The SDK's code ends up in every module built with it, so such a module is passed on
+under the GPL, with its source. Its author may still charge for it: the GPL is about the freedom to
+use, study, change and share, not about the price.
+
+- `orb module new` writes `license = "GPL-3.0-only"` and the text of the GPL in `LICENSE`.
+- `orb module check` refuses a license that is not free, so `orb module pack` packs no such module.
+- The app shows a module's license in its tooltip, with its author. It cannot tell how a module was
+  built, so it refuses none for its license when it loads.
+- Somebody can write a module from section 3 without the SDK. Whether the GPL reaches it is a legal
+  question that this document does not answer. The README asks that all modules be free software.
 
 ## 10. Rendering and exporting
 
@@ -1350,7 +1365,7 @@ module's memory is fixed, and a grow inside `orb_process` just fails. orb's side
 | Task | What | Needs |
 |---|---|---|
 | task-244 | `Decide:` the runtime and the size it adds | |
-| task-245 | `Decide:` the license of the SDK, the template and the example | |
+| task-245 | Decided: the SDK, the template and the example are GPL-3.0-only (9.4) | |
 | task-246 | `Decide:` the modules folder and the look of the column | |
 | task-247 | Measure the runtime on the six targets in CI | |
 | task-248 | `orb-modules`: manifest, art checks, folder scan | 246 |

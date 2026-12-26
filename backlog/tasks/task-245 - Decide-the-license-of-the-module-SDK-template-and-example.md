@@ -1,11 +1,11 @@
 ---
 id: TASK-245
 title: 'Decide: the license of the module SDK, template and example'
-status: To Do
+status: Done
 assignee:
   - '@pingw33n'
 created_date: '2026-12-22T00:48:43Z'
-updated_date: '2026-12-22T23:56:46Z'
+updated_date: '2026-12-26T16:20:19Z'
 labels:
   - decision
   - docs
@@ -45,7 +45,7 @@ modules. Only you can decide it, as the owner of the code. Details: docs/third_p
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The license is chosen, and the outcome and its date are in the final summary
+- [x] #1 The license is chosen, and the outcome and its date are in the final summary
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -53,3 +53,9 @@ modules. Only you can decide it, as the owner of the code. Details: docs/third_p
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-22, the user: "licencia de kit eso puede usarse gratuito y de codigo abierto". Both options meet that. Still open: whether a module made with the kit may be closed (A, MIT OR Apache-2.0) or must be open (B, GPL).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Decided by the user on 2026-12-26: asked whether modules made with the kit may be closed or paid, or have to be free, the user answered "No, tienen que ser libres". Option B: the SDK, its C header, the template and the example are GPL-3.0-only, so modules made with them are under the GPL, with source. docs/third_party_modules.md 9.4 has the consequences: the template's license, the license check of orb module check, what the app cannot enforce.
+<!-- SECTION:FINAL_SUMMARY:END -->

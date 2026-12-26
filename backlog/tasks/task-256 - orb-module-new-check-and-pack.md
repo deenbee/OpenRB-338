@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@agent-worker'
 created_date: '2026-12-22T00:53:10Z'
-updated_date: '2026-12-23T00:51:23Z'
+updated_date: '2026-12-26T16:20:22Z'
 labels:
   - cli
   - tools
@@ -40,10 +40,13 @@ signals and its limits.
 - [ ] #5 The commands need no network once the crates are fetched, and say clearly when cargo or the wasm target is missing
 - [ ] #6 orb module --help and the README describe them
 - [ ] #7 The section Make your own module of docs/rack/README.md has the working commands (new, check, pack, where to install)
+- [ ] #8 orb module check gives an error for a module.license that is not free and compatible with GPL-3.0-only, or without the LICENSE text, and pack packs no such module (tests)
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Section 9.3: growing the memory or a table after orb_init is a warning, not an error. ABI 3.1 allows the call, which returns -1.
+
+2026-12-26, from task-245 (docs/third_party_modules.md 9.3, 9.4): the template is GPL-3.0-only with the GPL's text in LICENSE.
 <!-- SECTION:NOTES:END -->
