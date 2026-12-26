@@ -1235,7 +1235,12 @@ pub(super) fn hand_cable_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     // let go: plug it where it was dropped; a cable that would close a loop is refused, and
     // the status bar says why
     rack.cv.grab = None;
-    let target = at.and_then(|p| rack.cv.jack_at(p));
+    // let go outside the view (beyond its edges, where the rack scrolls, task-282) changes
+    // nothing: a picked-up end goes back to its jack, a new cable is dropped
+    let Some(at) = at.filter(|&p| ui.clip_rect().contains(p)) else {
+        return false;
+    };
+    let target = rack.cv.jack_at(at);
     if let Some(t) = target
         && fit(&rack.settings, g, t) == Fit::Loop
     {

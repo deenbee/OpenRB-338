@@ -4,10 +4,11 @@
 use eframe::egui::{Color32, Key, Modifiers};
 use orb_engine::master_rack::params::{self, ParamRef};
 use orb_engine::master_rack::{
-    CvMeter, CvOutput, CvSource, MASTER_IN_MIX, RackCvCable, RackSettings,
+    CvMeter, CvOutput, CvSource, MASTER_IN_MIX, PortRef, RackCvCable, RackSettings,
 };
 
 use super::super::arrows::arrow_id;
+use super::super::edge_scroll;
 use super::super::lfo_skin;
 use super::super::plate::plates;
 use super::super::tests::{texts, textured};
@@ -30,6 +31,10 @@ struct Win {
     ctx: egui::Context,
     rack: MasterRack,
     shapes: Vec<egui::epaint::ClippedShape>,
+    /// The time between two frames, seconds.
+    dt: f32,
+    /// Whether the program's window has the focus.
+    focused: bool,
 }
 
 impl Win {
@@ -44,6 +49,8 @@ impl Win {
                 ..Default::default()
             },
             shapes: vec![],
+            dt: 1.0 / 60.0,
+            focused: true,
         };
         w.rack.settings.active = true;
         w.frames(3);
@@ -61,6 +68,8 @@ impl Win {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
             max_texture_side: Some(1 << 14),
             events,
+            predicted_dt: self.dt,
+            focused: self.focused,
             ..Default::default()
         };
         crate::app::no_previews(&self.ctx);
@@ -600,11 +609,317 @@ fn a_held_module_scrolls_the_rack_at_its_edge() {
     w.frames(30);
     let now = w.plate(Plate::Header).top();
     assert!(now < top - 100.0, "{now} {top}");
+    // the cables' rule (task-282): a second beyond the edge is its maximum
+    w.move_to(pos2(view.center().x, view.bottom() + 20.0));
+    w.frames(1);
+    let from = w.plate(Plate::Header).top();
+    w.frames(60);
+    let went = from - w.plate(Plate::Header).top();
+    assert!((went - edge_scroll::MAX_SPEED).abs() < 8.0, "{went}");
     w.frame(vec![egui::Event::PointerMoved(view.center())]);
     w.frames(1);
     let held = w.plate(Plate::Header).top();
     w.frames(5);
     assert_eq!(w.plate(Plate::Header).top(), held, "it stops");
+}
+
+/// The back of the rack at `zoom` at its top, in a window 900 points high (higher when
+/// zoomed in, so that the LFO's outputs are in the view).
+fn short_back(zoom: f32) -> Win {
+    let mut w = back(zoom, RackTexture::Off);
+    let r = w.rect();
+    let edge = pos2(r.center().x, r.bottom());
+    w.drag(edge, pos2(edge.x, r.top() + 900.0 * zoom.max(1.0)));
+    w.frames(3);
+    w
+}
+
+impl Win {
+    /// How far down the rack is scrolled, from where the header was.
+    fn scrolled(&self, top: f32) -> f32 {
+        top - self.plate(Plate::Header).top()
+    }
+
+    fn jack(&self, jack: patch::Jack) -> Pos2 {
+        self.rack.column.to_window * self.rack.cv.pos(jack).expect("the jack is drawn")
+    }
+
+    fn move_to(&mut self, at: Pos2) {
+        self.frame(vec![egui::Event::PointerMoved(at)]);
+    }
+
+    fn release_at(&mut self, at: Pos2) {
+        self.frame(vec![Self::button(at, PointerButton::Primary, false)]);
+    }
+
+    fn escape(&mut self) {
+        self.frame(vec![egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    /// Whether a circle is drawn at `at` (a cable's plug).
+    fn plug_at(&self, at: Pos2) -> bool {
+        fn walk(s: &egui::Shape, at: Pos2) -> bool {
+            match s {
+                egui::Shape::Vec(v) => v.iter().any(|s| walk(s, at)),
+                egui::Shape::Circle(c) => c.center.distance(at) < 0.5,
+                _ => false,
+            }
+        }
+        self.shapes.iter().any(|c| walk(&c.shape, at))
+    }
+}
+
+/// The two cables of the tests: a CV one from LFO 1's first output, an audio one from MASTER
+/// IN's mix.
+fn held_jacks() -> [patch::Jack; 2] {
+    let mix = PortRef {
+        module: ModuleRef::MASTER_IN,
+        port: MASTER_IN_MIX,
+    };
+    [
+        patch::Jack::Out(CvSource::from_index(0).unwrap()),
+        patch::Jack::AudioOut(mix),
+    ]
+}
+
+/// AC #1, #4 (task-282): a CV and an audio cable held near the bottom or the top of the view
+/// scroll the back that way; out of the bands, let go or with Escape it stays.
+#[test]
+fn a_held_cable_scrolls_the_rack_at_its_edges() {
+    for jack in held_jacks() {
+        for escape in [false, true] {
+            let mut w = short_back(1.0);
+            let top = w.plate(Plate::Header).top();
+            let view = w.rack.column.view;
+            let low = pos2(view.center().x, view.bottom() - 2.0);
+            w.pick(w.jack(jack), low);
+            assert!(w.rack.cv.grab.is_some(), "{jack:?}");
+            w.frames(60);
+            let down = w.scrolled(top);
+            assert!(down > 300.0, "{jack:?}: {down}");
+            w.move_to(view.center());
+            w.frames(1);
+            let held = w.scrolled(top);
+            w.frames(5);
+            assert_eq!(w.scrolled(top), held, "out of the bands it stops");
+            // the top band: back up
+            let high = pos2(view.center().x, view.top() + 2.0);
+            w.move_to(high);
+            w.frames(20);
+            let up = w.scrolled(top);
+            assert!(up < held - 80.0 && up > 0.0, "{up} {held}");
+            if escape {
+                w.escape();
+            } else {
+                w.release_at(high);
+            }
+            assert!(w.rack.cv.grab.is_none());
+            w.frames(1);
+            let still = w.scrolled(top);
+            w.frames(10);
+            assert_eq!(w.scrolled(top), still, "let go it stops, escape: {escape}");
+        }
+    }
+}
+
+/// AC #2: the speed is in points per second, the same at 30, 60 and 144 frames per second and
+/// at every zoom.
+#[test]
+fn the_scroll_speed_does_not_depend_on_the_frame_rate() {
+    let max = edge_scroll::MAX_SPEED;
+    for zoom in [1.0, 1.5] {
+        for fps in [30, 60, 144] {
+            let mut w = short_back(zoom);
+            w.dt = 1.0 / fps as f32;
+            let view = w.rack.column.view;
+            let x = view.center().x;
+            let mid = view.center();
+            w.pick(w.jack(held_jacks()[0]), mid);
+            let top = w.plate(Plate::Header).top();
+            // a second beyond the edge, then one halfway into the band: a quarter the speed
+            for (y, speed) in [
+                (view.bottom() + 40.0, max),
+                (view.bottom() - edge_scroll::BAND / 2.0, max / 4.0),
+            ] {
+                let before = w.scrolled(top);
+                w.move_to(pos2(x, y));
+                w.frames(fps - 1);
+                w.move_to(mid);
+                w.frames(1);
+                let went = w.scrolled(top) - before;
+                assert!((went - speed).abs() < 8.0, "{zoom}x {fps} fps: {went}");
+            }
+        }
+    }
+}
+
+/// AC #3: the end of the held cable stays under the pointer while the rack scrolls, and it is
+/// dropped on a jack that was out of view.
+#[test]
+fn a_cable_is_dropped_on_a_jack_that_was_out_of_view() {
+    for zoom in [1.0, 1.5] {
+        let mut w = short_back(zoom);
+        let view = w.rack.column.view;
+        let from = patch::Jack::Out(CvSource::from_index(0).unwrap());
+        let to = param("limiter.ceiling_db");
+        assert!(w.jack(patch::Jack::In(to)).y > view.bottom() + 100.0);
+        let low = pos2(view.center().x, view.bottom() - 2.0);
+        w.pick(w.jack(from), low);
+        // in view and clear of the band, where the rack stays still
+        let seen = view.bottom() - edge_scroll::BAND - 12.0;
+        for n in 0.. {
+            let before = w.jack(patch::Jack::In(to)).y;
+            if before < seen {
+                break;
+            }
+            w.frame(vec![]);
+            assert!(w.plug_at(low), "{zoom}: the end is at the pointer");
+            assert!(
+                n < 2 || w.jack(patch::Jack::In(to)).y < before,
+                "{zoom}: it moves"
+            );
+        }
+        w.move_to(view.center());
+        w.frames(2);
+        let at = w.jack(patch::Jack::In(to));
+        assert!(view.contains(at), "{at:?}");
+        w.move_to(at);
+        w.release_at(at);
+        let c = w.rack.settings.cv.cable_into(to).expect("plugged");
+        assert_eq!(patch::Jack::Out(c.from), from, "{zoom}");
+    }
+}
+
+/// A cable let go outside the view changes nothing, CV and audio, a picked-up end and a new
+/// cable alike: over a jack out of sight that would take it, and over the top bar. On an empty
+/// place of the rack in the view a picked-up end is still pulled out.
+#[test]
+fn a_cable_let_go_outside_the_view_changes_nothing() {
+    let [out, mix] = held_jacks();
+    let ceiling = param("limiter.ceiling_db");
+    let patch::Jack::AudioOut(mix_port) = mix else {
+        unreachable!()
+    };
+    for audio in [false, true] {
+        for plugged in [false, true] {
+            let what = format!("audio {audio}, plugged {plugged}");
+            let mut w = short_back(1.0);
+            let end = PortRef {
+                module: ModuleRef::MASTER_OUT,
+                port: 0,
+            };
+            // the jack to start on, and the one out of sight that would take the cable
+            let (from, hidden) = if audio {
+                let patch = &mut w.rack.settings.patch;
+                let last = patch.source(end).expect("cabled");
+                assert!(patch.disconnect(end).is_some());
+                assert!(patch.disconnect_output(mix_port).is_some());
+                if plugged {
+                    patch.connect(mix_port, end).unwrap();
+                    (mix, patch::Jack::AudioOut(last))
+                } else {
+                    (mix, patch::Jack::AudioIn(end))
+                }
+            } else {
+                if plugged {
+                    let cable = RackCvCable {
+                        from: CvSource::from_index(0).unwrap(),
+                        to: param("eq.output_db").into(),
+                        trim: 0.5,
+                    };
+                    w.rack.settings.cv.plug(cable).unwrap();
+                }
+                (out, patch::Jack::In(ceiling))
+            };
+            w.frames(2);
+            let view = w.rack.column.view;
+            let below = w.jack(hidden);
+            assert!(below.y > view.bottom() + 20.0, "{what}: {below:?}");
+            let bar = w.text("FLIP RACK").expect("the top bar");
+            assert!(bar.y < view.top() && view.x_range().contains(bar.x));
+            let before = w.rack.settings;
+            for at in [below, bar] {
+                w.pick(w.jack(from), view.center());
+                assert!(w.rack.cv.grab.is_some(), "{what}");
+                // moved and let go in one frame: nothing scrolls first
+                w.frame(vec![
+                    egui::Event::PointerMoved(at),
+                    Win::button(at, PointerButton::Primary, false),
+                ]);
+                w.frames(2);
+                assert!(w.rack.cv.grab.is_none(), "{what}");
+                assert_eq!(w.rack.settings, before, "{what}: {at:?}");
+            }
+            // inside the view, on nothing
+            let empty = pos2(view.left() + 4.0, view.center().y);
+            w.drag(w.jack(from), empty);
+            assert_eq!(w.rack.settings != before, plugged, "{what}");
+        }
+    }
+}
+
+/// The scroll stops while the window has no focus, and an offset of a frame that drew no
+/// scroll area is not kept.
+#[test]
+fn the_edge_scroll_needs_the_focus_and_keeps_no_stale_offset() {
+    let mut w = short_back(1.0);
+    let top = w.plate(Plate::Header).top();
+    let view = w.rack.column.view;
+    let low = pos2(view.center().x, view.bottom() - 2.0);
+    w.pick(w.jack(held_jacks()[0]), low);
+    w.frames(10);
+    w.focused = false;
+    w.frames(2);
+    let still = w.scrolled(top);
+    w.frames(10);
+    assert_eq!(w.scrolled(top), still);
+    w.focused = true;
+    w.frames(10);
+    assert!(w.scrolled(top) > still);
+    assert!(w.rack.edge_scroll.is_some());
+    w.rack.open = false;
+    w.frame(vec![]);
+    assert!(w.rack.edge_scroll.is_none());
+}
+
+/// AC #4: it stops at the ends of the rack, and nothing scrolls while nothing is held.
+#[test]
+fn the_edge_scroll_stops_at_the_ends_and_needs_a_held_thing() {
+    let mut w = short_back(1.0);
+    let top = w.plate(Plate::Header).top();
+    let view = w.rack.column.view;
+    let low = pos2(view.center().x, view.bottom() - 2.0);
+    let high = pos2(view.center().x, view.top() + 2.0);
+    // nothing held: the pointer resting or dragged in a band
+    w.move_to(low);
+    w.frames(30);
+    assert_eq!(w.scrolled(top), 0.0);
+    let empty = pos2(view.left() + 4.0, view.center().y);
+    w.drag(empty, pos2(empty.x, low.y));
+    assert_eq!(w.scrolled(top), 0.0);
+    // at the top there is nowhere to go
+    let jack = held_jacks()[0];
+    w.pick(w.jack(jack), high);
+    w.frames(20);
+    assert_eq!(w.scrolled(top), 0.0);
+    // to the end and no further
+    w.move_to(low);
+    w.frames(600);
+    let end = w.scrolled(top);
+    assert!(w.plate(Plate::MasterOut).bottom() <= view.bottom() + 1.0);
+    for _ in 0..5 {
+        w.frame(vec![]);
+        assert_eq!(w.scrolled(top), end, "still at the end");
+    }
+    w.move_to(high);
+    w.frames(600);
+    assert_eq!(w.scrolled(top), 0.0);
 }
 
 /// What the engine could not cable is said, and the limits too.

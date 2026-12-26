@@ -143,6 +143,7 @@ mod tests {
             content_size: _,
             plates: _,
             column: _,
+            edge_scroll: _,
             arrows: _,
             // the panel's controls, saved in the song: `App::note_edits` marks their moves
             machines: _,

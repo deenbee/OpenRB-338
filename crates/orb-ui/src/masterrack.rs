@@ -33,6 +33,7 @@ mod colors_test;
 mod column;
 #[cfg(test)]
 mod docs_page_test;
+mod edge_scroll;
 mod gr_meter;
 mod lfo;
 mod lfo_skin;
@@ -206,6 +207,9 @@ pub struct MasterRack {
     plates: Vec<(Plate, Rect)>,
     /// The module column and the module in the hand.
     column: column::Column,
+    /// The vertical offset the rack's scroll area takes in the next frame, while what is held
+    /// scrolls it ([`edge_scroll`]).
+    edge_scroll: Option<f32>,
     arrows: arrows::Arrows,
     /// The machine plates' LEVEL, PAN and meters: the panel's (task-275).
     pub(crate) machines: machine::MachineStrips,
@@ -240,6 +244,7 @@ impl Default for MasterRack {
             cv: patch::PatchUi::default(),
             plates: Vec::new(),
             column: column::Column::default(),
+            edge_scroll: None,
             arrows: arrows::Arrows::default(),
             machines: machine::MachineStrips::default(),
         }
@@ -1791,6 +1796,8 @@ pub(crate) fn window_id() -> egui::Id {
 /// on it, a little to the left). Returns whether a setting changed (the app sends the rack to
 /// the player).
 pub fn show(ctx: &egui::Context, rack: &mut MasterRack, panel: Rect) -> bool {
+    // the last frame's: dropped when this one draws no scroll area
+    let scroll_to = rack.edge_scroll.take();
     if !rack.open {
         return false;
     }
@@ -1848,15 +1855,24 @@ pub fn show(ctx: &egui::Context, rack: &mut MasterRack, panel: Rect) -> bool {
             column::column_ui(ui, rack, r);
         }
         let rest = Rect::from_min_max(all.min + vec2(column_w, 0.0), all.max);
+        let mut view = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
-            egui::ScrollArea::both()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    rack.column.edge_scroll(ui);
-                    changed |= zoomed_rack_ui(ui, rack);
-                });
+            let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
+            if let Some(offset) = scroll_to {
+                area = area.vertical_scroll_offset(offset);
+            }
+            let out = area.show(ui, |ui| {
+                changed |= zoomed_rack_ui(ui, rack);
+            });
+            view = Some((out.inner_rect, out.content_size.y, out.state));
         });
         changed |= column::hand_ui(ui, rack);
+        // after the hands, so that a drop or an Escape of this frame stops it at once
+        let held = rack.column.holds() || rack.cv.grab.is_some();
+        if let Some((view, content, state)) = view {
+            let offset = state.clamped_offset().y;
+            rack.edge_scroll = edge_scroll::next(ui.ctx(), held, view, content, offset);
+        }
     });
     rack.open = open;
     if !open {

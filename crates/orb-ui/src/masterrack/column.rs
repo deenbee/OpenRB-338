@@ -51,11 +51,6 @@ const HANDLE_LEFT: f32 = 16.0;
 const HANDLE_RIGHT: f32 = 110.0;
 const HANDLE_TOP: f32 = 6.0;
 const HANDLE_H: f32 = 24.0;
-/// How near the top or the bottom of the rack's view a dragged module scrolls it, and how far
-/// per second.
-const EDGE: f32 = 36.0;
-const EDGE_SPEED: f32 = 700.0;
-
 /// A module in the hand: a new one from the column, or one of the rack's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Held {
@@ -154,25 +149,6 @@ impl Column {
             .layer_transform_to_global(ui.layer_id())
             .unwrap_or(TSTransform::IDENTITY);
         self.view = self.to_window * ui.clip_rect();
-    }
-
-    /// Scrolls the rack (`ui` is its scroll area's) while a module is held near the top or the
-    /// bottom of its view.
-    pub(super) fn edge_scroll(&self, ui: &Ui) {
-        let view = ui.clip_rect();
-        let at = ui.input(|i| i.pointer.latest_pos());
-        let Some(p) = at.filter(|p| self.held.is_some() && view.contains(*p)) else {
-            return;
-        };
-        let pull = if p.y < view.top() + EDGE {
-            1.0
-        } else if p.y > view.bottom() - EDGE {
-            -1.0
-        } else {
-            return;
-        };
-        let dy = pull * EDGE_SPEED * ui.input(|i| i.stable_dt).min(0.05);
-        ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
     }
 }
 

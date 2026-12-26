@@ -777,9 +777,10 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   libres del otro tipo. Soltarlo sobre uno lo conecta; soltarlo en otro lado no hace nada. Vale
   de una salida a una entrada o al revés.
 - **Mover y quitar.** Apretar sobre un jack que tiene cable levanta esa punta (la otra queda
-  enchufada): soltada sobre otro jack libre del mismo tipo se mueve ahí; soltada **sobre nada**
-  se desenchufa; soltada sobre un jack que no la acepta (ocupado o del otro tipo) vuelve a donde
-  estaba. Clic derecho sobre un jack: `Disconnect`. Dar vuelta el rack con un cable en la mano
+  enchufada): soltada sobre otro jack libre del mismo tipo se mueve ahí; soltada **en un lugar
+  vacío del rack** se desenchufa; soltada sobre un jack que no la acepta (ocupado o del otro
+  tipo) o fuera de la vista del rack (la barra de arriba, la columna de módulos, fuera de la
+  ventana) vuelve a donde estaba. Clic derecho sobre un jack: `Disconnect`. Dar vuelta el rack con un cable en la mano
   lo suelta donde estaba.
 - **Un cable por jack**: un jack ocupado no se ilumina ni acepta otro (`RackCvPatch::plug`).
 - **El trim es de la entrada** (decisión task-191; revisión 1 de task-196). Cada entrada
@@ -939,8 +940,19 @@ todos con el rack lleno, se ve oscurecido y no se puede arrastrar; el tooltip di
   cables que trae y los que trae el archivo (`apply_rack`, `set_rack_trims`). STORE guarda en la
   lista, para la sesión, el rack entero: copias, ajustes, cables y trims.
 - Escape (con la ventana del rack arriba de las otras), o soltar fuera del rack y de la columna,
-  lo deja como estaba. Escape suelta igual un cable que se sostiene (de audio o CV). Con el
-  puntero cerca del borde de arriba o de abajo de la vista, el rack se desplaza solo.
+  lo deja como estaba. Escape suelta igual un cable que se sostiene (de audio o CV).
+- **El rack se desplaza solo** (task-282) mientras se sostiene un módulo o una punta de cable
+  (audio o CV) cerca del borde de arriba o de abajo de la vista, con la misma regla para los
+  dos (`masterrack/edge_scroll.rs`): en una franja de 64 puntos junto a cada borde (como mucho
+  un cuarto de la altura de la vista, así en una vista chica las dos franjas no se juntan) la
+  velocidad crece desde cero en el borde interior de la franja, con el cuadrado de lo que se
+  entró en ella, hasta 420 puntos de pantalla por segundo en el borde de la vista; más allá del
+  borde se mantiene esa. Es por segundo (el paso de tiempo del cuadro), igual con cualquier ZOOM
+  y cuadros por segundo. El puntero tiene que estar entre los lados de la vista (sobre la
+  columna de módulos no desplaza); para en los extremos del rack, al salir de la franja, al
+  soltar y con Escape, y mientras la ventana del programa no tiene el foco. Un cable soltado
+  fuera de la vista no cambia nada: la punta levantada vuelve a su jack y un cable nuevo se
+  descarta, de audio y CV por igual, aunque debajo haya un jack que lo aceptaría.
 - La cabecera, los medidores, MASTER IN, las cuatro máquinas y MASTER OUT no se mueven ni se quitan.
 - Con el rack dado vuelta también se inserta desde la columna; quitar se hace por el título, en
   el frente, y mover por el título o por las flechas de atrás (abajo).
