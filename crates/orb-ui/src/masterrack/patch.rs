@@ -159,7 +159,7 @@ fn cable_at(patch: &RackCvPatch, jack: Jack) -> Option<RackCvCable> {
 /// The jack at the other end of `jack`'s cable, if it has one.
 pub(super) fn other_end(s: &RackSettings, jack: Jack) -> Option<Jack> {
     match jack {
-        Jack::Out(o) => s.cv.cable_from(o).map(|c| Jack::In(c.to)),
+        Jack::Out(o) => s.cv.cable_from(o)?.to.param().map(Jack::In),
         Jack::In(id) => s.cv.cable_into(id).map(|c| Jack::Out(c.from)),
         Jack::AudioOut(p) => s.patch.target(p).map(Jack::AudioIn),
         Jack::AudioIn(p) => s.patch.source(p).map(Jack::AudioOut),
@@ -169,7 +169,7 @@ pub(super) fn other_end(s: &RackSettings, jack: Jack) -> Option<Jack> {
 /// The patch's cable plugged into `jack`.
 pub(super) fn cable_of(s: &RackSettings, jack: Jack) -> Option<Cable> {
     match jack {
-        Jack::Out(_) | Jack::In(_) => cable_at(&s.cv, jack).map(|c| Cable::Cv(c.from, c.to)),
+        Jack::Out(_) | Jack::In(_) => Cable::cv(cable_at(&s.cv, jack)?),
         Jack::AudioOut(p) => s.patch.target(p).map(|to| Cable::Audio(p, to)),
         Jack::AudioIn(p) => s.patch.source(p).map(|from| Cable::Audio(from, p)),
     }
@@ -253,7 +253,9 @@ impl PatchUi {
     /// Gives each plugged input's knob its cable's trim: a cable's trim is its input's.
     pub(super) fn take_cable_trims(&mut self, patch: &RackCvPatch) {
         for c in patch.cables() {
-            self.keep(c.to, c.trim);
+            if let Some(to) = c.to.param() {
+                self.keep(to, c.trim);
+            }
         }
     }
 
@@ -287,7 +289,9 @@ impl PatchUi {
     /// Pulls a cable out (keeping its trim on its input's knob).
     fn unplug(&mut self, patch: &mut RackCvPatch, c: RackCvCable) {
         patch.unplug_output(c.from);
-        self.keep(c.to, c.trim);
+        if let Some(to) = c.to.param() {
+            self.keep(to, c.trim);
+        }
         self.colors[c.from.index()] = None;
     }
 
@@ -297,7 +301,7 @@ impl PatchUi {
         patch
             .plug(RackCvCable {
                 from: out,
-                to,
+                to: to.into(),
                 trim,
             })
             .is_ok()
@@ -420,7 +424,7 @@ impl PatchUi {
 
     /// The color of the CV cable `c`: the chosen one, else the automatic one of its output.
     pub(super) fn color(&self, c: RackCvCable) -> Color32 {
-        match self.chosen.get(Cable::Cv(c.from, c.to)) {
+        match Cable::cv(c).and_then(|c| self.chosen.get(c)) {
             Some(color) => color.color32(),
             None => self.auto_color(c.from),
         }
@@ -648,7 +652,7 @@ pub(super) fn output_tip(patch: &RackCvPatch, out: CvSource) -> String {
         Some(c) => format!(
             "{}: CV into {}, trim {}",
             source_name(out),
-            control_name(c.to),
+            c.to.param().map(control_name).unwrap_or_default(),
             fmt_trim(c.trim)
         ),
         None => format!("{}: no cable, drag to a CV input", source_name(out)),
@@ -1163,7 +1167,9 @@ pub(super) fn cv_leads(rack: &MasterRack, swing: impl Fn(usize) -> Swing) -> Vec
     let mut leads = Vec::new();
     for (slot, c) in rack.settings.cv.slots().iter().enumerate() {
         let Some(c) = *c else { continue };
-        let (out, inp) = (Jack::Out(c.from), Jack::In(c.to));
+        // no jack is drawn for a third-party module's control yet
+        let Some(to) = c.to.param() else { continue };
+        let (out, inp) = (Jack::Out(c.from), Jack::In(to));
         if held == Some(out) || held == Some(inp) {
             continue;
         }
@@ -1171,7 +1177,7 @@ pub(super) fn cv_leads(rack: &MasterRack, swing: impl Fn(usize) -> Swing) -> Vec
             continue;
         };
         leads.push(back::Lead {
-            cable: Cable::Cv(c.from, c.to),
+            cable: Cable::Cv(c.from, to),
             a,
             b,
             color: rack.cv.color(c),
@@ -1400,7 +1406,7 @@ mod tests {
         patch
             .plug(RackCvCable {
                 from: out(1),
-                to: b3,
+                to: b3.into(),
                 trim: -0.25,
             })
             .unwrap();
@@ -1503,7 +1509,7 @@ mod tests {
         let g = grab(&patch, Jack::In(a));
         assert!(s.drop_cv(&mut patch, g, Some(Jack::In(b))));
         let c = patch.cable_from(out(9)).unwrap();
-        assert_eq!((c.to, c.trim), (b, -0.6));
+        assert_eq!((c.to, c.trim), (b.into(), -0.6));
         // turning the knob turns the cable
         assert!(s.set_trim(&mut patch, b, 1.0));
         assert_eq!(patch.cable_into(b).unwrap().trim, 1.0);

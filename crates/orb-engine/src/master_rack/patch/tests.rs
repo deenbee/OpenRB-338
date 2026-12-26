@@ -476,6 +476,7 @@ pub(super) fn settings(patch: RackPatch, bank: MasterRackSettings) -> RackSettin
         banks: [bank; MAX_COPIES],
         patch,
         cv: RackCvPatch::default(),
+        ext: [None; EXT_SLOTS],
     }
 }
 
@@ -793,7 +794,7 @@ fn a_patch_swap_ducks_and_keeps_the_state() {
         let (mut l, mut r) = (l0.clone(), r0.clone());
         for c in 0..n / 1024 {
             if swap_at == Some(c) {
-                rack.update(&u2);
+                rack.update(u2.clone());
                 assert!(rack.swap_pending());
             }
             let w = c * 1024..(c + 1) * 1024;
@@ -840,7 +841,7 @@ fn a_patch_swap_ducks_and_keeps_the_state() {
     // a settings change keeps the plan: no duck, the new settings at once
     let mut s3 = s2;
     s3.banks[0].limiter.boost_db = 3.0;
-    rack.update(&RackUpdate::new(s3).unwrap());
+    rack.update(RackUpdate::new(s3).unwrap());
     assert!(!rack.swap_pending());
     assert_eq!(rack.settings, s3);
 }
@@ -863,7 +864,7 @@ fn a_drop_into_parallel_paths_while_playing_only_ducks() {
         let (mut l, mut r) = (l0.clone(), r0.clone());
         for c in 0..n / 1024 {
             if swap_at == Some(c) {
-                rack.update(&u2);
+                rack.update(u2.clone());
             }
             let w = c * 1024..(c + 1) * 1024;
             let keys = Some([&k808[w.clone()], &k909[w.clone()]]);
@@ -915,8 +916,8 @@ fn the_last_update_wins() {
     let mut s3 = s2;
     s3.banks[1].eq.output_db = -6.0;
     let mut rack = MasterRack::with_settings(s).unwrap();
-    rack.update(&RackUpdate::new(s2).unwrap());
-    rack.update(&RackUpdate::new(s3).unwrap());
+    rack.update(RackUpdate::new(s2).unwrap());
+    rack.update(RackUpdate::new(s3).unwrap());
     assert!(rack.swap_pending());
     render(&mut rack, 1024, 0, 1024);
     assert!(!rack.swap_pending());
@@ -926,11 +927,11 @@ fn the_last_update_wins() {
     let mut back = s3;
     back.patch = s.patch;
     back.banks[0].eq.output_db = 1.0;
-    rack.update(&RackUpdate::new(s).unwrap());
-    rack.update(&RackUpdate::new(back).unwrap());
+    rack.update(RackUpdate::new(s).unwrap());
+    rack.update(RackUpdate::new(back).unwrap());
     // ...relative to the plan running (s3's): s is a change, and `back` has s's plan too
     assert!(rack.swap_pending());
-    rack.update(&RackUpdate::new(s3).unwrap());
+    rack.update(RackUpdate::new(s3).unwrap());
     assert!(!rack.swap_pending());
     let a = render(&mut rack, 2048, 0, 1024);
     let mut steady = MasterRack::with_settings(s3).unwrap();
@@ -941,7 +942,7 @@ fn the_last_update_wins() {
     let mut off = s;
     off.active = false;
     let mut rack = MasterRack::with_settings(off).unwrap();
-    rack.update(&RackUpdate::new(s2).unwrap());
+    rack.update(RackUpdate::new(s2).unwrap());
     assert!(!rack.swap_pending());
     assert_eq!(rack.plan(), &RunPlan::compile(&s2.patch).unwrap());
 }
@@ -1131,9 +1132,9 @@ fn a_duck_turned_around_has_no_step() {
     for k in [1, 2, 7, 31, 32, 33, 50, 62, 63] {
         // the change undone after k samples of the fade out
         let mut rack = MasterRack::with_settings(s).unwrap();
-        rack.update(&u2);
+        rack.update(u2.clone());
         let before = run(&mut rack, Some(k));
-        rack.update(&u0);
+        rack.update(u0.clone());
         assert_eq!(rack.duck, Duck::In(SWAP_FADE - 1 - k));
         assert!(!rack.swap_pending());
         let last = *before.last().unwrap();
@@ -1143,11 +1144,11 @@ fn a_duck_turned_around_has_no_step() {
         assert_eq!(rack.plan(), &u0.plan);
         // another change after k samples of the fade in
         let mut rack = MasterRack::with_settings(s).unwrap();
-        rack.update(&u2);
+        rack.update(u2.clone());
         let before = run(&mut rack, Some(SWAP_FADE + k));
         assert_eq!(rack.plan(), &u2.plan);
         assert_eq!(rack.duck, Duck::In(k));
-        rack.update(&u0);
+        rack.update(u0.clone());
         assert_eq!(rack.duck, Duck::Out(SWAP_FADE - 1 - k));
         let last = *before.last().unwrap();
         assert!((applied(rack.duck) - last).abs() < 1e-12, "in, k {k}");
@@ -1166,7 +1167,7 @@ fn pref(key: &str) -> ParamRef {
 fn rack_cable(inst: u8, out: CvOutput, to: &str, trim: f32) -> RackCvCable {
     RackCvCable {
         from: CvSource::new(inst, out).unwrap(),
-        to: pref(to),
+        to: pref(to).into(),
         trim,
     }
 }
@@ -1187,9 +1188,9 @@ fn two_eq_settings() -> RackSettings {
 #[test]
 fn a_cable_drives_the_control_of_its_instance_only() {
     let o = CvOutput::normal(0, 0);
-    let gain1 = pref("eq.band3.gain_db");
-    let gain2 = pref("eq#2.band3.gain_db");
-    let p = gain1.param();
+    let gain1 = CvTarget::from(pref("eq.band3.gain_db"));
+    let gain2 = CvTarget::from(pref("eq#2.band3.gain_db"));
+    let p = pref("eq.band3.gain_db").param();
     // LFO #2 into EQ #2 alone: EQ #1 and the other banks stay the panel's
     let mut s = two_eq_settings();
     s.cv.plug(rack_cable(1, o, "eq#2.band3.gain_db", 0.5))
@@ -1298,7 +1299,7 @@ fn inserting_an_lfo_keeps_the_running_lfos_state() {
     let call = 100;
     for i in 0..400 {
         if i == 123 {
-            grown.update(&insert);
+            grown.update(insert.clone());
         }
         for rack in [&mut plain, &mut grown] {
             rack.process_stereo(&mut [0.1f32; 100][..call], &mut [-0.1f32; 100][..call]);
@@ -1357,7 +1358,7 @@ fn remove_takes_the_cv_cables_of_that_instance_only() {
     }
     let into = |s: &RackSettings| -> Vec<String> {
         s.cv.cables()
-            .map(|c| format!("{}>{}", c.from, c.to))
+            .map(|c| format!("{}>{}", c.from, c.to.param().unwrap()))
             .collect()
     };
     s.remove(m(K::Eq, 1)).unwrap();

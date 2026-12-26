@@ -280,7 +280,7 @@ fn run_on(e: &mut Engine, updates: &[(usize, RackSettings)], calls: usize) -> [V
     let mut out = [Vec::new(), Vec::new()];
     for call in 0..calls {
         for (_, s) in updates[1..].iter().filter(|u| u.0 == call) {
-            rack.update(&RackUpdate::new(*s).unwrap());
+            rack.update(RackUpdate::new(*s).unwrap());
         }
         e.set_direct(rack.direct());
         let mut buf = vec![0i16; 2 * N];

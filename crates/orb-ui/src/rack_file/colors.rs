@@ -3,7 +3,7 @@
 //! saves each on its cable.
 
 use eframe::egui::Color32;
-use orb_engine::master_rack::{CvSource, PortRef, RackSettings, params::ParamRef};
+use orb_engine::master_rack::{CvSource, PortRef, RackCvCable, RackSettings, params::ParamRef};
 
 /// A color a cable can be given: one set for audio and CV cables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,11 +111,17 @@ pub enum Cable {
 }
 
 impl Cable {
+    /// The CV cable `c`; none for one into a third-party module's control, which has no jack yet
+    /// (task-253).
+    pub fn cv(c: RackCvCable) -> Option<Self> {
+        Some(Cable::Cv(c.from, c.to.param()?))
+    }
+
     /// Whether the rack `s` has this cable.
     pub fn plugged(self, s: &RackSettings) -> bool {
         match self {
             Cable::Audio(from, to) => s.patch.source(to) == Some(from),
-            Cable::Cv(from, to) => s.cv.cable_from(from).is_some_and(|c| c.to == to),
+            Cable::Cv(from, to) => s.cv.cable_from(from).is_some_and(|c| c.to == to.into()),
             Cable::Fixed(_) => true,
         }
     }

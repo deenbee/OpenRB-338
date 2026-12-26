@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-12-22T00:52:26Z'
-updated_date: '2026-12-22T01:25:24Z'
+updated_date: '2026-12-26T17:40:01Z'
 labels:
   - engine
   - tests
@@ -68,4 +68,5 @@ places in 64 bits first (section 3.3).
 - [ ] #9 A 16 MiB memory.fill or memory.copy in orb_process or orb_reset runs out of fuel before it writes
 - [ ] #10 A start function that never ends fails the load, and it runs before _initialize
 - [ ] #11 A failed orb_init with a layout or message pointer outside the memory shows the number and does not panic
+- [ ] #12 Through a third-party slot of the rack, with a counting allocator on the audio thread: a wasmtime trap makes at most 4 allocator events in the faulting call and 0 in every call after it (docs/third_party_modules.md 2.4)
 <!-- AC:END -->

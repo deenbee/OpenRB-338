@@ -198,7 +198,8 @@ fn reset_settings(bank: &mut MasterRackSettings, kind: ModuleKind) {
         ModuleKind::Splitter
         | ModuleKind::MasterIn
         | ModuleKind::Machine
-        | ModuleKind::MasterOut => {}
+        | ModuleKind::MasterOut
+        | ModuleKind::Ext => {}
     }
 }
 

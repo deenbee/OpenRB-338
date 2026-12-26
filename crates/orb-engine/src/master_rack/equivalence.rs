@@ -266,6 +266,13 @@ fn to_legacy(s: &MasterRackSettings) -> old::MasterRackSettings {
     o
 }
 
+/// What [`meter_bits`] calls on both racks' meters.
+impl params::CvTarget {
+    fn key(self) -> String {
+        self.param().expect("a built-in control").key()
+    }
+}
+
 /// Every field of the meters as bits, the same list for both racks.
 macro_rules! meter_bits {
     ($m:expr) => {{
@@ -396,7 +403,7 @@ fn key_bus(start: usize, n: usize, period: usize, freq: f64) -> Vec<f32> {
 /// Both racks take `s` as the player hands settings over (copy, recalculate the filters).
 fn apply(live: &mut MasterRack, frozen: &mut old::MasterRack, s: &MasterRackSettings) {
     // the panel's settings as the player takes them: the default patch, the panel as bank 1
-    live.update(&RackUpdate::new(RackSettings::from_panel(s)).unwrap());
+    live.update(RackUpdate::new(RackSettings::from_panel(s)).unwrap());
     assert!(
         !live.swap_pending(),
         "the default patch stays: no plan change"

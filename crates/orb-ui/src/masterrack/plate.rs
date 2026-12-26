@@ -112,6 +112,8 @@ impl Plate {
                 ModuleKind::Mixer => 148.0,
                 // not movable, so never a module's plate
                 ModuleKind::MasterIn | ModuleKind::Machine | ModuleKind::MasterOut => 84.0,
+                // the UI puts none in the rack yet (task-253)
+                ModuleKind::Ext => 84.0,
             },
         }
     }
@@ -166,6 +168,7 @@ pub(super) fn kind_name(kind: ModuleKind) -> &'static str {
         // each has its own ([`module_name`])
         ModuleKind::Machine => "MACHINE",
         ModuleKind::MasterOut => MASTER_OUT,
+        ModuleKind::Ext => "MODULE",
     }
 }
 
@@ -217,6 +220,7 @@ pub(super) fn module_front(ui: &mut Ui, rack: &mut MasterRack, m: ModuleRef) -> 
         ModuleKind::Mixer => mixer_unit(ui, rack, i),
         // the fixed ones are no modules of the patch
         ModuleKind::MasterIn | ModuleKind::Machine | ModuleKind::MasterOut => false,
+        ModuleKind::Ext => false,
     }
 }
 

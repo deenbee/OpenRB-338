@@ -51,10 +51,11 @@ pub(super) fn list(rack: &MasterRack) -> Vec<Live> {
         let Some(m) = lfo.cv[from.out().index()] else {
             continue;
         };
-        let p = m.to.param();
+        let Some(to) = m.to.param() else { continue };
+        let p = to.param();
         out.push(Live {
-            key: m.to.key(),
-            addr: p.field_addr(&rack.settings.banks[usize::from(m.to.inst())]),
+            key: to.key(),
+            addr: p.field_addr(&rack.settings.banks[usize::from(to.inst())]),
             norm: m.norm.clamp(0.0, 1.0),
             effective: p.from_norm(f64::from(m.norm)) as f32,
             driver: source_name(from),

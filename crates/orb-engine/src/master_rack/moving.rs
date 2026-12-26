@@ -64,7 +64,7 @@ fn measure(
             let before = s;
             moves(call - LEAD, &mut s);
             if s != before {
-                rack.update(&RackUpdate::new(s).unwrap());
+                rack.update(RackUpdate::new(s).unwrap());
             }
         }
         let (k8, k9) = (cl.to_vec(), cr.to_vec());
@@ -594,7 +594,7 @@ fn render(
         let before = s;
         moves(i, &mut s);
         if s != before {
-            rack.update(&RackUpdate::new(s).unwrap());
+            rack.update(RackUpdate::new(s).unwrap());
         }
         rack.process_stereo(l, r);
     }
@@ -864,13 +864,16 @@ fn rack_cost() {
                     for &(id, inst) in hand {
                         id.param().set_norm(&mut s.banks[inst as usize], t);
                     }
-                    (!hand.is_empty()).then(|| Box::new(RackUpdate::new(s).unwrap()))
+                    (!hand.is_empty()).then(|| RackUpdate::new(s).unwrap())
                 })
                 .collect();
+            let mut spent = Vec::with_capacity(CALLS);
             let t0 = std::time::Instant::now();
-            for ((l, r), u) in l.chunks_mut(FRAME).zip(r.chunks_mut(FRAME)).zip(&updates) {
+            for ((l, r), u) in l.chunks_mut(FRAME).zip(r.chunks_mut(FRAME)).zip(updates) {
                 if let Some(u) = u {
                     rack.update(u);
+                    // kept, so that nothing is freed in the time measured
+                    spent.extend(std::iter::from_fn(|| rack.take_spent()));
                 }
                 rack.process_stereo(l, r);
             }
@@ -941,7 +944,7 @@ fn rack_cost() {
             let out = CvOutput::from_index(n % keys.len()).unwrap();
             let cable = RackCvCable {
                 from: CvSource::new(inst, out).unwrap(),
-                to: ParamRef::new(id, inst).unwrap(),
+                to: params::ParamRef::new(id, inst).unwrap().into(),
                 trim: 0.3,
             };
             cables.cv.plug(cable).unwrap();

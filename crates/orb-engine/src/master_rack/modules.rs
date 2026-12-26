@@ -64,7 +64,7 @@ pub struct SliceCtx<'a> {
 impl SliceCtx<'_> {
     /// The end of a delaying module: `out` holds what it makes of `inp`, delayed, unless it is
     /// out of the path. Out, `inp` passes; coming in or leaving, the two cross.
-    fn cross_path(&self, inp: &StereoBuf, out: &mut StereoBuf) {
+    pub fn cross_path(&self, inp: &StereoBuf, out: &mut StereoBuf) {
         if self.path == Path::In {
             return;
         }
@@ -102,10 +102,14 @@ pub struct ModuleAcc {
 }
 
 impl ModuleKind {
-    /// Its delay in samples while it is in the path (docs/modular_rack.md 1.5).
+    /// Its delay in samples while it is in the path (docs/modular_rack.md 1.5). 0 for
+    /// [`ModuleKind::Ext`], whose modules have their own ([`ExtShape::latency`]).
     pub fn latency(self) -> usize {
         match self {
-            ModuleKind::MasterIn | ModuleKind::MasterOut | ModuleKind::Machine => 0,
+            ModuleKind::MasterIn
+            | ModuleKind::MasterOut
+            | ModuleKind::Machine
+            | ModuleKind::Ext => 0,
             ModuleKind::Lfo => LfoModule::LATENCY,
             ModuleKind::Eq => EqModule::LATENCY,
             ModuleKind::Stereo => StereoModule::LATENCY,
@@ -122,10 +126,14 @@ impl ModuleKind {
     }
 
     /// Whether an instance with the settings `bank` is in the signal path: on, or with a CV
-    /// cable on its ON switch (`on_cabled`). The fixed kinds always are.
+    /// cable on its ON switch (`on_cabled`). The fixed kinds always are. (A third-party module is
+    /// not asked here: [`ExtRack::paths`].)
     pub fn in_path(self, bank: &MasterRackSettings, on_cabled: bool) -> bool {
         match self {
-            ModuleKind::MasterIn | ModuleKind::MasterOut | ModuleKind::Machine => true,
+            ModuleKind::MasterIn
+            | ModuleKind::MasterOut
+            | ModuleKind::Machine
+            | ModuleKind::Ext => true,
             ModuleKind::Lfo => LfoModule::in_path(bank, on_cabled),
             ModuleKind::Eq => EqModule::in_path(bank, on_cabled),
             ModuleKind::Stereo => StereoModule::in_path(bank, on_cabled),
@@ -158,8 +166,8 @@ pub trait RackModule: Default {
     /// It runs on the audio thread (a module coming in with a plan change). The default builds
     /// the module on the stack and moves it in: at most 9600 bytes (ORB-Vinyl; ORB-Rotary
     /// 5520, ORB-EQ1 4304, ORB-LIMAX 3120, the others under 0.8 KiB), about the size the fixed
-    /// chain already built there when a vinyl or rotary unit switched on. ORB-ClassComp (about 32
-    /// KiB, its key line) resets in place.
+    /// chain already built there when a vinyl or rotary unit switched on. ORB-ClassComp and the
+    /// mixer, whose lines are on the heap, reset in place.
     fn reset(&mut self) {
         *self = Self::default();
     }
@@ -1131,7 +1139,8 @@ pub struct ClassCompModule {
     sm_out: Smooth,
     on: OnFade,
     primed: bool,
-    key_line: [[f64; 2]; COMP_LINE],
+    /// [`COMP_LINE`] stereo samples, on the heap (built off the audio thread, reset in place).
+    key_line: Box<[[f64; 2]; COMP_LINE]>,
     key_pos: usize,
 }
 
@@ -1143,7 +1152,10 @@ impl Default for ClassCompModule {
             sm_out: Smooth::default(),
             on: OnFade::default(),
             primed: false,
-            key_line: [[0.0; 2]; COMP_LINE],
+            key_line: vec![[0.0; 2]; COMP_LINE]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap_or_else(|_| unreachable!()),
             key_pos: 0,
         }
     }
@@ -1158,15 +1170,17 @@ impl RackModule for ClassCompModule {
         bank.classcomp.enabled || on_cabled
     }
 
-    /// In place: the key line is 32 KiB, which the default would build on the audio thread's
-    /// stack (four times the largest other module, `RackModule::reset`).
+    /// In place: the default allocates its line, which the audio thread must not. A line that
+    /// took no sample since its last reset is clear: the rack resets every slot, used or not.
     fn reset(&mut self) {
         self.classcomp = ClassComp::default();
         self.sm_in = Smooth::default();
         self.sm_out = Smooth::default();
         self.on = OnFade::default();
+        if self.primed {
+            self.key_line.fill([0.0; 2]);
+        }
         self.primed = false;
-        self.key_line.fill([0.0; 2]);
         self.key_pos = 0;
     }
 
@@ -1493,7 +1507,7 @@ pub struct MixerModule {
     /// Per channel, the left and the right gain.
     sm: [[Smooth; 2]; MIXER_CHANNELS],
     primed: bool,
-    /// The compensation lines, input after input, [`COMP_LINE`] stereo samples each: 128 KiB,
+    /// The compensation lines, input after input, [`COMP_LINE`] stereo samples each: 512 KiB,
     /// on the heap (built off the audio thread, reset in place).
     lines: Box<[[f64; 2]]>,
     pos: usize,
@@ -1519,11 +1533,13 @@ impl RackModule for MixerModule {
         true
     }
 
-    /// In place: the default allocates its lines, which the audio thread must not.
+    /// In place, the lines only if they took a sample (as [`ClassCompModule`]'s).
     fn reset(&mut self) {
         self.sm = [[Smooth::default(); 2]; MIXER_CHANNELS];
+        if self.primed {
+            self.lines.fill([0.0; 2]);
+        }
         self.primed = false;
-        self.lines.fill([0.0; 2]);
         self.pos = 0;
     }
 

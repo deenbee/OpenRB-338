@@ -466,7 +466,7 @@ fn a_module_goes_out_by_the_column_or_remove() {
         let freq = ParamRef::from_key("eq.band3.freq").unwrap();
         let cable = RackCvCable {
             from: CvOutput::SUM.into(),
-            to: freq,
+            to: freq.into(),
             trim: 0.9,
         };
         w.rack.settings.cv.plug(cable).unwrap();
@@ -638,7 +638,7 @@ fn a_factory_preset_is_the_default_patch() {
     rack.insert_module(ModuleKind::Eq, 0);
     let cable = RackCvCable {
         from: CvSource::from_index(1).unwrap(),
-        to: param("eq#2.output_db"),
+        to: param("eq#2.output_db").into(),
         trim: 0.25,
     };
     rack.settings.cv.plug(cable).unwrap();
@@ -703,7 +703,7 @@ fn the_trims_of_every_instance_are_set_and_read() {
     let to = param("eq#3.output_db");
     let cable = RackCvCable {
         from: CvOutput::SUM.into(),
-        to,
+        to: to.into(),
         trim: -0.25,
     };
     rack.settings.cv.plug(cable).unwrap();
@@ -782,7 +782,7 @@ fn store_keeps_the_copies() {
     let (plugged, free) = (param("eq#2.output_db"), param("eq#2.band3.freq"));
     let cable = RackCvCable {
         from: CvSource::new(1, CvOutput::SUM).unwrap(),
-        to: plugged,
+        to: plugged.into(),
         trim: 0.25,
     };
     w.rack.settings.cv.plug(cable).unwrap();
@@ -829,7 +829,7 @@ fn the_second_lfos_rings_are_on_their_own_plates() {
     assert_eq!(dots(&w), [0; 4]);
     let meter = |key| {
         Some(CvMeter {
-            to: param(key),
+            to: param(key).into(),
             norm: 0.75,
         })
     };
@@ -1140,7 +1140,7 @@ fn an_arrow_moves_its_module_one_place() {
         w.rack.settings.banks[0].eq.output_db = 3.0;
         let cable = RackCvCable {
             from: CvOutput::SUM.into(),
-            to: param("eq.band3.freq"),
+            to: param("eq.band3.freq").into(),
             trim: 0.9,
         };
         w.rack.settings.cv.plug(cable).unwrap();

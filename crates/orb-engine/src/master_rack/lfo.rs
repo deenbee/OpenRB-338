@@ -14,7 +14,7 @@
 //! waveforms draw from an xorshift64* generator per LFO with a fixed seed ([`LFO_SEED`]),
 //! reset with the LFO: two renders of the same song are equal.
 
-use super::params::{CV_STEP_HYSTERESIS, ParamId, ParamRef, instance_number};
+use super::params::{CV_STEP_HYSTERESIS, CvTarget, ParamId, ParamRef, instance_number};
 use super::{MAX_COPIES, Rng, SAMPLE_RATE};
 
 /// The samples of one control block: the LFOs and the modulated controls move once per block.
@@ -272,6 +272,10 @@ pub enum PatchError {
     NoSuchPort,
     /// The audio cable would close a cycle.
     Cycle,
+    /// With every module on, some path would delay the audio by more than
+    /// [`MAX_PATH_LATENCY`](super::MAX_PATH_LATENCY) samples: the compensation lines are no
+    /// longer.
+    LatencyFull,
 }
 
 impl std::fmt::Display for PatchError {
@@ -286,6 +290,7 @@ impl std::fmt::Display for PatchError {
             PatchError::NoSuchModule => "the module is not in the rack",
             PatchError::NoSuchPort => "no such audio port",
             PatchError::Cycle => "the cable would close a loop",
+            PatchError::LatencyFull => "the modules in a row would delay the audio too much",
         })
     }
 }
@@ -449,11 +454,12 @@ impl std::fmt::Display for CvSource {
 }
 
 /// A cable of the modular rack (docs/modular_rack.md 7.3): from an output of any ORB-LFO2000
-/// instance into a control of any instance, with its trim (-1.0 to 1.0).
+/// instance into a control of any instance, or of a third-party module, with its trim (-1.0 to
+/// 1.0).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RackCvCable {
     pub from: CvSource,
-    pub to: ParamRef,
+    pub to: CvTarget,
     pub trim: f32,
 }
 
@@ -462,7 +468,7 @@ impl From<CvCable> for RackCvCable {
     fn from(c: CvCable) -> Self {
         RackCvCable {
             from: CvSource::first(c.from),
-            to: ParamRef::first(c.to),
+            to: ParamRef::first(c.to).into(),
             trim: c.trim,
         }
     }
@@ -521,7 +527,8 @@ impl RackCvPatch {
     }
 
     /// Pulls the cable out of control `to`'s input.
-    pub fn unplug_input(&mut self, to: ParamRef) -> Option<RackCvCable> {
+    pub fn unplug_input(&mut self, to: impl Into<CvTarget>) -> Option<RackCvCable> {
+        let to = to.into();
         let slot = self
             .cables
             .iter()
@@ -531,10 +538,11 @@ impl RackCvPatch {
 
     /// Sets the trim of the cable into `to` (clamped to -1..1; NaN is refused). False when
     /// there is no such cable.
-    pub fn set_trim(&mut self, to: ParamRef, trim: f32) -> bool {
+    pub fn set_trim(&mut self, to: impl Into<CvTarget>, trim: f32) -> bool {
         if trim.is_nan() {
             return false;
         }
+        let to = to.into();
         match self.cables.iter_mut().flatten().find(|c| c.to == to) {
             Some(c) => {
                 c.trim = trim.clamp(-1.0, 1.0);
@@ -550,7 +558,8 @@ impl RackCvPatch {
     }
 
     /// The cable into `to`.
-    pub fn cable_into(&self, to: ParamRef) -> Option<RackCvCable> {
+    pub fn cable_into(&self, to: impl Into<CvTarget>) -> Option<RackCvCable> {
+        let to = to.into();
         self.cables.iter().flatten().find(|c| c.to == to).copied()
     }
 

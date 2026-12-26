@@ -7,6 +7,7 @@
 use super::tests::{m, program, quiet_bank, same_bits, settings};
 use super::*;
 use crate::master_rack::CvOutput;
+use crate::master_rack::ext::ExtPaths;
 use crate::master_rack::params::ParamId;
 use crate::master_rack::{
     CvCable, KeySource, LOOKAHEAD_SAMPLES, MIXER_OFF_DB, MasterRack, MixerChannel, SongTransport,
@@ -14,6 +15,11 @@ use crate::master_rack::{
 };
 
 use ModuleKind as K;
+
+/// The timeline of a rack without third-party modules.
+fn timeline(plan: &RunPlan, s: &RackSettings, cv: &RackCvPatch) -> Timeline {
+    Timeline::new(plan, &s.banks, cv, ExtPaths::default())
+}
 
 /// Pulls every audio cable of `p` out.
 fn unplug_all(p: &mut RackPatch) {
@@ -458,7 +464,7 @@ fn a_dry_and_a_delayed_path_meet_without_a_comb() {
     for call in [1024, 7, 32, 333] {
         let mut rack = MasterRack::with_settings(s).unwrap();
         assert_eq!(rack.latency_samples(), LOOKAHEAD_SAMPLES);
-        let t = Timeline::new(rack.plan(), &s.banks, &RackCvPatch::default());
+        let t = timeline(rack.plan(), &s, &RackCvPatch::default());
         let step = rack
             .plan()
             .steps()
@@ -515,7 +521,7 @@ fn the_key_is_in_time_at_every_classcomp_on_parallel_paths() {
     bank.classcomp.solo = true;
     let s = settings(p, bank);
     let mut rack = MasterRack::with_settings(s).unwrap();
-    let t = Timeline::new(rack.plan(), &s.banks, &RackCvPatch::default());
+    let t = timeline(rack.plan(), &s, &RackCvPatch::default());
     let at_step = |mr| {
         rack.plan()
             .steps()
@@ -588,12 +594,12 @@ fn the_worked_example_of_the_design() {
         assert_eq!(t.delay[step(mx)], [0, d_in2, 0, 0]);
         assert_eq!(t.latency, 256);
     };
-    check(&Timeline::new(&plan, &s.banks, &RackCvPatch::default()), 88);
+    check(&timeline(&plan, &s, &RackCvPatch::default()), 88);
     assert_eq!(MasterRack::with_settings(s).unwrap().latency_samples(), 256);
     // ORB-LIMAX #1 off on the panel: out of the path, the other path waits less
     let mut off = s;
     off.banks[0].limiter.enabled = false;
-    let t = Timeline::new(&plan, &off.banks, &RackCvPatch::default());
+    let t = timeline(&plan, &off, &RackCvPatch::default());
     assert_eq!(t.delay[step(mx)], [0, 192 - 40, 0, 0]);
     // ...but driven by a CV cable it stays in the path: `d(Mixer, in2)` stays 88 (5.3)
     let mut cv = RackCvPatch::default();
@@ -603,7 +609,7 @@ fn the_worked_example_of_the_design() {
         trim: 0.5,
     })
     .unwrap();
-    check(&Timeline::new(&plan, &off.banks, &cv), 88);
+    check(&timeline(&plan, &off, &cv), 88);
 
     // the export: the live render moved earlier by exactly the latency
     s.banks[1].limiter.boost_db = 3.0;
@@ -727,7 +733,7 @@ fn a_reorder_leaves_the_audio_as_it_was() {
 
         let mut live = MasterRack::with_settings(s).unwrap();
         let (mut ll, mut lr) = run(&mut live, head, 333);
-        live.update(&update);
+        live.update(update);
         assert!(!live.swap_pending(), "no duck");
         let (tl, tr) = run(&mut live, tail, 333);
         ll.extend(tl);

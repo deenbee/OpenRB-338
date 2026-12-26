@@ -204,7 +204,7 @@ fn the_outputs_of_every_instance_and_their_keys() {
 /// The rack's cables: one per output of each instance and one per control of each instance.
 #[test]
 fn the_rack_patch_takes_one_cable_per_output_and_input_of_every_instance() {
-    let r = |key: &str| ParamRef::from_key(key).unwrap();
+    let r = |key: &str| CvTarget::from(ParamRef::from_key(key).unwrap());
     let s = |inst, out| CvSource::new(inst, out).unwrap();
     let c = |from, to, trim| RackCvCable { from, to, trim };
     let o = CvOutput::normal(0, 0);
@@ -250,7 +250,7 @@ fn the_rack_patch_takes_one_cable_per_output_and_input_of_every_instance() {
         p.unplug_output(s(3, CvOutput::SUM)).map(|c| c.to),
         Some(r("lfo.lfo1.rate_hz"))
     );
-    p.retain(|c| c.to.inst() != 1);
+    p.retain(|c| c.to.param().is_none_or(|to| to.inst() != 1));
     assert!(p.is_empty());
     // the panel's cables are #1's
     let mut panel = CvPatch::default();
@@ -263,7 +263,7 @@ fn the_rack_patch_takes_one_cable_per_output_and_input_of_every_instance() {
         })
         .unwrap();
     let rack = RackCvPatch::from_panel(&panel);
-    let want = c(CvSource::first(CvOutput::SUM), ParamRef::first(gain), 0.25);
+    let want = c(CvSource::first(CvOutput::SUM), gain.into(), 0.25);
     assert_eq!(rack.cables().copied().collect::<Vec<_>>(), [want]);
     assert_eq!(rack.cable_from(CvOutput::SUM.into()), Some(want));
 }

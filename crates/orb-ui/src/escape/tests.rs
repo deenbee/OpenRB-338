@@ -304,7 +304,7 @@ fn escape_leaves_a_plugged_cable_picked_up_where_it_was() {
     let mut h = rack_from_behind();
     let cable = RackCvCable {
         from: CvOutput::SUM.into(),
-        to: ParamRef::from_key("eq.band3.freq").unwrap(),
+        to: ParamRef::from_key("eq.band3.freq").unwrap().into(),
         trim: 0.9,
     };
     h.app.master_rack.settings.cv.plug(cable).unwrap();

@@ -3622,6 +3622,7 @@ mod tests {
             let out = |i| Jack::Out(source(i));
             let inp = |k| Jack::In(ParamRef::from_key(k).unwrap());
             let at = |rack: &MasterRack, j| screen_pos(&ctx, rack, j);
+            let key_of = |c: orb_engine::master_rack::RackCvCable| c.to.param().unwrap().key();
             // create: LFO 1 OUT 1 into EQ band 3 freq
             let (a, b) = (at(&rack, out(0)), at(&rack, inp("eq.band3.freq")));
             assert!(
@@ -3630,7 +3631,7 @@ mod tests {
             );
             let c = rack.settings.cv.cable_from(source(0));
             let c = c.expect("plugged");
-            assert_eq!(c.to.key(), "eq.band3.freq", "zoom {zoom}");
+            assert_eq!(key_of(c), "eq.band3.freq", "zoom {zoom}");
             assert_eq!(c.trim, 0.5, "zoom {zoom}");
             // create the other way: from the limiter's ceiling to the sum
             let (a, b) = (at(&rack, inp("limiter.ceiling_db")), at(&rack, out(16)));
@@ -3650,12 +3651,12 @@ mod tests {
             );
             assert!(drag(&ctx, &mut rack, a, b));
             let c = rack.settings.cv.cable_from(source(0));
-            assert_eq!(c.unwrap().to.key(), "eq.band4.gain_db");
+            assert_eq!(key_of(c.unwrap()), "eq.band4.gain_db");
             // move the output end: LFO 1 OUT 1 to LFO 2 INV 2
             let (a, b) = (at(&rack, out(0)), at(&rack, out(13)));
             assert!(drag(&ctx, &mut rack, a, b));
             let c = rack.settings.cv.cable_from(source(13));
-            assert_eq!(c.unwrap().to.key(), "eq.band4.gain_db");
+            assert_eq!(key_of(c.unwrap()), "eq.band4.gain_db");
             // remove: the sum's end dropped on an empty spot of the plate
             let a = at(&rack, out(16));
             let nowhere = a + vec2(0.0, -60.0);
@@ -3801,26 +3802,23 @@ mod tests {
             assert_eq!(rack.settings.patch, want, "zoom {zoom}");
             // what the player gets: the plan runs both paths into the mixer
             let update = RackUpdate::new(rack.settings).expect("a valid patch");
-            let step_of = |m| update.plan.steps().iter().find(|s| s.module == m).copied();
+            let plan = *update.plan();
+            let step_of = |m| plan.steps().iter().find(|s| s.module == m).copied();
             let mixer = step_of(mix).expect("the mixer runs");
             assert!(mixer.inputs[0].is_some() && mixer.inputs[1].is_some());
             assert!(mixer.inputs[2].is_none() && mixer.inputs[3].is_none());
             let mut eng = orb_engine::master_rack::MasterRack::new();
-            eng.update(&update);
+            eng.update(update);
             // switched off, STEREO and ORB-EQ1 (its SUB CLEAN too, task-235) pass their input
             // through
             let mut s = rack.settings;
             s.banks[0].sub_clean.enabled = false;
             s.banks[0].eq.enabled = false;
             s.banks[0].stereo.enabled = false;
-            eng.update(&RackUpdate::new(s).unwrap());
+            eng.update(RackUpdate::new(s).unwrap());
             let (mut l, mut r) = (vec![0.25f32; 4096], vec![-0.125f32; 4096]);
             eng.process_stereo(&mut l, &mut r);
-            assert_eq!(
-                *eng.plan(),
-                update.plan,
-                "the engine runs the patch made by hand"
-            );
+            assert_eq!(*eng.plan(), plan, "the engine runs the patch made by hand");
             assert!(l.iter().all(|&x| x == 0.5), "zoom {zoom}: {:?}", &l[..4]);
             assert!(r.iter().all(|&x| x == -0.25), "zoom {zoom}: {:?}", &r[..4]);
             // saved with the song and loaded again
@@ -4347,7 +4345,10 @@ mod tests {
         out.textures_delta.clear();
         // a cable from a copy into a copy's control: the knob of its own instance
         let eq2 = orb_engine::master_rack::params::ParamRef::from_key("eq#2.output_db").unwrap();
-        rack.meters.modules.lfo[2].cv[0] = Some(CvMeter { to: eq2, norm: 0.5 });
+        rack.meters.modules.lfo[2].cv[0] = Some(CvMeter {
+            to: eq2.into(),
+            norm: 0.5,
+        });
         let l = live::list(&rack);
         assert_eq!(l.len(), 3);
         assert_eq!(l[2].key, "eq#2.output_db");

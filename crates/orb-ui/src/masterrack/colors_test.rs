@@ -186,14 +186,14 @@ fn curves(shapes: &[ClippedShape], color: egui::Color32) -> usize {
 fn cv_cable() -> RackCvCable {
     RackCvCable {
         from: CvSource::first(CvOutput::SUM),
-        to: ParamRef::from_key("eq.band3.freq").unwrap(),
+        to: ParamRef::from_key("eq.band3.freq").unwrap().into(),
         trim: 0.5,
     }
 }
 
 fn cv() -> Cable {
     let c = cv_cable();
-    Cable::Cv(c.from, c.to)
+    Cable::Cv(c.from, c.to.param().unwrap())
 }
 
 fn eq() -> ModuleRef {
@@ -420,7 +420,7 @@ fn the_color_stays_with_its_cable() {
     let c = cv_cable();
     let b4 = ParamRef::from_key("eq.band4.gain_db").unwrap();
     let mut s = rack.settings;
-    let g = super::patch::grab(&s, Jack::In(c.to));
+    let g = super::patch::grab(&s, Jack::In(c.to.param().unwrap()));
     assert!(rack.cv.drop(&mut s, g, Some(Jack::In(b4))));
     assert_eq!(rack.cv.chosen.get(Cable::Cv(c.from, b4)), green);
     let other = CvSource::from_index(0).unwrap();

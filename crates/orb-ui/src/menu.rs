@@ -2103,7 +2103,7 @@ mod rack_tests {
         s.banks[0].mixer.ch[0].level_db = -6.0;
         let cable = RackCvCable {
             from: CvSource::from_key("lfo#2.lfo1.out1").unwrap(),
-            to: key("eq#2.band3.gain_db"),
+            to: key("eq#2.band3.gain_db").into(),
             trim: 0.75,
         };
         s.cv.plug(cable).unwrap();

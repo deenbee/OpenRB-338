@@ -165,9 +165,11 @@ El estado vive en **un arreglo fijo por tipo** dentro del rack, `eq: [EqModule; 
 qué `(tipo, instancia)` corre en cada paso, y el rack despacha con un `match` sobre
 `ModuleKind` que llama al método del arreglo de ese tipo. Por qué:
 
-- **Sin `dyn`.** Un `Box<dyn RackModule>` por módulo reserva memoria al insertar; un arreglo
-  de objetos `dyn` preasignados necesita igual un tipo concreto por hueco. El `match` sobre 13
-  tipos por trozo de 32 muestras cuesta lo mismo que una llamada indirecta y deja al compilador
+- **Sin `dyn`** (los tipos del programa; desde task-250 hay además 24 huecos para módulos de
+  terceros, que sí son `Box<dyn ExtModule>`, hechos fuera del hilo de audio: sección 14 y
+  `docs/third_party_modules.md` 2.1). Un `Box<dyn RackModule>` por módulo reserva memoria al
+  insertar; un arreglo de objetos `dyn` preasignados necesita igual un tipo concreto por hueco.
+  El `match` sobre 13 tipos por trozo de 32 muestras cuesta lo mismo que una llamada indirecta y deja al compilador
   ver el bucle por muestra de cada módulo (como hoy, todo en línea).
 - **Sin un `enum` de estados.** Un `enum ModuleState { Vinyl(Vinyl), .. }` en 24 huecos haría
   cada hueco tan grande como el mayor (`Vinyl`, unos 9 KiB: 8 KiB de sus dos búferes de
@@ -359,6 +361,9 @@ audio antes del compresor (`key_line`, `key_delay` = vinilo + rotativo). En el r
 ## 3. El modelo del *patch*
 
 ### 3.1 Estructuras [D]
+
+Los huecos y los tipos ya no son solo los fijos de abajo: task-250 agrega a `RackPatch` y a
+`RackSettings` los de los módulos de terceros (sección 14).
 
 ```rust
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -601,10 +606,13 @@ al final. Si un cable de CV maneja el ON de ORB-LIMAX #1, al apagarlo `d(Mixer, 
 ### 5.6 Tamaño de las líneas [D]
 
 El camino más largo posible es 4 × (192 + 40 + 64) = 1184 muestras (cuatro vinilos, cuatro
-rotativos y cuatro limitadores en serie). Las líneas de compensación tienen `COMP_LINE = 2048`
-muestras (potencia de 2, sobra para un trozo), en f64 estéreo: 32 KiB cada una. Hay una por
-entrada de Mixer (4 × 4 = 16) y una de llave por ClassComp (4, reemplaza `KEY_LINE = 256`):
-20 líneas, 640 KiB, reservadas al crear el rack.
+rotativos y cuatro limitadores en serie) sin módulos de terceros, y 8000 con ellos
+(`MAX_PATH_LATENCY`; un *patch* que pasa de ahí se rechaza con `PatchError::LatencyFull`,
+`docs/third_party_modules.md` 2.5). Las líneas de compensación tienen `COMP_LINE = 8192`
+muestras (2048 hasta task-250; potencia de 2, sobra para un trozo), en f64 estéreo: 128 KiB cada
+una. Hay una por entrada de Mixer (4 × 4 = 16) y una de llave por ClassComp (4, reemplaza
+`KEY_LINE = 256`): 20 líneas, 2,5 MiB, reservadas al crear el rack. Un reset limpia solo las que
+se usaron.
 
 ## 6. Tiempo real: el plan y el cambio de *patch*
 
@@ -632,8 +640,8 @@ pub struct RunPlan {
     steps: [Step; MAX_STEPS],   // MAX_STEPS = 24 + MASTER IN + METERS + MASTER OUT
     len: u8,
     lfos: [ModuleRef; MAX_COPIES], lfo_len: u8,
-    occupied: u64,              // bit por hueco (tipo, instancia): quién está en el rack
-}
+    occupied: u128,             // bit por hueco (tipo, instancia): quién está en el rack
+}   // u64 hasta task-250, que también agrega qué módulo de terceros hay en cada hueco
 #[derive(Clone, Copy, PartialEq)]
 struct Step {
     module: ModuleRef,
@@ -642,7 +650,8 @@ struct Step {
     out_base: u8,               // su primer búfer de salida
 }
 
-pub struct RackUpdate { pub settings: RackSettings, pub plan: RunPlan }
+// desde task-250 no es `Copy`, lleva también las instancias que entran y sus campos son privados
+pub struct RackUpdate { settings: RackSettings, plan: RunPlan, ext: ExtSlots }
 // orb-player: Command::MasterRack(Box<RackUpdate>), Garbage::MasterRack(Box<RackUpdate>)
 ```
 
@@ -688,6 +697,8 @@ pub struct RackUpdate { pub settings: RackSettings, pub plan: RunPlan }
   o en el paso 4): mientras hay un `next`, `Audio::call` deja libre un hueco más en la cola de
   basura (deja de sacar comandos con menos de `GARBAGE_PER_COMMAND + 1` libres). Un comando que
   reemplaza a `next` tira el anterior en el acto, con la reserva de su propio comando.
+  (task-204 no guardaba la caja, sección 11; task-250 sí, dentro del rack, y la devuelve por
+  `MasterRack::take_spent`. El hueco de más está en `GARBAGE_PER_COMMAND`, que es 4.)
 - **Sin cerrojos ni atómicos nuevos:** la entrega es la cola `rtrb` de hoy.
 
 ### 6.4 El estado sobrevive [D]
@@ -701,7 +712,7 @@ resetea cuando vuelva a usarse.
 
 Todo se reserva al crear el rack (`MasterRack::new`, en `Player::new`, en el hilo de la UI):
 los 4 huecos de cada uno de los 13 tipos (menos de 100 KiB, la mayor parte vinilo y rotativo), las
-20 líneas de compensación (640 KiB, 5.6) y los búferes de los trozos (`StereoBuf` de 512 B,
+20 líneas de compensación (2,5 MiB, 5.6) y los búferes de los trozos (`StereoBuf` de 512 B,
 uno por salida de cada paso: menos de 64, 32 KiB). `Audio` guarda el rack en una caja, y los
 arreglos grandes se crean directamente en el heap (`vec![..].into_boxed_slice()` y
 `try_into`): hoy `MasterRack::default()` arma el valor en la pila, y con un rack de este
@@ -714,7 +725,11 @@ resto, **524 288 B** son las 16 líneas de compensación de los cuatro Mixer (4 
 12) y unos **984 612 B** lo que ya reservaba `Player::new` con la parte 1 (task-204: los huecos,
 las líneas de llave de ORB-ClassComp, los búferes y lo de antes del rack modular). Así que el
 total pasa de 1 MB, que era la estimación de este diseño antes de medir; el límite del test
-`a_song_reserves_one_pool` es 4 reservas + 1 600 000 B, con margen sobre lo medido.
+`a_song_reserves_one_pool` era 4 reservas + 1 600 000 B, con margen sobre lo medido.
+
+**Desde task-250** (2026-12-26): 6 750 988 B, **3 550 988 B** sin las reservas de eventos, de los
+que 2 621 440 B son las 20 líneas de 8192 muestras. El límite del test es 4 reservas +
+3 700 000 B. La memoria de un módulo de terceros viene con él y no está en esa cuenta.
 
 ### 6.6 El test `no_alloc` [U la regla (sin reserva en el hilo de audio); D cómo se prueba]
 
@@ -779,7 +794,8 @@ instancia) no cuesta nada más que su tamaño (unos cientos de bytes por banco).
   `apply_cv(&banks[inst], id, ...)` y `Param::set(&mut eff.banks[inst], v)` por cable.
 
 **Implementado (task-205,** `master_rack/lfo.rs`**,** `master_rack.rs`**).** Diferencias y
-precisiones:
+precisiones (desde task-250 el destino, `RackCvCable::to` y `CvMeter::to`, es un `CvTarget`: un
+`ParamRef` o un control de un módulo de terceros, `docs/third_party_modules.md` 5.1):
 
 - **El `CvPatch` del panel no cambia; el rack tiene uno nuevo.** `CvPatch` y `CvCable` (17
   huecos, salidas de ORB-LFO2000 #1 hacia controles #1) siguen siendo lo que edita orb-ui y
@@ -1126,7 +1142,8 @@ nombradas):
   (task-213 lo hizo: 15 tipos, `MAX_INPUTS` = 4, sección 12).
 - **`PatchError::NoSuchModule`** se agrega para mover o quitar un módulo que no está.
   `insert` y `move_to` recortan la posición al largo del rack.
-- **`next` dentro del rack, sin caja guardada.** `Audio::apply` llama
+- **`next` dentro del rack, sin caja guardada** (hasta task-250, que la guarda: 6.3).
+  `Audio::apply` llama
   `MasterRack::update(&RackUpdate)` y tira la caja en el acto (la reserva de basura de su
   propio comando; no hace falta el hueco extra de 6.3). El rack copia la actualización en
   `next: Option<RackUpdate>` (un valor fijo, sin reservar) y la regla "el último gana" es la
@@ -1165,8 +1182,8 @@ nombradas):
 - **Sin líneas de compensación de caminos paralelos**: en un *patch* en serie cada entrada
   tiene un solo camino, así que no hacen falta. Se reservan solo las líneas de llave de cada
   ORB-ClassComp, de `COMP_LINE` = 2048 (`KEY_LINE` de task-203 era más corta; 4 × (vinilo +
-  rotativo + limitador) < 2048). Las líneas de 5.6 y la latencia de caminos paralelos son de
-  task-213 (sección 12).
+  rotativo + limitador) < 2048); 8192 y en el heap desde task-250. Las líneas de
+  5.6 y la latencia de caminos paralelos son de task-213 (sección 12).
 - **Los bancos de las instancias #2 a #4** se usan tal como vienen; quitar una instancia no
   resetea su banco (lo decide la UI, task-207).
 - **Medidores**: `MasterRackMeters::modules` (`ModuleMeters`) lleva por instancia la reducción
@@ -1192,7 +1209,8 @@ lista congelada en `master_rack/params/tests.rs` y `no_alloc` de orb-player.
   antes de `MasterOut` en el `enum`: `ModuleKind::COUNT` = 15, `NODES` = 60 (cabe en el `u64`
   de `RunPlan::occupied`), `MOVABLE` tiene 13 tipos. `MAX_INPUTS` = 4 (las del Mixer) y
   `MAX_BUFS` = 3 + 24 + 4 = 31 (las tres salidas de MASTER IN, una por movible y la segunda de
-  cada Splitter). `SPLITTER_OUT_A` = 0 y `SPLITTER_OUT_B` = 1.
+  cada Splitter). `SPLITTER_OUT_A` = 0 y `SPLITTER_OUT_B` = 1. Desde task-250, con los 24 huecos
+  de terceros, `NODES` = 84 (`u128`) y `MAX_BUFS` = 3 + 24 × 2 = 51.
 - Auto-ruteo (4) por los puertos principales, sin casos aparte: `out_a` del Splitter e `in1`
   del Mixer. Quitar un Mixer cura `X → Y` desde lo que alimenta `in1` hacia lo que alimenta su
   salida y suelta `in2`..`in4`; quitar un Splitter cura desde su `in` hacia lo que alimenta
@@ -1218,9 +1236,10 @@ lista congelada en `master_rack/params/tests.rs` y `no_alloc` de orb-player.
   caminos paralelos es el máximo de sus entradas; `latency_samples` sigue siendo
   `L_in(MASTER OUT)` y la exportación la compensa sin cambios. 5.3 vale igual: un módulo con
   cable de CV en su ON sigue en el camino, así que `d` no cambia al conmutarlo.
-- **Líneas** (5.6): cada Mixer tiene cuatro líneas de `COMP_LINE` = 2048 muestras estéreo f64
-  (128 KiB por Mixer, 512 KiB los cuatro), una sola posición de escritura, escritas en cada
-  muestra con cable o sin él; la entrada `c` lee `(pos + COMP_LINE − d_c) % COMP_LINE` (con
+- **Líneas** (5.6; las medidas de este punto son las de task-213, desde task-250 son de 8192
+  muestras, cuatro veces más): cada Mixer tiene cuatro líneas de `COMP_LINE` = 2048 muestras
+  estéreo f64 (128 KiB por Mixer, 512 KiB los cuatro), una sola posición de escritura,
+  escritas en cada muestra con cable o sin él; la entrada `c` lee `(pos + COMP_LINE − d_c) % COMP_LINE` (con
   `d = 0`, la muestra recién escrita). Con las cuatro líneas de llave de ORB-ClassComp (32 KiB
   cada una) son las 20 líneas y los 640 KiB de 5.6. Lo que reserva el rack en total está medido
   en 6.5 (1 508 900 B fuera de las reservas de eventos, 524 288 B de ellos las líneas del Mixer).
@@ -1309,8 +1328,8 @@ se oye por ningún lado. El tooltip de su luz lo dice.
 ### 13.2 El patch
 
 - Los cuatro nodos están siempre: no se mueven, copian ni quitan (`PatchError::Fixed`), no cuentan
-  entre los 24 y no están en la columna. `ModuleKind::COUNT` sigue en 15 y `NODES` en 60: `Machine`
-  usa las cuatro instancias de un tipo.
+  entre los 24 y no están en la columna. `ModuleKind::COUNT` sigue en 15 y `NODES` en 60 (84 desde
+  task-250): `Machine` usa las cuatro instancias de un tipo.
 - **Vienen sin cable** [U] en el rack por defecto, New, los presets y los `.rbr` de antes. El
   auto-ruteo (4) empieza en MASTER IN y nunca las usa: insertar, mover y quitar no las conecta.
 - **Quitar un módulo que alimenta una máquina** la devuelve a la mezcla. El caso aparte es quitar
@@ -1374,3 +1393,20 @@ con las cuatro, 34 µs más, el 0,15 % de los 23,2 ms de la llamada.
 **Tests**: `crates/orb-engine/tests/machines.rs` (salidas, silencio con las cuatro, nunca dos veces
 ni ausente, cola del delay, clics, export), `master_rack/patch/routing_tests.rs` (el patch),
 `no_alloc` de orb-player, `crates/orb-ui/src/masterrack/machine_test.rs` (las placas en la app).
+
+## 14. Módulos de terceros en el motor (task-250)
+
+El motor acepta módulos que no conoce al compilar. El modelo está en `docs/third_party_modules.md`
+2.1 a 2.5 y 5.1; el código, en `master_rack/ext.rs`. Lo que cambia de lo dicho arriba:
+
+- `ModuleKind::Ext`, fuera de `COUNT`, `ALL` y `MOVABLE`: 24 huecos más, y cada uno cuenta entre los
+  24 movibles. El *patch* guarda qué módulo hay en cada hueco, su número de copia (hasta 4 del
+  mismo), sus puertos y su latencia.
+- Insertar, mover, quitar y enchufar siguen las reglas de 3 y 4. Un módulo sin entradas es una
+  fuente: al insertarlo no se abre ningún cable.
+- La latencia y las líneas de 5 valen igual, con las cifras de 5.6. Un módulo con varias entradas
+  las alinea en líneas propias, como el Mixer.
+- Sin módulos de terceros el audio es el mismo, bit por bit.
+
+**Tests**: `master_rack/ext/tests.rs`, `crates/orb-engine/tests/ext_no_alloc.rs` y `no_alloc` de
+orb-player.

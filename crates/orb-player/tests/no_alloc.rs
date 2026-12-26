@@ -10,7 +10,7 @@
 //! a stopped song, over a playing one (pending) and switched to by Play, the Master Rack active
 //! while playing (task-203: every unit on, CV cables, new settings twice; task-204: patch
 //! changes, insert, move, remove and hand cables, and a plan change with settings after it in
-//! one drain), through the direct 44.1
+//! one drain; task-250: third-party modules, in a test of their own), through the direct 44.1
 //! kHz path and the resampled one, with stereo, mono and six-channel devices. The callback's songs
 //! play the drum machines, the 303s and every effect (the corpus song `full_mix`).
 //!
@@ -29,12 +29,12 @@ mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{kit, manifest, samples, send, song, tables};
 use orb_engine::master_rack::params::ParamId;
 use orb_engine::master_rack::{
-    CvCable, CvOutput, CvPatch, MASTER_IN_KEY909, MIXER_OFF_DB, MasterRackSettings, ModuleKind,
+    CvCable, CvOutput, CvPatch, ExtFault, ExtId, ExtInfo, ExtIo, ExtModule, ExtSettings, ExtShape,
+    ExtSlot, ExtSlots, ExtStatus, MASTER_IN_KEY909, MIXER_OFF_DB, MasterRackSettings, ModuleKind,
     ModuleRef, RackSettings, RackUpdate, SPLITTER_OUT_B,
 };
 use orb_engine::samples::Sample;
@@ -44,15 +44,15 @@ use orb_player::{Audio, CALL_FRAMES, Command, Player, Preview};
 
 struct Counting;
 
-static EVENTS: AtomicUsize = AtomicUsize::new(0);
-
+// per thread: the tests of this binary run beside each other
 thread_local! {
     static ARMED: Cell<bool> = const { Cell::new(false) };
+    static EVENTS: Cell<usize> = const { Cell::new(0) };
 }
 
 fn note() {
     if ARMED.try_with(|a| a.get()).unwrap_or(false) {
-        EVENTS.fetch_add(1, Ordering::Relaxed);
+        let _ = EVENTS.try_with(|e| e.set(e.get() + 1));
     }
 }
 
@@ -80,11 +80,11 @@ static A: Counting = Counting;
 
 /// Runs `f` armed and returns the allocator events it caused.
 fn armed(f: impl FnOnce()) -> usize {
-    let before = EVENTS.load(Ordering::Relaxed);
+    let before = EVENTS.get();
     ARMED.with(|a| a.set(true));
     f();
     ARMED.with(|a| a.set(false));
-    EVENTS.load(Ordering::Relaxed) - before
+    EVENTS.get() - before
 }
 
 /// The counter works: an allocation made armed is counted.
@@ -268,7 +268,7 @@ fn the_callback_does_not_allocate() {
     rack.cables.unplug_input(param("limiter.enabled"));
     set(&mut rack, "vinyl.wow", 0.9);
     let update = RackUpdate::new(RackSettings::from_panel(&rack)).unwrap();
-    send(&mut p, Command::MasterRack(Box::new(update)));
+    send(&mut p, Command::MasterRack(update));
     events += render(&mut a, &mut buf, 20);
     // patch changes while playing (task-204): each swaps the plan with a duck, the modules
     // that stay keep their state, those that come in start in slots reserved up front
@@ -498,6 +498,116 @@ fn the_callback_does_not_allocate() {
     let mut u = vec![0u16; 4000];
     let n = armed(|| mono.fill(&mut u[..]));
     assert_eq!(n, 0, "the mono callback allocated or freed {n} times");
+}
+
+/// A third-party module: its input, until it fails after `left` more calls. It counts its drops,
+/// which must all be on the UI's side.
+struct Through {
+    left: usize,
+    dropped: std::rc::Weak<Cell<usize>>,
+}
+
+// the test runs both sides on one thread
+unsafe impl Send for Through {}
+
+impl Drop for Through {
+    fn drop(&mut self) {
+        assert!(!ARMED.get(), "an instance freed in the callback");
+        if let Some(n) = self.dropped.upgrade() {
+            n.set(n.get() + 1);
+        }
+    }
+}
+
+impl ExtModule for Through {
+    fn reset(&mut self) -> Result<(), ExtFault> {
+        Ok(())
+    }
+
+    fn controls(&mut self, _values: &[f64], _changed: u64) -> Result<(), ExtFault> {
+        Ok(())
+    }
+
+    fn process(&mut self, io: &mut ExtIo) -> Result<(), ExtFault> {
+        self.left = self.left.checked_sub(1).ok_or(ExtFault::Trap)?;
+        io.outputs[0] = *io.inputs[0];
+        Ok(())
+    }
+}
+
+/// Third-party modules through the player's queues (task-250): in, playing, moving, failing,
+/// POWER, a song change over an update that waits, and out, with nothing allocated or freed in
+/// the callback and every instance back on this side.
+#[test]
+fn third_party_modules_come_and_go_without_an_allocation() {
+    let m = manifest();
+    let mix = song(&m["diag"]["full_mix"]);
+    let (mut p, mut a) = Player::new(tables(), Some(samples()));
+    let mut buf = vec![0i16; 2 * CALL_FRAMES];
+    assert!(p.load(&mix, Some(samples())).is_ok());
+    send(&mut p, Command::Play);
+    let mut events = render(&mut a, &mut buf, 10);
+    let dropped = std::rc::Rc::new(Cell::new(0));
+    let shape = ExtShape::new(ExtId(0), 1, 1, 64).unwrap();
+    let info = ExtInfo {
+        shape,
+        controls: Vec::new(),
+        meters: Vec::new(),
+    };
+    let bring = |slot: u8, left| {
+        let module = Through {
+            left,
+            dropped: std::rc::Rc::downgrade(&dropped),
+        };
+        let mut set = ExtSlots::default();
+        set[slot as usize] = Some(ExtSlot::new(&info, Box::new(module)).unwrap());
+        set
+    };
+    let with = |s, set| Command::MasterRack(RackUpdate::with_ext(s, set).unwrap());
+    let mut s = RackSettings {
+        active: true,
+        ..RackSettings::default()
+    };
+    let panel = ExtSettings::new(true, &[]);
+    let x = s.insert_ext(shape, panel, 1).unwrap().module;
+    send(&mut p, with(s, bring(x.inst, usize::MAX)));
+    events += render(&mut a, &mut buf, 5);
+    let status = |p: &mut Player| p.snapshot().master_rack_meters.modules.ext[x.inst as usize];
+    assert_eq!(status(&mut p).status, ExtStatus::Ready);
+    assert!(p.snapshot().master_rack_meters.output_peak_l > 0.0);
+    s.move_to(x, 4).unwrap();
+    assert!(p.set_rack(s).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    // a new instance of it, which fails while it plays
+    send(&mut p, with(s, bring(x.inst, 50)));
+    events += render(&mut a, &mut buf, 5);
+    assert!(matches!(status(&mut p).status, ExtStatus::Stopped(_)));
+    assert!(p.snapshot().master_rack_meters.output_peak_l > 0.0);
+    p.collect_garbage();
+    assert_eq!(dropped.get(), 1, "the first one came back");
+    for on in [false, true] {
+        s.active = on;
+        assert!(p.set_rack(s).is_ok());
+        events += render(&mut a, &mut buf, 5);
+    }
+    // two updates and a song in one drain: Play switches songs and takes in the last update
+    assert!(p.load(&mix, Some(samples())).is_ok());
+    events += render(&mut a, &mut buf, 1);
+    assert!(p.snapshot().pending);
+    send(&mut p, with(s, bring(x.inst, usize::MAX)));
+    send(&mut p, with(s, bring(x.inst, usize::MAX)));
+    send(&mut p, Command::Play);
+    events += render(&mut a, &mut buf, 5);
+    assert!(!p.snapshot().pending);
+    assert!(p.set_rack(s).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    assert_eq!(status(&mut p).status, ExtStatus::Ready);
+    s.remove(x).unwrap();
+    assert!(p.set_rack(s).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    p.collect_garbage();
+    assert_eq!(dropped.get(), 4, "all of them came back");
+    assert_eq!(events, 0, "the callback allocated or freed {events} times");
 }
 
 /// No lock type in the code the callback runs: the player's sources and the engine's.

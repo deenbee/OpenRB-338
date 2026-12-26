@@ -305,8 +305,9 @@ pub fn to_text_colored(
         }
     }
     if let Some(mut cv) = cables_to_value(&settings.cv) {
-        let cables = settings.cv.cables();
-        add_colors(&mut cv, cables.map(|c| colors.get(Cable::Cv(c.from, c.to))));
+        // the cables `cables_to_value` writes, in its order
+        let cables = settings.cv.cables().filter_map(|&c| Cable::cv(c));
+        add_colors(&mut cv, cables.map(|c| colors.get(c)));
         w.0.insert("cv".into(), cv);
     }
     let trims = trims.clone().with_cables(&settings.cv);
@@ -392,10 +393,11 @@ pub(crate) fn from_text_report(text: &str) -> Result<(MasterRackSettings, CableR
     bank.active = true;
     bank.cables = CvPatch::default();
     for c in rack.cv.cables() {
-        if c.from.inst() == 0 && c.to.inst() == 0 {
+        let Some(to) = c.to.param() else { continue };
+        if c.from.inst() == 0 && to.inst() == 0 {
             let _ = bank.cables.plug(CvCable {
                 from: c.from.out(),
-                to: c.to.id(),
+                to: to.id(),
                 trim: c.trim,
             });
         }
@@ -888,16 +890,18 @@ fn lfo_from_table(
     Ok(unit)
 }
 
-/// The `[[cv]]` array of the cables, or none when there are none.
+/// The `[[cv]]` array of the cables, or none when there are none. (The files know no third-party
+/// module yet, task-252: a cable into one is not written.)
 pub fn cables_to_value(patch: &RackCvPatch) -> Option<Value> {
     let cables: Vec<Value> = patch
         .cables()
-        .map(|c| {
+        .filter_map(|c| {
+            let to = c.to.param()?;
             let mut w = Writer(Table::new());
             w.0.insert("from".into(), Value::String(c.from.key()));
-            w.0.insert("to".into(), Value::String(c.to.key()));
+            w.0.insert("to".into(), Value::String(to.key()));
             w.num("trim", c.trim);
-            Value::Table(w.0)
+            Some(Value::Table(w.0))
         })
         .collect();
     (!cables.is_empty()).then_some(Value::Array(cables))
@@ -937,7 +941,7 @@ pub fn cables_from_value(
         let clamped = trim.clamp(-1.0, 1.0);
         let cable = RackCvCable {
             from,
-            to,
+            to: to.into(),
             trim: clamped,
         };
         if patch.plug(cable).is_err() {
@@ -995,7 +999,9 @@ impl RackCvTrims {
     /// The trims with each plugged cable's trim on its input: a cable's trim is its input's.
     pub fn with_cables(mut self, patch: &RackCvPatch) -> Self {
         for c in patch.cables() {
-            self.set(c.to, c.trim);
+            if let Some(to) = c.to.param() {
+                self.set(to, c.trim);
+            }
         }
         self
     }
@@ -1532,7 +1538,7 @@ mod tests {
         trims.set(id("limiter.ceiling_db"), -1.0);
         s.cv.plug(RackCvCable {
             from: CvSource::from_key("lfo2.inv1").unwrap(),
-            to: id("vinyl.wow"),
+            to: id("vinyl.wow").into(),
             trim: -0.5,
         })
         .unwrap();
@@ -1806,7 +1812,7 @@ mod tests {
             ("lfo#2.sum", "mixer.ch2.pan", 1.0),
         ] {
             let from = CvSource::from_key(from).unwrap();
-            let to = key(to);
+            let to = key(to).into();
             s.cv.plug(RackCvCable { from, to, trim }).unwrap();
         }
         let mut trims = RackCvTrims::default();

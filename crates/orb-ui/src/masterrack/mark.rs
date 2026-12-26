@@ -152,6 +152,8 @@ mod tests {
             banks: _,
             patch: _,
             cv: _,
+            // the UI puts no third-party module in the rack yet (task-251, 252)
+            ext: _,
         } = settings;
         // the trims and the chosen colors are saved; the rest is the cable in the hand
         let _ = (patching.trims, patching.chosen);

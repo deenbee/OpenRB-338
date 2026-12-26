@@ -1884,7 +1884,7 @@ fn a_cable_moves_the_eq_band_gain_within_the_trim_span() {
     for (cl, cr) in l.chunks_mut(LFO_BLOCK).zip(r.chunks_mut(LFO_BLOCK)) {
         rack.process_stereo(cl, cr);
         let m = rack.meters.cv[0].unwrap();
-        assert_eq!(m.to, ParamRef::first(pid("eq.band3.gain_db")));
+        assert_eq!(m.to, pid("eq.band3.gain_db").into());
         norms.push(m.norm);
     }
     let lo = norms.iter().copied().fold(1.0f32, f32::min);
@@ -2044,13 +2044,14 @@ fn the_meters_carry_the_lfos_and_the_modulated_controls() {
             14 => {
                 // -1 * 50 % of 27 dB from 0 dB: -13.5 dB, 10.5 dB above the bottom
                 let c = slot.unwrap();
-                assert_eq!(c.to.id(), pid("input.trim_db"));
+                assert_eq!(c.to, pid("input.trim_db").into());
                 assert!((c.norm - 10.5 / 27.0).abs() < 1e-6, "{}", c.norm);
             }
             16 => {
                 // the sum toggles AUTO release on (the knob then reads 200 ms)
                 let c = slot.unwrap();
-                assert_eq!((c.to.id(), c.norm), (pid("compressor.release_auto"), 1.0));
+                assert_eq!(c.to, pid("compressor.release_auto").into());
+                assert_eq!(c.norm, 1.0);
             }
             _ => assert_eq!(*slot, None, "{i}"),
         }

@@ -26,7 +26,8 @@ of 2.3, the folder of 6.1 and the limits of 6.4. The rest is for orb's own devel
   data is kept, and the user is told.
 - Out of scope: native libraries, source-only modules, a module store, downloads.
 
-**The code today** (main 50e7053), what this design starts from:
+**The code before task-250** (main 50e7053), what this design starts from. Section 2 says what the
+engine does since:
 
 | What | Where |
 |---|---|
@@ -232,6 +233,10 @@ in memory and keeps the result until the app closes:
 
 ## 2. The audio thread
 
+Sections 2.1 to 2.5 are in the engine since task-250: `crates/orb-engine/src/master_rack/ext.rs`,
+with `patch.rs`, `params.rs` and `master_rack.rs`. What needs wasmtime (the fuel, the threads'
+set-up) is task-249's and task-251's.
+
 ### 2.1 Slots and the trait [D]
 
 orb-engine declares what a module looks like to the rack; orb-modules implements it over wasmtime.
@@ -239,20 +244,40 @@ orb-engine declares what a module looks like to the rack; orb-modules implements
 ```rust
 /// A prepared third-party module instance: memory reserved, `orb_init` done.
 pub trait ExtModule: Send {
-    /// Runs `frames` (1..=SLICE) from `ins` into `outs`. Never allocates, locks or panics.
-    fn process(&mut self, io: &mut ExtIo) -> Result<(), ExtFault>;
     fn reset(&mut self) -> Result<(), ExtFault>;
+    /// One value per control, with the CV cables in it; bit k of `changed` is control k.
+    fn controls(&mut self, values: &[f64], changed: u64) -> Result<(), ExtFault>;
+    /// Runs `io.frames` (1..=SLICE) from `io.inputs` into `io.outputs`.
+    fn process(&mut self, io: &mut ExtIo) -> Result<(), ExtFault>;
 }
 ```
+
+No method allocates, frees, locks or panics. The rack calls `reset`, then `controls` with every bit
+set, then `process`, with `controls` before it only when a value changed (once per slice at most).
+
+| Type | What it holds |
+|---|---|
+| `ExtIo` | `frames`, `inputs: &[&StereoBuf]`, `outputs: &mut [StereoBuf]` (silent before the call), `meters: &mut [f64]`, `transport: ExtTransport { playing, tempo, ticks }` (beats per minute; 192 ticks per beat) |
+| `ExtShape` | what the patch needs: the module's `ExtId` (an index into the registry the app loaded), its inputs (0 to 4), outputs (1 or 2) and latency. `ExtShape::new` returns none past a limit |
+| `ExtInfo` | the shape, a `ControlSpec` per control (5.1) and an `ExtHold` (`Max`, `Last`) per meter |
+| `ExtSlot` | an instance ready to run: `ExtSlot::new(&info, module)` makes, off the audio thread, every buffer it needs |
+| `ExtFault` | `Trap`, `OutOfFuel`, `Returned(i32)`, `NotFinite`. It is `Copy` and has no text: the host passes a module's message to the UI on its own way |
 
 - **Dynamic dispatch, for these modules only.** The built-in kinds keep their `match` and arrays.
 - **Third-party slots.** The rack has `EXT_SLOTS` = 24 slots, one per movable place, each an
   `Option<Box<ExtSlot>>` (the instance, its input lines of 2.5, its dry line, its state). A
-  module in the rack is `ModuleKind::Ext` with its slot number, so `ModuleRef` stays `Copy`.
-  Nodes go from 56 to 80, and `RunPlan::occupied` from `u64` to `u128`.
-- **The settings stay `Copy`**: `RackSettings` gets `ext: [Option<ExtSettings>; 24]`, each with a
-  handle of the module's description (an index into the registry the app loaded), the copy number,
-  `active` and up to 64 control values. That is about 13 KB more per copy of the settings.
+  module in the rack is `ModuleKind::Ext` with its slot number as `inst`, so `ModuleRef` stays
+  `Copy`. `ModuleKind::COUNT`, `ALL` and `MOVABLE` are the built-in kinds only. Nodes go from 60
+  (15 kinds x 4) to 84, `RunPlan::occupied` from `u64` to `u128`, and a plan's buffers from 31 to
+  51 (MASTER IN's 3 and 2 per movable module).
+- **Which module is in a slot, and which copy of it, is in the patch**: `RackPatch::ext(slot)`
+  gives an `ExtPlace { shape, copy }`. So the patch knows the ports and the latency for its checks,
+  and a plan with another module in the same slot is another plan. `RackPatch::insert_ext` takes
+  the lowest free slot and the lowest free copy number of that module (four at most);
+  `place_ext(shape, copy)` is for files. A module without inputs is a source: inserting it opens no
+  cable, and its output only goes into a free input below it.
+- **The settings stay `Copy`**: `RackSettings` gets `ext: [Option<ExtSettings>; 24]`, each with
+  `active` and 64 control values. `RackSettings` goes from 4,436 to 17,320 bytes.
 
 ### 2.2 Who does what
 
@@ -262,14 +287,30 @@ pub trait ExtModule: Send {
 | UI | send the prepared instances with the settings and the plan; free what comes back |
 | Audio | `orb_reset`, `orb_controls`, `orb_process`; nothing else |
 
-- **Coming in.** `RackUpdate` carries `ext: [Option<Box<ExtSlot>>; 24]` for the slots that enter
-  and stops being `Copy`. The rack keeps the box of the pending update until the swap, as
-  `docs/modular_rack.md` 6.3 first designed it, and swaps the slots by pointer. The box goes
-  back through the garbage queue with the instances that left, so the audio thread frees nothing.
-  `Audio::call` keeps one more garbage place free while an update waits.
+- **Coming in.** `RackUpdate::with_ext(settings, slots)` takes `ExtSlots`,
+  `[Option<Box<ExtSlot>>; 24]`, for the slots that enter or start again with a new instance, and
+  returns the update in its box; it refuses an instance of another module than the patch has there.
+  `RackUpdate::new(settings)` brings none: the instances in the rack go on. An update is sent as
+  before, but `MasterRack::update` now takes the box. The rack keeps it until the swap, as
+  `docs/modular_rack.md` 6.3 first designed it, and swaps the slots by pointer.
+- **An instance is sent once.** An update that replaces a waiting one takes over its instances, if
+  their modules are still in the patch.
+- **Going out.** `MasterRack::take_spent()` gives back the used boxes, each with the instances that
+  left (`RackUpdate::into_ext`). The caller's part: ask until it returns none, after each `update`
+  (two at most), after a call that processes and after a reset (one each), and free the boxes on
+  another thread. The rack never frees one. It keeps those nobody asks for, however many, in a
+  list through the boxes themselves, and they are freed with the rack. The player puts them in its
+  garbage queue; `GARBAGE_PER_COMMAND` is 4 now, one of them for the update that a command leaves
+  waiting.
+- **A slot without an instance** (missing, or not compiled yet) passes its main input with no
+  latency. Its status in the meters is `ExtStatus::Absent`.
+- **Without the player**: `MasterRack::with_ext`, and `process_interleaved_f32_ext` and `_i16_ext`
+  for an export, which return the audio and each slot's last `ExtMeter`.
 - **Once per thread**: wasmtime prepares some state on a thread's first call. The audio thread
   runs `Engine::tls_eager_initialize()` in its first callback, before any module.
-- `no_alloc.rs` gets a real module in the rack: entering, playing, moving, leaving.
+- `no_alloc.rs` has a module written in Rust in the rack: entering, playing, moving, failing, POWER,
+  a song change, leaving (and orb-engine's `ext_no_alloc.rs` every kind of stop). task-251 adds a
+  real one.
 
 ### 2.3 The time budget: fuel, and a clock for the whole rack [D]
 
@@ -325,9 +366,9 @@ honest delay line, so the clock is watched too. And even cheap instructions add 
 the full budget of additions need about 3.5 ms per block.
 
 **The overload guard** watches the third-party modules of one rack together. It runs only when the
-rack has a clock: a function that returns nanoseconds, which the player gives it. orb-engine has
-none of its own, and an export gives none. The rule, with all times in whole
-nanoseconds:
+rack has a clock: a function that returns nanoseconds (`RackClock`), which the player gives it with
+`MasterRack::set_clock`. orb-engine has none of its own, and an export gives none. The rule, with
+all times in whole nanoseconds:
 
 ```
 CAP   = 100_000_000                       // the most one module call counts
@@ -390,52 +431,69 @@ Three examples, with slices of 32 frames and a clock that moves only inside `orb
 - Epochs are not used: checked after each call, the guard overshoots by one call at most, and epochs
   would need a thread that ticks.
 
-The plate also shows the module's share of the call's time (**LOAD**, in percent).
+The plate also shows the module's share of the call's time (**LOAD**, in percent): `ExtMeter::load`,
+1.0 for all the time the call's audio lasts, and none without a clock.
 
 ### 2.4 Faults [D]
 
 There are two kinds of **fault**:
 
 - **Its own**: a trap (a bad memory access, `unreachable`, a division by zero, a stack overflow), an
-  exhausted budget of fuel, a negative return from `orb_process`, or a sample that is not finite.
+  exhausted budget of fuel, a negative return from `orb_process`, `orb_controls` or `orb_reset`, or
+  a sample that is not finite. A sample beyond the largest 32-bit float (3.4e38) counts as not
+  finite: it would become infinite in a module after it.
 - **A guard stop**: the overload guard of 2.3 took the module out. The module did nothing wrong, and
   its last output is good.
 
 What follows is the same for both, except where it says otherwise:
 
 1. The slice in which its own fault happens is replaced whole by the **dry signal**: the module's
-   main input, delayed by the module's latency. After a guard stop the dry signal starts where 2.3
-   says.
+   aligned main input (2.5), delayed by the module's latency. After a guard stop the
+   dry signal starts where 2.3 says.
 2. The module is not called again. It passes the dry signal with the same delay, so the rack's
    timeline does not move. Its other outputs are silent.
-3. The state goes out with the meters (`ModuleMeters`). The plate shows `FAULT` with the reason and
-   a **RESTART** button, and the status bar says it once: `Tape Delay stopped: it ran too long`.
+3. The state goes out with the meters (`ModuleMeters::ext`, by slot): `ExtStatus::Stopped` with the
+   reason, `ExtReason::Fault(ExtFault)` or `ExtReason::Guard`, and the song's position. The plate
+   shows `FAULT` with the reason and a **RESTART** button, and the status bar says it once: `Tape
+   Delay stopped: it ran too long`.
 4. RESTART makes a new instance on the worker and sends it as an update. In the player nothing
    restarts alone: not when the rack is reset, nor when the module is switched off and on. An
    export makes its own fresh instances (section 10).
 
 - **The step.** Going from the module's output to the dry signal is a jump. The rack fades it over
-  64 frames from the last output sample of each channel, which it keeps.
+  64 frames from the last output sample of each channel, which it keeps, with the curve of a plan
+  change's duck. A module that fails before its first sample is dry at once.
 - **Allocations.** Processing allocates nothing. A trap makes wasmtime allocate its error value
   (3 allocator events measured with these settings; the faulting call took 1 to 13 us). This
   happens at most once per instance and is the one exception to the rule, like the error text of
   the output's error callback. The value is freed on the UI thread with the instance. A guard stop
   allocates nothing.
-  `no_alloc.rs` asserts the exception: at most 4 events in the faulting call, 0 after it.
+  The rack's own part is tested: with modules in Rust, a fault makes 0 events (`ext_no_alloc.rs`,
+  `no_alloc.rs`). The test of the exception, at most 4 events in the faulting call and 0 after it,
+  needs wasmtime and comes with the host (task-249).
 
 ### 2.5 Latency and several inputs [D]
 
 - The latency of a module is a constant of its manifest, 0 to 4096 frames. It counts in the path as
   a built-in module's does (`docs/modular_rack.md` 5).
-- `COMP_LINE` goes from 2048 to 8192 frames. The mixer's 16 lines and ORB-ClassComp's 4 grow
-  from 640 KB to 2.5 MB. A patch in which some path could add up to more than 8,000 frames, with
-  every module on, is refused with the new `PatchError::LatencyFull`.
+- `COMP_LINE` goes from 2048 to 8192 frames. The mixers' 16 lines and ORB-ClassComp's 4 grow
+  from 640 KiB to 2.5 MiB. A patch in which some path could add up to more than 8,000 frames
+  (`MAX_PATH_LATENCY`), with every module on, is refused with the new `PatchError::LatencyFull`,
+  whether an insert, a move or a cable would make it; nothing changes then. The built-in modules
+  alone reach 1,184 at most.
 - A module with more than one input gets each input on a compensation line, as the mixer does, so
   they arrive in time with each other. The lines are in the slot, made off the audio thread.
 - **ON/OFF.** Every module has a switch `active`, drawn by orb. Off, the module is out of the path:
-  no call, no latency, output equal to its main input bit for bit. Switched on again it is reset
+  no call and no latency of its own. Its main output is its **aligned** main input bit for bit:
+  with one input, the input as it comes; with several, the main input on its compensation line,
+  so as late as the latest of the module's inputs. Switched on again it is reset
   first. With a CV cable on `active` the module stays in the path while the cable has it off: it
   is not called, and the dry signal goes through the same delay (`docs/modular_rack.md` 5.3).
+- **Coming back on** in the middle of the audio, a module that was reset has nothing in its delay
+  yet. The dry signal goes on for as many frames as the module's latency, and then fades to the
+  module over 64. A module that comes into the rack plays at once: the duck covers it.
+- The module starts again (`reset`) when it is switched on, when POWER is, and when the rack is
+  reset for another song; one that stopped does not.
 
 ### 2.6 Denormals [D]
 
@@ -443,7 +501,8 @@ WebAssembly always computes denormals exactly, whatever the host thread's mode, 
 thread sets none. A filter that decays into denormals can get slower: with the EQ fed a signal of
 1e-310, the slowest 1 % of the blocks took 14 us or more in wasmtime [10.5-15.2], against 7.7 us
 with normal audio (the median did not rise). The module avoids them; the SDK has `flush(x)` and
-filters that use it, and `orb module check` times a decaying tail (9.3).
+filters that use it, and `orb module check` times a decaying tail (9.3). The rack puts a 0 in place
+of each denormal sample a module puts out, so it does not slow the modules after it.
 
 ## 3. The ABI, version 1.0
 
@@ -742,9 +801,10 @@ published, as the built-in keys are.
 
 **`[[input]]`** (0 to 4) and **`[[output]]`** (1 to 2): `key`, and `label` (1 to 12 characters,
 printed at the jack). The first input and the first output are the **main** ones: auto-routing
-cables them (`docs/modular_rack.md` 4), and with the module off the main input goes to the main
-output. A sidechain is an input like any other: the user cables MASTER IN's 808 or 909 key output
-to it, and orb keeps it in time. A module without inputs is a source; off, it is silent.
+cables them (`docs/modular_rack.md` 4), and with the module off the main input, aligned with the
+others (2.5), goes to the main output. A sidechain is an input like any other: the user cables
+MASTER IN's 808 or 909 key output to it, and orb keeps it in time. A module without
+inputs is a source; off, it is silent.
 
 The four fixed machine modules (303 A, 303 B, 808, 909; `docs/modular_rack.md` 13) are orb's own and
 no third-party module can be or replace one. Their outputs go into any module's input like another
@@ -973,9 +1033,11 @@ underscore, so every built-in unit added from now on has a key **with** one (`or
 frozen list (`FROZEN_KEYS`, `keys_never_change`) does not change. The word `sub-clean` is reserved
 only to avoid confusion with version 3's `sub_clean`.
 
-Third-party controls are not rows of `PARAMS`, which is static. A CV cable's target becomes
-`CvTarget`: a `ParamRef`, or a slot and a control number. `to_norm`, `from_norm` and `apply_cv`
-move to a plain description of a control (range, curve, kind) that both use.
+Third-party controls are not rows of `PARAMS`, which is static. A CV cable's target
+(`RackCvCable::to`) is a `CvTarget`: a `ParamRef`, or an `ExtParam` with a slot and
+`ExtControl::Active` or `Nth(k)`. `to_norm`, `from_norm` and `apply_cv` are in `ControlSpec`, a plain
+description of a control (range, curve, kind) that both use. The engine knows no keys of these
+modules: the files translate them (5.2).
 
 ### 5.2 `.rbr` version 5 [D]
 
@@ -1047,7 +1109,8 @@ save is in its controls: ABI 1 has no other state.
 ### 5.4 A missing module [D]
 
 - It keeps its place, its plate, its cables and its number. It passes the main input to the main
-  output; its other outputs are silent.
+  output as it comes, without aligning it with the other inputs: the compensation lines belong to
+  the instance. Its other outputs are silent.
 - **It adds no latency**, like a module switched off (2.5), whatever the real module has. The `.rbr`
   therefore does not store the latency: it always comes from the installed manifest. (A module that
   faults while it plays does keep its delay, so the timeline does not jump: 2.4.)
@@ -1447,8 +1510,8 @@ use, study, change and share, not about the price.
   signed build.
 - The budgets and the slow loops of 2.3 come from one processor. task-247 repeats them on each
   target.
-- The overload guard is a design. Its 200 ms and 100 ms are judgment, like the limits of 2.5 and
-  6.4.
+- The overload guard ran only with a test clock and modules in Rust (task-250), not in real time
+  with a slow module. Its 200 ms and 100 ms are judgment, like the limits of 2.5 and 6.4.
 - The SDK, the commands, the panel rules and `.rbr` version 5 are designs: only the ABI and the
   manifest of the example were run.
 

@@ -111,8 +111,10 @@ pub const COMMANDS: usize = 1024;
 /// boxes, and the callback takes a command only when that many slots are free, so nothing is
 /// ever dropped in the callback; a UI that does not collect stalls its commands, not the audio.
 pub const GARBAGE: usize = 64;
-/// The boxes one command can hand back: a load replaces the pending song and the current one.
-pub const GARBAGE_PER_COMMAND: usize = 2;
+/// The boxes one command can hand back: a load replaces the pending song and the current one and
+/// ends the Master Rack's update that waits for its duck; one more, which the update a command
+/// leaves waiting takes when a later call takes it in.
+pub const GARBAGE_PER_COMMAND: usize = 4;
 
 /// Why [`Player::load`] did not queue a song.
 // `Queue` gives the command back by value (see `Command`)
@@ -259,7 +261,8 @@ pub enum Command {
     /// Updates the Master Rack: its settings and the plan compiled from their patch, together
     /// ([`MasterRack::update`], docs/modular_rack.md 6.2). Boxed: inline they made every slot
     /// of the command queue as large as the whole rack's settings. The box goes back through
-    /// the garbage queue.
+    /// the garbage queue once the rack has taken it, with the third-party instances that left
+    /// (docs/third_party_modules.md 2.2).
     MasterRack(Box<RackUpdate>),
 }
 
@@ -630,7 +633,7 @@ impl Player {
     /// rack's output for a moment; a settings change does not.
     pub fn set_rack(&mut self, settings: RackSettings) -> Result<(), Command> {
         let update = RackUpdate::new(settings).expect("a RackPatch is valid by construction");
-        self.send(Command::MasterRack(Box::new(update)))
+        self.send(Command::MasterRack(update))
     }
 
     /// Queues a command (after dropping what the callback handed back). A full queue returns
@@ -767,6 +770,8 @@ impl Audio {
                 key,
                 machines,
             );
+            // the update that waited, if this call took it: the slot of its command
+            self.throw_spent();
             // ReBirth's master meters over the rack's output, before its int16 rounding as the
             // engine's take the master bus before its conversion (so an over shows full scale);
             // the 1024-frame calls leave no partial block, so no sample is ever dropped
@@ -818,6 +823,13 @@ impl Audio {
         if let Err(rtrb::PushError::Full(g)) = self.garbage.push(g) {
             // unreachable; leak rather than free memory in the callback
             std::mem::forget(g);
+        }
+    }
+
+    /// The updates the Master Rack is done with.
+    fn throw_spent(&mut self) {
+        while let Some(u) = self.master_rack.take_spent() {
+            self.throw(Garbage::MasterRack(u));
         }
     }
 
@@ -943,10 +955,10 @@ impl Audio {
                 self.throw(Garbage::TrackEvents(events));
             }
             Command::MasterRack(update) => {
-                // copied in: the last update wins, a plan change waits in the rack for its duck
-                // (docs/modular_rack.md 6.3), and the box goes back at once
-                self.master_rack.update(&update);
-                self.throw(Garbage::MasterRack(update));
+                // the last update wins, and a plan change waits in the rack for its duck
+                // (docs/modular_rack.md 6.3)
+                self.master_rack.update(update);
+                self.throw_spent();
             }
         }
     }
@@ -984,6 +996,7 @@ impl Audio {
         self.throw(Garbage::Engine(old));
         // a plan change waiting for its duck is taken by the reset
         self.master_rack.reset();
+        self.throw_spent();
         self.master_rack.settings.active = false;
         self.master_meters = MasterMeters::of(&self.current.frame.state);
         self.generation += 1;

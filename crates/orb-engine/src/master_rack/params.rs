@@ -140,6 +140,131 @@ pub enum Curve {
     ClassCompRatio,
 }
 
+/// What a control is, without where its value lives: its kind, its range in its own unit and
+/// its curve. A built-in control ([`Param::spec`]) and a third-party one ([`ExtInfo`]) share
+/// it, so a knob and a CV cable move both alike.
+///
+/// [`ExtInfo`]: super::ExtInfo
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ControlSpec {
+    pub kind: Kind,
+    pub min: f64,
+    pub max: f64,
+    pub curve: Curve,
+}
+
+impl ControlSpec {
+    /// An on/off switch: 0.0 or 1.0.
+    pub const SWITCH: ControlSpec = ControlSpec {
+        kind: Kind::Switch,
+        min: 0.0,
+        max: 1.0,
+        curve: Curve::Linear,
+    };
+
+    /// Whether the range can be used: finite (its size and, on a logarithmic curve, its ratio
+    /// too), `min` below `max`, above 0 for a logarithmic curve; a switch from 0 to 1, a stepped
+    /// control from 0 to its last step.
+    pub fn is_valid(&self) -> bool {
+        let range = self.min < self.max && (self.max - self.min).is_finite();
+        let curve =
+            self.curve == Curve::Linear || (self.min > 0.0 && (self.max / self.min).is_finite());
+        let kind = match self.kind {
+            Kind::Continuous => true,
+            Kind::Switch => (self.min, self.max) == (0.0, 1.0),
+            Kind::Stepped { steps } => {
+                steps >= 2 && (self.min, self.max) == (0.0, f64::from(steps - 1))
+            }
+        };
+        range && curve && kind
+    }
+
+    /// `value` as the control holds it: clamped to the range, a switch 0 or 1 (on from 0.5), a
+    /// stepped control its nearest step. NaN is `min`, for a built-in control's spec as well;
+    /// [`Param::set`], the way every built-in control is written, does not get here with a NaN
+    /// and leaves the control as it was.
+    pub fn snap(&self, value: f64) -> f64 {
+        if value.is_nan() {
+            return self.min;
+        }
+        let v = value.clamp(self.min, self.max);
+        match self.kind {
+            Kind::Continuous => v,
+            Kind::Switch => f64::from(u8::from(v >= 0.5)),
+            Kind::Stepped { .. } => v.round(),
+        }
+    }
+
+    /// The 0..1 position of `value` (clamped to the range) on the control's curve.
+    pub fn to_norm(&self, value: f64) -> f64 {
+        let (lo, hi) = (self.min, self.max);
+        if value.is_nan() {
+            return 0.0;
+        }
+        let v = value.clamp(lo, hi);
+        let t = match self.curve {
+            Curve::Linear => (v - lo) / (hi - lo),
+            Curve::Log => (v / lo).ln() / (hi / lo).ln(),
+            Curve::ClassCompRatio => ratio_to_t(v),
+        };
+        t.clamp(0.0, 1.0)
+    }
+
+    /// The value at the 0..1 position `t` (clamped) of the control's curve: `min` and `max`
+    /// exactly at the ends.
+    pub fn from_norm(&self, t: f64) -> f64 {
+        let (lo, hi) = (self.min, self.max);
+        if t.is_nan() || t <= 0.0 {
+            return lo;
+        }
+        if t >= 1.0 {
+            return hi;
+        }
+        let v = match self.curve {
+            Curve::Linear => lo + t * (hi - lo),
+            Curve::Log => lo * (hi / lo).powf(t),
+            Curve::ClassCompRatio => t_to_ratio(t),
+        };
+        v.clamp(lo, hi)
+    }
+
+    /// The control's value with a CV input: `knob` is the front panel's position, `cv` the
+    /// signal (-1.0 to 1.0) and `trim` the input's trim knob (-1.0 to 1.0: -100 % to +100 %);
+    /// both are clamped and NaN reads 0. The result is in the control's unit (task-191's rule):
+    /// - continuous: the front position plus `cv * trim` of the whole range on the control's curve,
+    ///   clamped to the range;
+    /// - switch: the front position, inverted while `cv * trim` is above [`CV_SWITCH_ON`] until it
+    ///   falls below [`CV_SWITCH_OFF`];
+    /// - stepped: the continuous rule in steps, the step held until the position is
+    ///   [`CV_STEP_HYSTERESIS`] past the middle to the next one.
+    pub fn apply_cv(&self, knob: f64, cv: f64, trim: f64, hold: &mut CvHold) -> f64 {
+        let unit = |x: f64| if x.is_nan() { 0.0 } else { x.clamp(-1.0, 1.0) };
+        let u = unit(cv) * unit(trim);
+        match self.kind {
+            Kind::Continuous => self.from_norm(self.to_norm(knob) + u),
+            Kind::Switch => {
+                if hold.toggled {
+                    hold.toggled = u >= CV_SWITCH_OFF;
+                } else {
+                    hold.toggled = u > CV_SWITCH_ON;
+                }
+                let on = knob >= 0.5;
+                f64::from(u8::from(on != hold.toggled))
+            }
+            Kind::Stepped { steps } => {
+                let n = f64::from(steps.saturating_sub(1));
+                let x = (self.to_norm(knob) + u).clamp(0.0, 1.0) * n;
+                let step = match hold.step {
+                    Some(h) if (x - f64::from(h)).abs() <= 0.5 + CV_STEP_HYSTERESIS => h,
+                    _ => x.round() as u8,
+                };
+                hold.step = Some(step);
+                f64::from(step)
+            }
+        }
+    }
+}
+
 /// ORB-ClassComp's RATIO knob marks: the ratio and the knob position it is printed at.
 pub const CLASSCOMP_RATIO_MARKS: [(f64, f64); 5] = [
     (1.0, 0.0),
@@ -235,12 +360,7 @@ impl Param {
         if value.is_nan() {
             return;
         }
-        let v = value.clamp(self.min, self.max);
-        let v = match self.kind {
-            Kind::Continuous => v,
-            Kind::Switch => f64::from(u8::from(v >= 0.5)),
-            Kind::Stepped { .. } => v.round(),
-        };
+        let v = self.spec().snap(value);
         match self.access {
             Access::F32(_, set) => *set(settings) = v as f32,
             Access::Bool(_, set) => *set(settings) = v >= 0.5,
@@ -248,37 +368,25 @@ impl Param {
         }
     }
 
+    /// Its kind, range and curve, as a third-party control has them too.
+    pub fn spec(&self) -> ControlSpec {
+        ControlSpec {
+            kind: self.kind,
+            min: self.min,
+            max: self.max,
+            curve: self.curve,
+        }
+    }
+
     /// The 0..1 position of `value` (clamped to the range) on the control's curve.
     pub fn to_norm(&self, value: f64) -> f64 {
-        let (lo, hi) = (self.min, self.max);
-        if value.is_nan() {
-            return 0.0;
-        }
-        let v = value.clamp(lo, hi);
-        let t = match self.curve {
-            Curve::Linear => (v - lo) / (hi - lo),
-            Curve::Log => (v / lo).ln() / (hi / lo).ln(),
-            Curve::ClassCompRatio => ratio_to_t(v),
-        };
-        t.clamp(0.0, 1.0)
+        self.spec().to_norm(value)
     }
 
     /// The value at the 0..1 position `t` (clamped) of the control's curve: `min` and `max`
     /// exactly at the ends.
     pub fn from_norm(&self, t: f64) -> f64 {
-        let (lo, hi) = (self.min, self.max);
-        if t.is_nan() || t <= 0.0 {
-            return lo;
-        }
-        if t >= 1.0 {
-            return hi;
-        }
-        let v = match self.curve {
-            Curve::Linear => lo + t * (hi - lo),
-            Curve::Log => lo * (hi / lo).powf(t),
-            Curve::ClassCompRatio => t_to_ratio(t),
-        };
-        v.clamp(lo, hi)
+        self.spec().from_norm(t)
     }
 
     /// The control's 0..1 position in `settings`.
@@ -465,43 +573,75 @@ impl CvHold {
     }
 }
 
-/// The value of control `id` with a CV input: `cv` is the signal (-1.0 to 1.0), `trim` the
-/// input's trim knob (-1.0 to 1.0: -100 % to +100 %), `settings` holds the front panel's
-/// position; both are clamped and NaN reads 0. Returns the value in the control's units, for
-/// [`Param::set`] on the settings the audio uses (task-191's rule):
-/// - continuous: the front position plus `cv * trim` of the whole range on the control's curve,
-///   clamped to the range;
-/// - switch: the front position, inverted while `cv * trim` is above [`CV_SWITCH_ON`] until it
-///   falls below [`CV_SWITCH_OFF`];
-/// - stepped: the continuous rule in steps, the step held until the position is
-///   [`CV_STEP_HYSTERESIS`] past the middle to the next one.
+/// The value of control `id` with a CV input ([`ControlSpec::apply_cv`]): `settings` holds the
+/// front panel's position. Returns the value in the control's units, for [`Param::set`] on the
+/// settings the audio uses.
 pub fn apply_cv(settings: &Settings, id: ParamId, cv: f64, trim: f64, hold: &mut CvHold) -> f64 {
-    let unit = |x: f64| if x.is_nan() { 0.0 } else { x.clamp(-1.0, 1.0) };
-    let u = unit(cv) * unit(trim);
     let p = id.param();
-    let knob = p.get(settings);
-    match p.kind {
-        Kind::Continuous => p.from_norm(p.to_norm(knob) + u),
-        Kind::Switch => {
-            if hold.toggled {
-                hold.toggled = u >= CV_SWITCH_OFF;
-            } else {
-                hold.toggled = u > CV_SWITCH_ON;
-            }
-            let on = knob >= 0.5;
-            f64::from(u8::from(on != hold.toggled))
-        }
-        Kind::Stepped { steps } => {
-            let n = f64::from(steps.saturating_sub(1));
-            let x = (p.to_norm(knob) + u).clamp(0.0, 1.0) * n;
-            let step = match hold.step {
-                Some(h) if (x - f64::from(h)).abs() <= 0.5 + CV_STEP_HYSTERESIS => h,
-                _ => x.round() as u8,
-            };
-            hold.step = Some(step);
-            f64::from(step)
+    p.spec().apply_cv(p.get(settings), cv, trim, hold)
+}
+
+/// The control a CV cable goes into: a built-in one, or one of a third-party module. Like a
+/// [`ParamRef`] it is valid in this build only, and an [`ExtParam`] in this rack only: files
+/// store the keys (docs/third_party_modules.md 5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CvTarget {
+    Param(ParamRef),
+    Ext(ExtParam),
+}
+
+impl CvTarget {
+    /// The built-in control, if it is one.
+    pub fn param(self) -> Option<ParamRef> {
+        match self {
+            CvTarget::Param(p) => Some(p),
+            CvTarget::Ext(_) => None,
         }
     }
+
+    /// The third-party control, if it is one.
+    pub fn ext(self) -> Option<ExtParam> {
+        match self {
+            CvTarget::Param(_) => None,
+            CvTarget::Ext(p) => Some(p),
+        }
+    }
+}
+
+impl From<ParamRef> for CvTarget {
+    fn from(p: ParamRef) -> Self {
+        CvTarget::Param(p)
+    }
+}
+
+impl From<ParamId> for CvTarget {
+    /// Instance #1's.
+    fn from(id: ParamId) -> Self {
+        ParamRef::first(id).into()
+    }
+}
+
+impl From<ExtParam> for CvTarget {
+    fn from(p: ExtParam) -> Self {
+        CvTarget::Ext(p)
+    }
+}
+
+/// A control of the third-party module in a slot of the rack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ExtParam {
+    /// The slot: `ModuleRef::inst` of its module.
+    pub slot: u8,
+    pub control: ExtControl,
+}
+
+/// Which control of a third-party module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExtControl {
+    /// Its ON switch, which every module has and none sees.
+    Active,
+    /// The control at this place of its list (`ExtInfo::controls`).
+    Nth(u8),
 }
 
 fn ratio_to_t(ratio: f64) -> f64 {
