@@ -1,0 +1,24 @@
+# The benchmark of docs/third_party_modules.md 1 and 2.3 (task-247). A workspace of its own, so
+# that orb's Cargo.toml and Cargo.lock stay as they are. Run with run.sh.
+[workspace]
+resolver = "3"
+members = ["dsp", "guest", "common", "native", "host", "rack", "slow"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+# The LTS branch; the newest 48.0.x on 2026-12-26.
+[workspace.dependencies.wasmtime]
+version = "=48.0.12"
+default-features = false
+features = ["runtime", "std", "cranelift"]
+
+# The dist profile of orb's Cargo.toml.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = true

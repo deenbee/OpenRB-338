@@ -1,0 +1,63 @@
+# The benchmark of the WebAssembly runtime (tools/wasm_bench, task-247) on the six targets, on
+# the runners of release.yml. By hand only. Read-only token, no secret; no tag, package or
+# release is touched. Each job writes its figures to the run's summary page and uploads them
+# with the logs as `wasm-bench-<target>`.
+name: wasm-bench
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bench:
+    name: bench (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    # fat LTO with a cold cache on a slow ARM runner, then 4 minutes of measuring; no cache step,
+    # it runs once or twice
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          - { target: aarch64-apple-darwin, os: macos-15 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install rustup (the Windows arm64 image has none)
+        if: matrix.target == 'aarch64-pc-windows-msvc'
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl -sSfL -o rustup-init.exe \
+              https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe
+            ./rustup-init.exe -y --default-toolchain none --profile minimal
+            cygpath -w "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+      # the toolchain of rust-toolchain.toml
+      - name: Add the wasm target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Build and measure
+        run: tools/wasm_bench/run.sh "${{ matrix.target }}"
+      # of what was measured, also when the step above failed or was cancelled (a timeout)
+      - name: Summary
+        if: always()
+        run: tools/wasm_bench/report.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: wasm-bench-${{ matrix.target }}
+          path: tools/wasm_bench/results/
+          if-no-files-found: warn
