@@ -46,7 +46,7 @@ use super::back::{self, Swing};
 use super::lfo::source_name;
 use super::plate::{Plate, module_name};
 use super::{CREAM, LABEL, MasterRack, PLATE_EDGE, paint_knob_art};
-use crate::rack_file::{Cable, CableColor, CableColors, RackCvTrims};
+use crate::rack_file::{Cable, CableColor, CableColors, CableShade, RackCvTrims};
 
 /// A jack on the back: a CV output of an ORB-LFO2000 or the CV input of a control, each of its
 /// instance, or an audio port of the patch (both jacks of its stereo pair).
@@ -266,6 +266,9 @@ impl PatchUi {
             for r in params::refs_of(unit, m.inst) {
                 self.trims.set(r, CV_DEFAULT_TRIM);
             }
+        }
+        if m.kind == ModuleKind::Ext {
+            self.trims.forget_ext(m.inst);
         }
         self.grab = None;
     }
@@ -652,7 +655,8 @@ pub(super) fn output_tip(patch: &RackCvPatch, out: CvSource) -> String {
         Some(c) => format!(
             "{}: CV into {}, trim {}",
             source_name(out),
-            c.to.param().map(control_name).unwrap_or_default(),
+            c.to.param()
+                .map_or_else(|| "a third-party module".into(), control_name),
             fmt_trim(c.trim)
         ),
         None => format!("{}: no cable, drag to a CV input", source_name(out)),

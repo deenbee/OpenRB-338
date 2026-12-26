@@ -9,7 +9,7 @@
 use orb_engine::master_rack::{MasterRackSettings, RackPatch};
 use toml::{Table, Value};
 
-use super::{CableColor, CableReport, FixedCable, bank_tables, module_from_key, module_key};
+use super::{CableColor, CableReport, FixedCable, bank_tables, ext, module_from_key, module_key};
 
 /// Counts in `report` the unknown keys and the unusable values of the file `root` (already
 /// migrated), whose patch is `patch`; `has_rack`: it has a `rack` array.
@@ -32,6 +32,8 @@ pub(super) fn skipped(
             "cv" => expect(version < 2 || v.is_array(), report),
             "cv_trim" => expect(version < 2 || v.is_table(), report),
             "fixed_cable_colors" => fixed_colors(v, report),
+            // a third-party module's table (version 5): its reader's to check (`ext.rs`)
+            _ if version >= 5 && v.is_table() && ext::parse_key(key).is_some() => {}
             _ => {
                 let module = module_from_key(key).filter(|m| m.kind.unit().is_some());
                 match module {

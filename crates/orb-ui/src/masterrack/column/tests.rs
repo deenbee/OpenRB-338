@@ -10,7 +10,7 @@ use orb_engine::master_rack::{
 use super::super::arrows::arrow_id;
 use super::super::edge_scroll;
 use super::super::lfo_skin;
-use super::super::plate::plates;
+use super::super::plate::{module_name, plates};
 use super::super::tests::{texts, textured};
 use super::super::{RackTrims, ScrewTurn, fmt_db, patch, show};
 use super::*;
@@ -2401,4 +2401,52 @@ fn a_moved_module_says_where_it_goes_and_escape_leaves_nothing() {
     let (chain, _) = w.hold(from, Plate::MasterOut);
     assert_eq!(chain.as_deref(), Some("no audio cable"));
     assert!(w.glows().is_empty());
+}
+
+/// A preset with third-party modules (task-252): none is installed, so each has a plain plate,
+/// front and back, with its name; one can be taken out and the others keep their tables.
+#[test]
+fn modules_that_are_not_installed_have_plain_plates() {
+    let mut text = String::from("format = \"OpenRB-F38 Master Rack\"\nversion = 5\nrack = [");
+    // five, so that the last one's slot is past the banks of the built-in modules
+    let keys: Vec<String> = (0..5).map(|k| format!("acme.fx{k}")).collect();
+    for key in &keys {
+        text += &format!("\"{key}\", ");
+    }
+    text += "]\n";
+    for (k, key) in keys.iter().enumerate() {
+        text += &format!("[\"{key}\"]\nname = \"Effect {k}\"\nmodule_version = \"1.0.0\"\n");
+    }
+    text += "[[audio]]\nfrom = \"master_in.mix\"\nto = \"acme.fx4.in\"\n[[audio]]\n\
+             from = \"acme.fx4.out\"\nto = \"master_out.in\"\n";
+    let mut w = Win::new(1.0, RackTexture::Off);
+    w.rack
+        .apply_read(rack_file::from_text_colored(&text).unwrap());
+    for flipped in [false, true] {
+        w.rack.flipped = flipped;
+        w.frames(3);
+        let said: Vec<String> = texts(&w.shapes)
+            .iter()
+            .map(|t| t.galley.text().to_string())
+            .collect();
+        assert!(said.iter().any(|t| t == "Effect 4"), "{flipped}: {said:?}");
+        if !flipped {
+            assert!(said.iter().any(|t| t == "NOT INSTALLED  (version 1.0.0)"));
+        }
+    }
+    let first = w.rack.settings.patch.modules()[0];
+    assert!(w.rack.remove_module(first));
+    let saved = rack_file::to_text_with(
+        &w.rack.settings,
+        w.rack.rack_trims(),
+        w.rack.cable_colors(),
+        w.rack.third_party(),
+    );
+    assert!(
+        !saved.contains("acme.fx0") && saved.contains("version = 5"),
+        "{saved}"
+    );
+    let read = rack_file::from_text_colored(&saved).unwrap();
+    assert_eq!(read.settings.patch.len(), 4);
+    assert_eq!(read.report.missing.len(), 4);
 }

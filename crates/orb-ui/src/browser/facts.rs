@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 
 use orb_cli::info::SongFacts;
 
-use crate::masterrack::module_name;
+use crate::masterrack::name_in;
 use crate::rack_file;
 
 /// What is said of the song file.
@@ -82,7 +82,7 @@ pub fn read(path: &Path) -> Facts {
                         .patch
                         .modules()
                         .iter()
-                        .map(|&m| module_name(m))
+                        .map(|&m| name_in(&r.settings.patch, &r.modules, m))
                         .collect(),
                     unknown,
                     note: report.note(),

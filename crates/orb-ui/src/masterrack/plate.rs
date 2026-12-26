@@ -17,6 +17,7 @@ use super::{
     limiter_unit, machine, meters_unit, rotary, saturation_unit, slider, trim_slider_id, unit,
     unit_row, vinyl_unit,
 };
+use crate::rack_file::RackModules;
 
 /// One plate of the rack. `Module` is a movable module of the patch; the others are fixed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -187,7 +188,36 @@ pub(crate) fn module_name(m: ModuleRef) -> String {
     if m.kind == ModuleKind::Machine {
         return machine::name(m.inst).to_string();
     }
+    // a third-party module's number is its slot; its name is the file's ([`name_in`])
+    if m.kind == ModuleKind::Ext {
+        return kind_name(m.kind).to_string();
+    }
     numbered(kind_name(m.kind), m.inst)
+}
+
+/// [`module_name`], with a third-party module of `patch` by the name `modules` has of it.
+pub(crate) fn name_in(patch: &RackPatch, modules: &RackModules, m: ModuleRef) -> String {
+    modules
+        .get(patch, m)
+        .map_or_else(|| module_name(m), |s| s.title())
+}
+
+/// The plate of a third-party module (task-252): its name and that it does not run. Its front
+/// and jacks are task-253's and task-254's.
+fn ext_unit(ui: &mut Ui, rack: &MasterRack, m: ModuleRef) -> bool {
+    let saved = rack.third_party().get(&rack.settings.patch, m);
+    let name = name_in(&rack.settings.patch, rack.third_party(), m);
+    let version = saved.map_or("", |s| s.version.as_str());
+    let text = if version.is_empty() {
+        "NOT INSTALLED".to_string()
+    } else {
+        format!("NOT INSTALLED  (version {version})")
+    };
+    unit_row(ui, &name, |ui| {
+        ui.add_space(24.0);
+        ui.label(RichText::new(text).size(10.0).color(LABEL));
+        false
+    })
 }
 
 /// Draws the front of `plate`; whether one of its controls changed.
@@ -220,7 +250,7 @@ pub(super) fn module_front(ui: &mut Ui, rack: &mut MasterRack, m: ModuleRef) -> 
         ModuleKind::Mixer => mixer_unit(ui, rack, i),
         // the fixed ones are no modules of the patch
         ModuleKind::MasterIn | ModuleKind::Machine | ModuleKind::MasterOut => false,
-        ModuleKind::Ext => false,
+        ModuleKind::Ext => ext_unit(ui, rack, m),
     }
 }
 

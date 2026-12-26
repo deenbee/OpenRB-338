@@ -27,12 +27,13 @@ use orb_engine::master_rack::{
 };
 
 use super::patch::port_label;
-use super::plate::{Plate, kind_name, module_front, module_name};
+use super::plate::{Plate, kind_name, module_front, name_in};
 use super::{
     AMBER, BG, CREAM, CUSTOM, LABEL, MasterRack, PLATE, PLATE_EDGE, PLATE_GAP, live, texture_id,
     zoom,
 };
 use crate::art;
+use crate::rack_file::RackModules;
 use crate::settings::{DeskTexture, RackTexture, UiVariant};
 
 /// The width the column adds to the window, with the gap at its right.
@@ -223,6 +224,11 @@ impl MasterRack {
 /// The editing of the rack's modules. Each returns whether the rack changed (the app then sends
 /// it to the player); what could not be done is said in `notice`.
 impl MasterRack {
+    /// The name of `m` in a message.
+    fn name_of(&self, m: ModuleRef) -> String {
+        name_in(&self.settings.patch, &self.modules, m)
+    }
+
     /// Inserts a new copy of `kind` with its default settings at `pos` from the top.
     pub(super) fn insert_module(&mut self, kind: ModuleKind, pos: usize) -> bool {
         let done = self.settings.insert(kind, pos);
@@ -259,7 +265,7 @@ impl MasterRack {
                 true
             }
             Err(e) => {
-                self.notice = Some(format!("{}: {e}", module_name(m)));
+                self.notice = Some(format!("{}: {e}", self.name_of(m)));
                 false
             }
         }
@@ -275,7 +281,7 @@ impl MasterRack {
                 true
             }
             Err(e) => {
-                self.notice = Some(format!("{}: {e}", module_name(m)));
+                self.notice = Some(format!("{}: {e}", self.name_of(m)));
                 false
             }
         }
@@ -293,7 +299,7 @@ impl MasterRack {
                     (false, true) => "its output is",
                     (true, true) => "its input and its output are",
                 };
-                let name = module_name(r.module);
+                let name = self.name_of(r.module);
                 self.notice = Some(format!(
                     "{name}: {free} not connected, the cable would close a loop"
                 ));
@@ -365,14 +371,17 @@ fn preview(patch: &RackPatch, held: Held, pos: usize) -> Option<(RackPatch, Rout
 }
 
 /// Where `m` is in the chain of `patch`, by its cables: `ORB-EQ1 > new > STEREO`.
-fn chain_text(patch: &RackPatch, m: ModuleRef, word: &str) -> String {
-    if !m.kind.has_audio() {
+fn chain_text(patch: &RackPatch, modules: &RackModules, m: ModuleRef, word: &str) -> String {
+    if patch.inputs(m) + patch.outputs(m) == 0 {
         return "no audio cable".to_string();
     }
     let end = |p: Option<PortRef>, output| match p {
         // the main port goes without its name
-        Some(p) if p.port == 0 => module_name(p.module),
-        Some(p) => format!("{} {}", module_name(p.module), port_label(p, output)),
+        Some(p) if p.port == 0 => name_in(patch, modules, p.module),
+        Some(p) => {
+            let name = name_in(patch, modules, p.module);
+            format!("{name} {}", port_label(p, output))
+        }
         None => "(no cable)".to_string(),
     };
     let from = end(patch.source(m.input(0)), true);
@@ -725,11 +734,11 @@ fn hand_art(ctx: &egui::Context, rack: &MasterRack, held: Held, target: Target, 
         } else {
             "here"
         };
-        chain_text(&after, r.module, word)
+        chain_text(&after, rack.third_party(), r.module, word)
     });
     let name = match held {
         Held::New(kind) => kind_name(kind).to_string(),
-        Held::Module(m) => module_name(m),
+        Held::Module(m) => name_in(&rack.settings.patch, rack.third_party(), m),
     };
     let text = match target {
         Target::Column if matches!(held, Held::Module(_)) => format!("{name}  (remove)"),

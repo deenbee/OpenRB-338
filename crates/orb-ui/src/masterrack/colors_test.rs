@@ -9,8 +9,8 @@ use super::back::{self, Lead};
 use super::patch::Jack;
 use super::{MasterRack, WINDOW_W, arrows, zoomed_rack_ui};
 use crate::rack_file::{
-    Cable, CableColor, CableColors, FixedCable, from_text_colored, from_text_rack, to_text_colored,
-    to_text_rack,
+    Cable, CableColor, CableColors, CableShade, FixedCable, from_text_colored, from_text_rack,
+    to_text_colored, to_text_rack,
 };
 
 const SCREEN: egui::Vec2 = vec2(1600.0, 5200.0);

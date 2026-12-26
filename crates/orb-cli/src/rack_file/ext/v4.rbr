@@ -1,0 +1,310 @@
+# OpenRB-F38 Master Rack preset (.rbr). Edit with care: values are clamped.
+active = true
+format = "OpenRB-F38 Master Rack"
+input_pad = true
+input_trim_db = -1.5
+rack = ["lfo", "eq", "eq#2", "stereo", "vinyl", "bitcrush", "rotary", "saturation", "compressor", "classcomp", "limiter", "splitter"]
+version = 4
+
+[[audio]]
+color = "blue"
+from = "master_in.mix"
+to = "eq.in"
+
+[[audio]]
+from = "eq.out"
+to = "eq#2.in"
+
+[[audio]]
+from = "eq#2.out"
+to = "stereo.in"
+
+[[audio]]
+from = "stereo.out"
+to = "vinyl.in"
+
+[[audio]]
+from = "vinyl.out"
+to = "bitcrush.in"
+
+[[audio]]
+from = "bitcrush.out"
+to = "rotary.in"
+
+[[audio]]
+from = "rotary.out"
+to = "saturation.in"
+
+[[audio]]
+from = "saturation.out"
+to = "compressor.in"
+
+[[audio]]
+from = "compressor.out"
+to = "classcomp.in"
+
+[[audio]]
+from = "classcomp.out"
+to = "limiter.in"
+
+[[audio]]
+from = "limiter.out"
+to = "splitter.in"
+
+[[audio]]
+from = "splitter.out_a"
+to = "master_out.in"
+
+[bitcrush]
+bits = 5.5
+enabled = true
+level_db = -3.0
+mix = 0.5
+mode = "sine_crush"
+rate = 0.35
+
+[classcomp]
+adapt_release = true
+attack_ms = 10.0
+enabled = true
+input_db = 0.0
+key = "tr909"
+output_db = 3.5
+ratio = 100.0
+release_ms = 200.0
+sidechain = true
+soft_knee = false
+solo = false
+threshold_db = -12.0
+
+[compressor]
+attack_ms = 10.0
+enabled = true
+knee_db = 6.0
+makeup_db = 2.0
+mix = 1.0
+ratio = 2.0
+release_ms = -1.0
+sidechain_hpf = true
+sidechain_hz = 120.0
+threshold_db = -12.0
+
+[[cv]]
+color = "green"
+from = "lfo1.out1"
+to = "eq.band3.freq"
+trim = 0.5
+
+[[cv]]
+from = "lfo2.inv4"
+to = "saturation.drive"
+trim = -0.75
+
+[[cv]]
+from = "sum"
+to = "lfo.lfo1.rate_hz"
+trim = 1.0
+
+[cv_trim]
+"eq#2.band2.q" = -0.75
+"lfo.lfo1.rate_hz" = 1.0
+"saturation.drive" = -0.75
+
+[eq]
+enabled = true
+output_db = 0.5
+
+[[eq.bands]]
+enabled = true
+freq = 80.0
+gain_db = 0.0
+q = 0.71
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 310.0
+gain_db = -2.5
+q = 1.4
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 900.0
+gain_db = 0.0
+q = 1.0
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 3000.0
+gain_db = 1.5
+q = 1.0
+target = "side"
+
+[[eq.bands]]
+enabled = true
+freq = 6500.0
+gain_db = 0.0
+q = 1.0
+target = "stereo"
+
+[[eq.bands]]
+enabled = true
+freq = 11000.0
+gain_db = 0.0
+q = 0.71
+target = "stereo"
+
+[eq.high_cut]
+enabled = false
+freq = 20000.0
+steep = true
+
+[eq.low_cut]
+enabled = true
+freq = 35.0
+steep = false
+
+[eq.sub_clean]
+cutoff_hz = 30.0
+enabled = true
+
+["eq#2"]
+enabled = true
+output_db = -3.0
+
+[["eq#2".bands]]
+enabled = true
+freq = 80.0
+gain_db = 0.0
+q = 0.71
+target = "stereo"
+
+[["eq#2".bands]]
+enabled = true
+freq = 250.0
+gain_db = 0.0
+q = 1.0
+target = "stereo"
+
+[["eq#2".bands]]
+enabled = true
+freq = 900.0
+gain_db = 0.0
+q = 1.0
+target = "stereo"
+
+[["eq#2".bands]]
+enabled = true
+freq = 3000.0
+gain_db = 0.0
+q = 1.0
+target = "stereo"
+
+[["eq#2".bands]]
+enabled = true
+freq = 6500.0
+gain_db = 0.0
+q = 1.0
+target = "stereo"
+
+[["eq#2".bands]]
+enabled = true
+freq = 11000.0
+gain_db = 0.0
+q = 0.71
+target = "stereo"
+
+["eq#2".high_cut]
+enabled = false
+freq = 20000.0
+steep = false
+
+["eq#2".low_cut]
+enabled = false
+freq = 20.0
+steep = false
+
+["eq#2".sub_clean]
+cutoff_hz = 25.0
+enabled = true
+
+[fixed_cable_colors]
+audio_out = "pink"
+
+[lfo]
+cross = -0.25
+
+[lfo.lfo1]
+division = 13
+lag = 0.0
+level = 1.0
+on = true
+phase_deg = 0.0
+rate_hz = 2.5
+shuffle = 0.5
+sync = false
+waveform = "random_smooth"
+
+[lfo.lfo2]
+division = 7
+lag = 0.25
+level = 0.75
+on = false
+phase_deg = 90.0
+rate_hz = 1.0
+shuffle = 0.0
+sync = true
+waveform = "saw_down"
+
+[limiter]
+boost_db = 0.0
+ceiling_db = -0.3
+enabled = true
+release_ms = 50.0
+soft_clip = false
+soft_clip_amount = 0.5
+true_peak = false
+
+[rotary]
+accel = 0.5
+auto_s = 12.0
+blend = 0.75
+crunch = true
+doppler = 0.5
+drive = 0.2
+enabled = true
+fast = true
+fast_trim = 0.0
+mic_distance = 0.4
+mix = 1.0
+slow_trim = -0.25
+stop = false
+volume_db = 0.0
+xover_hz = 650.0
+
+[saturation]
+drive = 4.5
+enabled = true
+mix = 0.5
+warmth = 0.7
+
+[stereo]
+bass_mono = true
+bass_mono_hz = 100.0
+enabled = true
+width = 1.2
+
+[vinyl]
+cartridge = "shellac"
+crackle = 0.75
+density = 0.4
+enabled = true
+flutter = 0.3
+hiss = 0.25
+mix = 1.0
+rpm45 = true
+rumble = 0.2
+wear = 0.6
+wow = 0.35

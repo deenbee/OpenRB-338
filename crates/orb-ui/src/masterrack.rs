@@ -48,7 +48,7 @@ mod rotary;
 
 pub(crate) use machine::{Control, Move};
 pub(crate) use mark::RackMark;
-pub(crate) use plate::module_name;
+pub(crate) use plate::name_in;
 use plate::{Plate, numbered};
 
 // the ZOOM's range and steps, shared with ORB-TKR (task-223)
@@ -143,7 +143,7 @@ impl MeterView {
 
 /// The CV inputs' trim knobs of every instance.
 pub use crate::rack_file::RackCvTrims as RackTrims;
-use crate::rack_file::{CableColors, RackRead};
+use crate::rack_file::{CableColors, RackModules, RackRead};
 
 /// A rack kept in the preset list (STORE) for the session.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,6 +152,7 @@ pub(crate) struct Stored {
     settings: RackSettings,
     trims: RackTrims,
     colors: CableColors,
+    modules: RackModules,
 }
 
 #[derive(Clone, Debug)]
@@ -160,6 +161,8 @@ pub struct MasterRack {
     pub bypass: bool,
     /// What the player gets: the bank of each instance, the patch and the CV cables.
     pub settings: RackSettings,
+    /// The third-party modules of `settings`, as the `.rbr` keeps them.
+    modules: RackModules,
     pub selected_preset: usize,
     /// The racks kept with STORE for the session: they survive a new song (task-215).
     pub(crate) user_presets: Vec<Stored>,
@@ -221,6 +224,7 @@ impl Default for MasterRack {
             open: false,
             bypass: true, // Always start in BYPASS for all songs!
             settings: RackSettings::default(),
+            modules: RackModules::default(),
             selected_preset: CUSTOM,
             user_presets: Vec::new(),
             new_preset_name: String::new(),
@@ -277,6 +281,7 @@ impl MasterRack {
     /// rack's of before. Each ORB-EQ1 shows its band as a new rack's does (task-221).
     pub fn apply_rack(&mut self, settings: RackSettings) {
         self.settings = settings;
+        self.modules = RackModules::default();
         self.eq_band = [1; MAX_COPIES];
         self.bypass = !settings.active;
         self.selected_preset = CUSTOM;
@@ -286,11 +291,18 @@ impl MasterRack {
         self.cv.chosen = CableColors::default();
     }
 
-    /// Makes a preset file's rack the window's: its settings, trims and cable colors.
+    /// Makes a preset file's rack the window's: its settings, trims, cable colors and
+    /// third-party modules.
     pub fn apply_read(&mut self, read: RackRead) {
         self.apply_rack(read.settings);
+        self.modules = read.modules;
         self.set_rack_trims(read.trims);
         self.set_cable_colors(read.colors);
+    }
+
+    /// The third-party modules of the rack, for its file.
+    pub fn third_party(&self) -> &RackModules {
+        &self.modules
     }
 
     /// The colors the user gave to cables.
@@ -312,6 +324,7 @@ impl MasterRack {
             settings: self.settings,
             trims: self.cv.trims.clone(),
             colors: self.cv.chosen.clone(),
+            modules: self.modules.clone(),
         });
         self.selected_preset = factory_presets().len() + self.user_presets.len() - 1;
     }
@@ -2107,6 +2120,7 @@ fn header_unit(ui: &mut Ui, rack: &mut MasterRack) -> bool {
                     if let Some((i, mut s)) = picked {
                         s.settings.active = true;
                         rack.apply_rack(s.settings);
+                        rack.modules = s.modules;
                         rack.set_rack_trims(s.trims);
                         rack.set_cable_colors(s.colors);
                         rack.selected_preset = i;

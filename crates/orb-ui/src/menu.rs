@@ -851,15 +851,17 @@ impl App {
         {
             return Ok(());
         }
-        let written = rack_file::write_rack_colored(
+        let written = rack_file::write_rack_with(
             &file,
             &rack.settings,
             rack.rack_trims(),
             rack.cable_colors(),
+            rack.third_party(),
         );
+        let note = left_out(&rack.settings, rack.third_party());
         self.status = Some(match &written {
             Ok(()) => format!(
-                "Saved {} and the rack preset {}",
+                "Saved {} and the rack preset {}{note}",
                 song.display(),
                 file.display()
             ),
@@ -906,13 +908,20 @@ impl App {
     /// Saves the whole rack as the `.rbr` preset file at `path`.
     pub fn save_rack_file(&mut self, path: &Path) {
         let rack = &self.master_rack;
-        match rack_file::write_rack_colored(
+        match rack_file::write_rack_with(
             path,
             &rack.settings,
             rack.rack_trims(),
             rack.cable_colors(),
+            rack.third_party(),
         ) {
-            Ok(()) => self.status = Some(format!("Master Rack preset saved: {}", path.display())),
+            Ok(()) => {
+                let note = left_out(&rack.settings, rack.third_party());
+                self.status = Some(format!(
+                    "Master Rack preset saved: {}{note}",
+                    path.display()
+                ));
+            }
             Err(e) => self.fail(e),
         }
     }
@@ -1987,6 +1996,19 @@ fn render_hires(
     let bytes = crate::hires::encode(&samples, rate);
     std::fs::write(output, bytes)
         .map_err(|e| orb_cli::fail(1, format!("{}: cannot write: {e}", output.display())))
+}
+
+/// What a saved rack preset leaves out ([`rack_file::save_note`]), to end the status line.
+fn left_out(
+    rack: &orb_engine::master_rack::RackSettings,
+    modules: &rack_file::RackModules,
+) -> String {
+    let note = rack_file::save_note(rack, modules);
+    if note.is_empty() {
+        note
+    } else {
+        format!(" ({note})")
+    }
 }
 
 /// A menu item with its shortcut; true when clicked (the menu closes).

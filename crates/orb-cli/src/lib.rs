@@ -8,6 +8,7 @@ pub mod cd;
 pub mod encode;
 pub mod info;
 pub mod mods;
+pub mod rack_file;
 pub mod recrypt;
 pub mod render;
 

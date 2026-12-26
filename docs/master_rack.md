@@ -96,7 +96,9 @@ SLOW/FAST, `rotary.auto_s` el AUTO en segundos (0 apagado), `classcomp.ratio = 1
 preset cargado está encendido (la versión 3 sí lo guarda, task-220). El lector parte de los
 valores por defecto (una clave que falta los conserva), limita cada número al rango de su
 control (un archivo editado a mano no puede sacar el rack de rango) e ignora los `NaN`. Una
-versión mayor que la que conoce la app se rechaza con un mensaje. Código: `crates/orb-ui/src/rack_file.rs` (con tests).
+versión mayor que la que conoce la app se rechaza con un mensaje. Código:
+`crates/orb-cli/src/rack_file.rs` (con tests; desde task-252 en la biblioteca de orb-cli, que
+`orb render` usará; `orb-ui` la reexporta en `rack_file.rs`).
 
 **Lo que no se lee tal cual se cuenta (task-221)** en `rack_file::CableReport` y la barra de
 estado lo dice una vez por carga, entre paréntesis tras `Master Rack preset loaded`. Lo que se
@@ -188,8 +190,8 @@ trim = 0.5               # -1 a 1
 
 ### Formato `.rbr`, versión 4 (SUB CLEAN dentro de ORB-EQ1, task-235)
 
-La versión actual es `version = 4` y el escritor siempre la escribe (decisión task-234,
-2026-12-18). Es la versión 3 de abajo sin el módulo `sub_clean`: SUB CLEAN es la etapa de
+El escritor escribe `version = 4` (decisión task-234, 2026-12-18) para un rack sin módulos de
+terceros; con ellos escribe la 5 (abajo). Es la versión 3 de abajo sin el módulo `sub_clean`: SUB CLEAN es la etapa de
 entrada de cada ORB-EQ1, una tabla `sub_clean` (`enabled`, `cutoff_hz`) dentro de la del EQ
 (`[eq.sub_clean]`, `["eq#2".sub_clean]`), y sus entradas CV son `eq.sub_clean.enabled` y
 `eq.sub_clean.cutoff_hz` (`eq#2.sub_clean.cutoff_hz`). Un lector de la versión 3 la rechaza
@@ -201,6 +203,35 @@ ese SUB CLEAN; los demás EQ quedan con SUB CLEAN apagado; los cables y trims CV
 las cuatro copias del EQ están ocupadas, ese SUB CLEAN se descarta y se cuenta (decisión del
 usuario, task-236, 2026-12-19). SUB CLEAN viene encendido a 25 Hz en el EQ del rack por
 defecto y en cada copia nueva del EQ (task-236).
+
+### Formato `.rbr`, versión 5 (módulos de terceros, task-252)
+
+Un rack con algún módulo de terceros se escribe como `version = 5`; sin ninguno, como la 4, byte
+por byte igual que antes. Todo lo de la 4 sigue, y además (`docs/third_party_modules.md` 5,
+con un ejemplo):
+
+- en `rack`, claves de instancia `proveedor.nombre` y `proveedor.nombre#2`;
+- una tabla por instancia: `name`, `module_version`, `inputs`, `outputs`, `active` y
+  `[...controls]` (un valor por control, en su unidad; un paso por nombre);
+- `[[audio]]` hacia sus puertos (`<instancia>.<puerto>`), y `[[cv]]` y `[cv_trim]` hacia sus
+  controles (`<instancia>.<control>`, o `.active`).
+
+**Módulo que falta** (no instalado, con errores, de otra versión mayor, sin un puerto cableado o
+con una latencia que ya no cabe): deja pasar el audio sin latencia, y su tabla, claves
+desconocidas incluidas, sus cables y sus trims se guardan tal como se leyeron. La barra de estado
+dice `1 module not installed: acme.tapedelay 1.2.0`. **Misma versión mayor** (en 0.x, el mismo
+0.x): funciona; un control que la versión instalada no tiene se conserva y se cuenta
+(`N unknown control(s) kept`), y un valor fuera de rango o un paso desconocido se conserva
+mientras no se mueva el control. La app todavía no busca módulos instalados (task-253): para ella
+todos faltan, y en el rack se ven como una placa con su nombre y `NOT INSTALLED`.
+
+Un módulo que falta tiene como máximo 4 entradas, 2 salidas y 64 controles; si nada nombra una
+salida, tiene `out`. Un cable CV guardado aparte (control sin jack) se escribe al final de `cv`; si
+su salida de LFO recibe otro cable, el archivo se guarda sin él y la barra de estado lo dice.
+
+Una app anterior **rechaza** el archivo (`the preset is version 5; this app reads up to 4`) y la
+canción suena con el rack en bypass; si esa app guarda la canción, sobrescribe el `NOMBRE.rbr`
+que no pudo leer y se pierden los módulos. El lector acepta como máximo 4 MiB.
 
 ### Formato `.rbr`, versión 3 (el *patch* modular, task-206)
 
@@ -251,13 +282,14 @@ trim = 0.5
   `older_files_and_the_factory_presets_load_as_the_default_patch`, que incluye los presets de
   fábrica: son el *patch* por defecto con los ajustes del banco 1, y se guardan con el
   escritor de la versión 3).
-- Los números se limitan a su rango, un `NaN` se ignora, una versión mayor que 3 se rechaza;
+- Los números se limitan a su rango, un `NaN` se ignora, una versión mayor que 5 se rechaza;
   los cables de CV cuyo ORB-LFO2000 o cuyo destino no está en el *patch* se descartan. Los
   cables de CV entre instancias van en la memoria de 68 huecos de `RackSettings::cv`
   (docs/modular_rack.md 7.3). La UI lee y escribe el rack entero con `read_rack` /
   `write_rack` (task-207).
-- Código: `rack_file.rs` (`to_text_rack`, `from_text_rack`, `read_rack`, `write_rack`,
-  `RackCvTrims`), tests en el mismo archivo.
+- Código: `orb-cli/src/rack_file.rs` (`to_text_rack`, `from_text_rack`, `read_rack`,
+  `write_rack`, `RackCvTrims`; con módulos de terceros `from_text_with`, `to_text_with`,
+  `RackModules`), tests en el mismo archivo y en `rack_file/ext/tests.rs`.
 
 ## 3. Cadena de señal (`crates/orb-engine/src/master_rack.rs`)
 

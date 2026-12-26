@@ -38,7 +38,7 @@ engine does since:
 | Settings and plan travel as one `Copy` value in a box; a plan change ducks 2 x 64 frames | `RackSettings`, `RackUpdate` (`patch.rs`), `MasterRack::update`, `Command::MasterRack` (`crates/orb-player/src/lib.rs`) |
 | The player calls the rack with 1024 frames at a time | `Audio::call`, `CALL_FRAMES` |
 | Controls in a static table with frozen keys, `eq#2.band3.freq` for a copy | `Param`, `ParamId`, `ParamRef` in `master_rack/params.rs` |
-| `.rbr` **version 4** (task-235; task-218's text says 3); a version above it is refused | `crates/orb-ui/src/rack_file.rs`, `VERSION`, `migrate.rs` |
+| `.rbr` **version 4** (task-235; task-218's text says 3), and **5** with third-party modules (task-252, 5.2); a version above 5 is refused | `crates/orb-cli/src/rack_file.rs`, `VERSION`, `migrate.rs`, `ext.rs` |
 | SUB CLEAN is ORB-EQ1's input stage, no module of its own (task-235) | `EqModule` |
 | The app's Export runs the rack; **`orb render`, `play` and `compare` do not know it** | `menu.rs` (`process_interleaved_*_keyed`); nothing in `crates/orb-cli` |
 | The audio thread sets no flush-to-zero mode | no use in the workspace |
@@ -1039,6 +1039,12 @@ Third-party controls are not rows of `PARAMS`, which is static. A CV cable's tar
 description of a control (range, curve, kind) that both use. The engine knows no keys of these
 modules: the files translate them (5.2).
 
+Sections 5.2 to 5.4 are in `crates/orb-cli/src/rack_file.rs` and `rack_file/ext.rs` since task-252.
+The reader takes a `Registry` of orb-modules (`from_text_with`, `read_rack_with`) and returns,
+beside the settings, a `RackModules`: by slot, each module's keys, its state and what the file held
+of it. The writer needs it (`to_text_with`, `write_rack_with`). The app scans no folder yet
+(task-253), so it reads every module as not installed.
+
 ### 5.2 `.rbr` version 5 [D]
 
 Version 4 readers drop an unknown entry of `rack` with its cables, so saving again would lose the
@@ -1094,6 +1100,15 @@ trim = 0.2
 (The example leaves out the built-in modules' tables and the other cables.) Everything a module can
 save is in its controls: ABI 1 has no other state.
 
+- **Which version a file gets** depends on the rack alone: 5 while it has a third-party module,
+  running or missing, else 4, byte for byte as before task-252. Taking the last module out makes
+  the next save a version 4 file.
+- **An older app** refuses a version 5 file (`the preset is version 5; this app reads up to 4`), and
+  a song beside one plays with the rack in bypass. Such an app writes `NAME.rbr` again whenever it
+  saves the song, over the file it could not read: the modules are then lost. Nothing in the file
+  can prevent that.
+- **The reader takes at most 4 MiB** (24 modules of 64 controls are under 1 MiB).
+
 ### 5.3 Reading, and another version of the module [D]
 
 - Values are clamped to the installed manifest's ranges. A missing control takes its default.
@@ -1105,6 +1120,22 @@ save is in its controls: ABI 1 has no other state.
   understands: known keys clamped to its ranges, the rest at their defaults. Undo takes it back.
 - The step of a stepped control is saved by name, so steps can be reordered; an unknown name gives
   the default.
+- **What the file holds stays until the control is moved.** A value out of the installed range, or
+  a step the installed version does not have, is written back as long as the control still has what
+  it was read as. A moved control is written as it is (not rounded to three decimals, as the
+  built-in ones are).
+- **A CV cable or a trim on a control the installed version lacks**, or has without a CV jack, is
+  kept aside and written back, while its LFO is in the rack and nothing else is plugged into that
+  output. It is not in the patch, so its output's jack shows as free. In the `cv` array a kept
+  cable is written after the plugged ones: its place among them is not kept. If a new cable is
+  plugged into its output, the file is saved without the kept one and the status bar says so
+  (`1 kept CV cable not saved: its LFO output has another cable`); the app still holds it, so a
+  save after the new cable is unplugged writes it again, until the rack is read anew.
+- **Treated as missing for the same reason as another major version**: a file whose
+  `module_version` is no version; a module with an audio cable on a port the installed version does
+  not have (an older minor version can lack one); and, when a newer version's latency would make a
+  cable of the file delay more than the limit of 6.4, every module with latency. So no cable is
+  lost. A file without `module_version` runs.
 
 ### 5.4 A missing module [D]
 
@@ -1114,12 +1145,19 @@ save is in its controls: ABI 1 has no other state.
 - **It adds no latency**, like a module switched off (2.5), whatever the real module has. The `.rbr`
   therefore does not store the latency: it always comes from the installed manifest. (A module that
   faults while it plays does keep its delay, so the timeline does not jump: 2.4.)
+- Its ports are the table's `inputs` and `outputs`; a table without them takes the ports its
+  cables name. Its controls, for the CV cables, are the keys of its `controls` table and of the
+  cables and trims that point at it.
+- **Its ports and controls are limited** as an installed module's are: the first 4 names of
+  `inputs` and the first 2 of `outputs`, and at most 64 controls. A module for which neither
+  names an output has one, `out`. A cable to a port past the limit is dropped and counted; a CV
+  cable or trim past the 64th control is kept aside as above.
 - Its table is kept as it was read (a `toml::Table` beside the rack) and written back, with the CV
   cables and trims that point at it. The file it is saved to keeps every value and unknown key;
   comments and formatting are lost, as in any `.rbr` today.
 - The plate is a plain one with the name, `NOT INSTALLED` and the version the file wants. It can be
   moved, cabled and removed. The status bar says it on load: `1 module not installed:
-  acme.tapedelay 1.2.0`.
+  acme.tapedelay 1.2.0`, or for another version `... acme.tapedelay 1.2.0 (2.0.1 is installed)`.
 - **Export**: with a module missing the app asks before it exports, because the file will not sound
   like the song. Section 10 has the question, and what happens with a stopped module.
 
@@ -1476,8 +1514,8 @@ use, study, change and share, not about the price.
   line on the terminal, and the song goes on.
 - **`orb compare`** checks orb against the original, which has no rack, so it takes no `--rack`. The
   reference corpus never contains a rack.
-- For this, `rack_file.rs` and `migrate.rs` move from orb-ui to the library of orb-cli, which orb-ui
-  already uses (as `info.rs`).
+- For this, `rack_file.rs` and `migrate.rs` are in the library of orb-cli (task-252), which orb-ui
+  uses (as `info.rs`). Instances are made only for modules whose state is `Installed`.
 - **The plugin (m-7)** uses the same crates. That orb-modules installs no signal handler matters
   most there.
 
@@ -1512,8 +1550,9 @@ use, study, change and share, not about the price.
   target.
 - The overload guard ran only with a test clock and modules in Rust (task-250), not in real time
   with a slow module. Its 200 ms and 100 ms are judgment, like the limits of 2.5 and 6.4.
-- The SDK, the commands, the panel rules and `.rbr` version 5 are designs: only the ABI and the
-  manifest of the example were run.
+- The SDK, the commands and the panel rules are designs: only the ABI and the manifest of the
+  example were run. `.rbr` version 5 is tested with made-up manifests (task-252), not with a module
+  that runs.
 
 **Sources** (read on 2026-12-21): wasmtime's
 [tiers](https://docs.wasmtime.dev/stability-tiers.html),

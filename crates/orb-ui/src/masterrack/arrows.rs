@@ -13,7 +13,7 @@ use eframe::egui::{
 };
 use orb_engine::master_rack::ModuleRef;
 
-use super::plate::{Plate, module_name};
+use super::plate::{Plate, name_in};
 use super::{AMBER, CREAM, LABEL, MasterRack, PLATE_EDGE, PLATE_GAP, PLATE_LIGHT};
 
 /// An arrow's size, the gap between the two, and how far under the plate's top they are.
@@ -86,7 +86,7 @@ pub(super) fn arrows_ui(ui: &mut Ui, rack: &mut MasterRack, plates: &[(Plate, Re
                 click = Some((m, pos, up));
             }
             if free {
-                let name = module_name(m);
+                let name = name_in(&rack.settings.patch, rack.third_party(), m);
                 let way = if up { "up" } else { "down" };
                 let tip = if !on {
                     let end = if up { "first" } else { "last" };

@@ -27,13 +27,14 @@ use orb_engine::master_rack::{
 
 use super::arrows;
 use super::patch::Jack;
+use super::plate::name_in;
 use super::plate::{Plate, plates};
 use super::{
     AMBER, BG, CREAM, LABEL, MasterRack, OFF_LED, PLATE_EDGE, PLATE_GAP, PLATE_LIGHT, WELL, patch,
     screw, screw_head,
 };
 use crate::about::RACK_DOCS_URL;
-use crate::rack_file::{Cable, FixedCable};
+use crate::rack_file::{Cable, CableShade, FixedCable};
 use crate::settings::RackTexture;
 
 /// The rear plate's color: darker than the front's.
@@ -283,6 +284,10 @@ fn bypassed(rack: &MasterRack, plate: Plate) -> bool {
         }
         Plate::Module(m) => m,
     };
+    if m.kind == ModuleKind::Ext {
+        // no bank: its number is a slot
+        return !rack.settings.active;
+    }
     let s = rack.settings.bank(m);
     let on = match m.kind {
         ModuleKind::Lfo => return false,
@@ -322,7 +327,13 @@ pub fn back_ui(ui: &mut Ui, rack: &mut MasterRack) -> bool {
     for plate in plates(&rack.settings.patch) {
         let h = plate_height(plate, rack.plate_height(plate), width);
         let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
-        rear_plate(ui, plate, r, bypassed(rack, plate), rack.texture);
+        let name = match plate {
+            Plate::Module(m) if m.kind == ModuleKind::Ext => {
+                name_in(&rack.settings.patch, rack.third_party(), m)
+            }
+            _ => plate.back_name(),
+        };
+        rear_plate(ui, plate, &name, r, bypassed(rack, plate), rack.texture);
         if plate == Plate::Header {
             if flip_button(ui, r) {
                 rack.flip();
@@ -642,9 +653,15 @@ const BACK_SHADE: Color32 = Color32::from_black_alpha(130);
 /// One unit's rear plate in `full`: the plate (flat, or the front's surface shaded after the
 /// TEXTURE switch), its screws, and above its CV strip (drawn by `patch`) its vents, name,
 /// serial sticker, BYPASS light and audio jacks.
-fn rear_plate(ui: &mut Ui, plate: Plate, full: Rect, bypass: bool, texture: RackTexture) {
+fn rear_plate(
+    ui: &mut Ui,
+    plate: Plate,
+    name: &str,
+    full: Rect,
+    bypass: bool,
+    texture: RackTexture,
+) {
     let kind = plate.module().map(|m| m.kind);
-    let name = plate.back_name();
     let p = ui.painter().clone();
     match texture {
         RackTexture::Off => {
@@ -714,7 +731,7 @@ fn rear_plate(ui: &mut Ui, plate: Plate, full: Rect, bypass: bool, texture: Rack
     let printed = p.text(
         egui::pos2(r.right() - 26.0, r.top() + 12.0),
         Align2::RIGHT_TOP,
-        &name,
+        name,
         FontId::proportional(11.0),
         LABEL,
     );
@@ -776,7 +793,7 @@ fn rear_plate(ui: &mut Ui, plate: Plate, full: Rect, bypass: bool, texture: Rack
             );
         }
     }
-    let head = screw_head(&name);
+    let head = screw_head(name);
     for (k, c) in [
         full.left_top() + vec2(8.0, 8.0),
         full.right_top() + vec2(-8.0, 8.0),

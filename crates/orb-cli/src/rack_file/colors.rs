@@ -2,7 +2,6 @@
 //! knows nothing of them: the window keeps them beside the rack's settings and the `.rbr` file
 //! saves each on its cable.
 
-use eframe::egui::Color32;
 use orb_engine::master_rack::{CvSource, PortRef, RackCvCable, RackSettings, params::ParamRef};
 
 /// A color a cable can be given: one set for audio and CV cables.
@@ -63,17 +62,17 @@ impl CableColor {
         CableColor::ALL.into_iter().find(|c| c.key() == key)
     }
 
-    /// The color of the cable's line.
-    pub fn color32(self) -> Color32 {
+    /// The color of the cable's line: red, green, blue.
+    pub fn rgb(self) -> [u8; 3] {
         match self {
-            CableColor::Yellow => Color32::from_rgb(0xf0, 0xdc, 0x28),
-            CableColor::Orange => Color32::from_rgb(0xf0, 0x92, 0x14),
-            CableColor::Green => Color32::from_rgb(0x34, 0xc4, 0x48),
-            CableColor::Cyan => Color32::from_rgb(0x28, 0xd0, 0xe0),
-            CableColor::Blue => Color32::from_rgb(0x34, 0x6c, 0xf0),
-            CableColor::Purple => Color32::from_rgb(0x98, 0x54, 0xe0),
-            CableColor::Pink => Color32::from_rgb(0xf4, 0x6c, 0xc4),
-            CableColor::White => Color32::from_rgb(0xe8, 0xe8, 0xe8),
+            CableColor::Yellow => [0xf0, 0xdc, 0x28],
+            CableColor::Orange => [0xf0, 0x92, 0x14],
+            CableColor::Green => [0x34, 0xc4, 0x48],
+            CableColor::Cyan => [0x28, 0xd0, 0xe0],
+            CableColor::Blue => [0x34, 0x6c, 0xf0],
+            CableColor::Purple => [0x98, 0x54, 0xe0],
+            CableColor::Pink => [0xf4, 0x6c, 0xc4],
+            CableColor::White => [0xe8, 0xe8, 0xe8],
         }
     }
 }

@@ -219,12 +219,3 @@ fn nothing_is_counted_for_the_files_of_older_versions() {
     }
     assert!(versions[1..].iter().all(|&n| n > 0), "{versions:?}");
 }
-
-#[test]
-fn nothing_is_counted_for_the_factory_presets() {
-    for p in crate::masterrack::factory_presets() {
-        let rack = RackSettings::from_panel(&p.settings);
-        let (_, report) = read(&to_text_rack(&rack, &RackCvTrims::default()));
-        assert_eq!(report, CableReport::default(), "{}", p.name);
-    }
-}

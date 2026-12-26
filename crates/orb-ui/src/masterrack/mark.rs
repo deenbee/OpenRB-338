@@ -5,7 +5,7 @@
 use orb_engine::master_rack::RackSettings;
 
 use super::{MasterRack, RackTrims};
-use crate::rack_file::{self, CableColors};
+use crate::rack_file::{self, CableColors, RackModules};
 
 /// The rack as `NAME.rbr` holds it (or would hold it).
 #[derive(Clone, Debug)]
@@ -14,7 +14,7 @@ pub(crate) struct RackMark {
     saved: String,
     /// What the rack held when [`Self::edited`] last looked: the text is made again only when
     /// this changes.
-    seen: (RackSettings, RackTrims, CableColors),
+    seen: (RackSettings, RackTrims, CableColors, RackModules),
 }
 
 impl RackMark {
@@ -24,6 +24,7 @@ impl RackMark {
             rack.settings,
             rack.rack_trims().clone(),
             rack.cable_colors().clone(),
+            rack.third_party().clone(),
         );
         Self {
             saved: text(&seen),
@@ -34,8 +35,11 @@ impl RackMark {
     /// Looks at `rack`. Returns true when it changed since the last call and its `.rbr` text is
     /// now not the saved one; false when nothing changed, or the text is the saved one.
     pub(crate) fn edited(&mut self, rack: &MasterRack) -> bool {
-        let (settings, trims, colors) = &self.seen;
-        if *settings == rack.settings && trims == rack.rack_trims() && colors == rack.cable_colors()
+        let (settings, trims, colors, modules) = &self.seen;
+        if *settings == rack.settings
+            && trims == rack.rack_trims()
+            && colors == rack.cable_colors()
+            && modules == rack.third_party()
         {
             return false;
         }
@@ -43,13 +47,16 @@ impl RackMark {
             rack.settings,
             rack.rack_trims().clone(),
             rack.cable_colors().clone(),
+            rack.third_party().clone(),
         );
         text(&self.seen) != self.saved
     }
 }
 
-fn text((settings, trims, colors): &(RackSettings, RackTrims, CableColors)) -> String {
-    rack_file::to_text_colored(settings, trims, colors)
+fn text(
+    (settings, trims, colors, modules): &(RackSettings, RackTrims, CableColors, RackModules),
+) -> String {
+    rack_file::to_text_with(settings, trims, colors, modules)
 }
 
 #[cfg(test)]
@@ -117,6 +124,7 @@ mod tests {
         let MasterRack {
             // saved in the `.rbr`: RackMark compares these
             settings,
+            modules,
             cv: patching,
             // POWER, as `settings.active` says it
             bypass: _,
@@ -153,9 +161,11 @@ mod tests {
             banks: _,
             patch: _,
             cv: _,
-            // the UI puts no third-party module in the rack yet (task-251, 252)
+            // the third-party modules' panels, saved in their tables; only a file puts one in
+            // the rack yet (task-253)
             ext: _,
         } = settings;
+        let _ = modules;
         // the trims and the chosen colors are saved; the rest is the cable in the hand
         let _ = (patching.trims, patching.chosen);
     }
