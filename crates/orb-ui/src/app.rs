@@ -295,7 +295,8 @@ impl App {
         Self::with_settings(panel, shot, Settings::default())
     }
 
-    /// [`App::new`] with the app settings given (what the settings file held at start).
+    /// [`App::new`] with the app settings given (what the settings file held at start). It sets
+    /// the look of the art for this thread only (`art.rs`), where the app is to be drawn.
     pub fn with_settings(panel: Panel, shot: Option<Shot>, settings: Settings) -> Self {
         let ctls = layout::controls_for(settings.ui_variant);
         let mut this = Self {

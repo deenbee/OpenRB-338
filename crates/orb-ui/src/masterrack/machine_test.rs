@@ -26,14 +26,11 @@ struct Harness {
     /// The keys held.
     keys: Modifiers,
     shapes: Vec<ClippedShape>,
-    /// The app sets the process-wide wood and desk, which other tests change.
-    _look: crate::art::LookGuard,
 }
 
 impl Harness {
     /// The app on a new song with the rack open.
     fn new() -> Self {
-        let look = crate::art::LookGuard::take();
         let tables = Arc::new(orb_engine::tables::Tables::new());
         let (mut link, audio) = Link::new(tables, Some(rbm::standard::builtin_samples()));
         link.log = Some(vec![]);
@@ -47,7 +44,6 @@ impl Harness {
             time: 0.0,
             keys: NONE,
             shapes: vec![],
-            _look: look,
         };
         for _ in 0..3 {
             h.calls(1);

@@ -4449,8 +4449,7 @@ mod tests {
     /// against points.
     #[test]
     fn the_parts_are_rasterized_at_their_size_on_the_screen_at_every_zoom() {
-        // the desk texture and the wood are process-wide: the guard keeps the other tests that
-        // change them out while this one runs, and puts them back on any exit
+        // the desk texture is put back on any exit
         let _look = art::LookGuard::take();
         art::set_desk_texture(crate::settings::DeskTexture::Fine);
         // every wood and every tile are looked for all the same: code outside the tests (the

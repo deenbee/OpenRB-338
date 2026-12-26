@@ -10,9 +10,36 @@ pub type PartRow = (&'static str, &'static str, &'static [u8], f32, f32, f32);
 include!(concat!(env!("OUT_DIR"), "/parts_gen_classic.rs"));
 include!(concat!(env!("OUT_DIR"), "/parts_gen_modern.rs"));
 
-/// The active UI variant. Changed by [`App`] from the settings; defaults to `classic`.
-static UI_VARIANT: std::sync::LazyLock<std::sync::Mutex<UiVariant>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(UiVariant::default()));
+/// What the parts look like: [`App`] sets it from the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Look {
+    variant: UiVariant,
+    grain: GrainTransform,
+    desk: DeskTexture,
+    wood: WoodBorder,
+}
+
+thread_local! {
+    /// The active look, one per thread (task-280): the thread that makes the [`App`] draws it,
+    /// and no other one reads the look (the raster workers get the grain with each job). So a
+    /// test, which has a thread of its own, can make an `App` or set any look and changes
+    /// nothing under the tests that run beside it. Code that draws parts on another thread
+    /// must set the look there first.
+    static LOOK: std::cell::Cell<Look> = const {
+        std::cell::Cell::new(Look {
+            variant: UiVariant::Classic,
+            grain: GrainTransform::None,
+            desk: DeskTexture::Fine,
+            wood: WoodBorder::Original,
+        })
+    };
+}
+
+fn change_look(change: impl FnOnce(&mut Look)) {
+    let mut look = LOOK.get();
+    change(&mut look);
+    LOOK.set(look);
+}
 
 /// How the classic skin's grainy panels are recolored.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -28,29 +55,24 @@ pub enum GrainTransform {
     Black,
 }
 
-/// The active grain transform. Changed by [`App`] from the settings; only the classic variant
-/// reads it.
-static GRAIN: std::sync::LazyLock<std::sync::Mutex<GrainTransform>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(GrainTransform::None));
-
 /// Sets the active UI variant.
 pub fn set_ui_variant(variant: UiVariant) {
-    *UI_VARIANT.lock().unwrap_or_else(|e| e.into_inner()) = variant;
+    change_look(|l| l.variant = variant);
 }
 
 /// Returns the active UI variant.
 pub fn ui_variant() -> UiVariant {
-    *UI_VARIANT.lock().unwrap_or_else(|e| e.into_inner())
+    LOOK.get().variant
 }
 
-/// Sets the classic skin's grain transform.
+/// Sets the grain transform; only the classic variant reads it.
 pub fn set_grain(transform: GrainTransform) {
-    *GRAIN.lock().unwrap_or_else(|e| e.into_inner()) = transform;
+    change_look(|l| l.grain = transform);
 }
 
 /// Returns the classic skin's grain transform.
 pub fn grain() -> GrainTransform {
-    *GRAIN.lock().unwrap_or_else(|e| e.into_inner())
+    LOOK.get().grain
 }
 
 /// The desk (around the panel) texture pattern.
@@ -96,18 +118,14 @@ impl std::fmt::Display for DeskTexture {
     }
 }
 
-/// The active desk texture. Changed by [`App`] from the settings.
-static DESK_TEXTURE: std::sync::LazyLock<std::sync::Mutex<DeskTexture>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(DeskTexture::Fine));
-
 /// Sets the active desk texture.
 pub fn set_desk_texture(texture: DeskTexture) {
-    *DESK_TEXTURE.lock().unwrap_or_else(|e| e.into_inner()) = texture;
+    change_look(|l| l.desk = texture);
 }
 
 /// Returns the active desk texture.
 pub fn desk_texture() -> DeskTexture {
-    *DESK_TEXTURE.lock().unwrap_or_else(|e| e.into_inner())
+    LOOK.get().desk
 }
 
 /// The part name of the active desk texture's tile; `None` for a clean desk (gradient only).
@@ -171,48 +189,76 @@ pub fn wood_part_names() -> (&'static str, &'static str) {
     }
 }
 
-/// The active wood border. Changed by [`App`] from the settings.
-static WOOD_BORDER: std::sync::LazyLock<std::sync::Mutex<WoodBorder>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(WoodBorder::Original));
-
 /// Sets the active wood border.
 pub fn set_wood_border(border: WoodBorder) {
-    *WOOD_BORDER.lock().unwrap_or_else(|e| e.into_inner()) = border;
+    change_look(|l| l.wood = border);
 }
 
 /// Returns the active wood border.
 pub fn wood_border() -> WoodBorder {
-    *WOOD_BORDER.lock().unwrap_or_else(|e| e.into_inner())
+    LOOK.get().wood
 }
 
-/// A test's hold on the process-wide desk texture and wood border (tests): while it lives no
-/// other test holding one runs, and when it drops, on any exit of the test (a failed assert
-/// too), the desk texture and the wood border are put back as they were.
+/// Puts the look back as it was when it drops, on any exit of a test (a failed assert too). It
+/// matters only when the tests share one thread (`--test-threads=1`): tests that run at the same
+/// time each have their own look, with or without a guard.
 #[cfg(test)]
-pub(crate) struct LookGuard {
-    desk: DeskTexture,
-    wood: WoodBorder,
-    _lock: std::sync::MutexGuard<'static, ()>,
-}
+pub(crate) struct LookGuard(Look);
 
 #[cfg(test)]
 impl LookGuard {
     pub(crate) fn take() -> Self {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        Self {
-            desk: desk_texture(),
-            wood: wood_border(),
-            _lock: lock,
-        }
+        Self(LOOK.get())
     }
 }
 
 #[cfg(test)]
 impl Drop for LookGuard {
     fn drop(&mut self) {
-        set_desk_texture(self.desk);
-        set_wood_border(self.wood);
+        LOOK.set(self.0);
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    /// task-280: another thread, as another test's, that makes an app with another look or sets
+    /// it changes nothing here, and a guard puts all of the look back.
+    #[test]
+    fn the_look_is_the_threads_own() {
+        let start = LOOK.get();
+        let other = Look {
+            variant: UiVariant::Modern,
+            grain: GrainTransform::Hue(90.0),
+            desk: DeskTexture::Dots,
+            wood: WoodBorder::Ebony,
+        };
+        let set = move || {
+            set_ui_variant(other.variant);
+            set_grain(other.grain);
+            set_desk_texture(other.desk);
+            set_wood_border(other.wood);
+            assert_eq!(LOOK.get(), other);
+        };
+        std::thread::spawn(move || {
+            assert_eq!(LOOK.get(), Look::default());
+            let settings = crate::settings::Settings {
+                wood_border: WoodBorder::Cherry,
+                ..Default::default()
+            };
+            crate::app::App::with_settings(crate::model::Panel::new(), None, settings);
+            assert_eq!(wood_border(), WoodBorder::Cherry);
+            set();
+        })
+        .join()
+        .unwrap();
+        assert_eq!(LOOK.get(), start);
+        {
+            let _look = LookGuard::take();
+            set();
+        }
+        assert_eq!(LOOK.get(), start);
     }
 }
 
