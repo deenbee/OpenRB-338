@@ -14,6 +14,7 @@
 use crate::svg::{Part, Svg, n, pal};
 use crate::text::{self, Anchor, Label};
 
+pub mod lfo;
 pub mod machines;
 
 /// The sweep of a knob: the pointer turns from -KNOB_SWEEP to +KNOB_SWEEP degrees (0 =
@@ -2704,6 +2705,7 @@ pub fn all_parts() -> Vec<Part> {
     desk_tile(&mut v);
     rack_grain(&mut v);
     machines::machine_plates(&mut v);
+    lfo::lfo_parts(&mut v);
     app_icon(&mut v);
     v
 }

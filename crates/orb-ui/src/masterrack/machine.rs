@@ -547,13 +547,19 @@ fn meter(ui: &Ui, byte: u8, places: &Places) {
 /// left of the name's rectangle.
 pub(super) fn back_mark(p: &egui::Painter, k: u8, name: Rect) {
     let look = &LOOKS[usize::from(k)];
+    swatch(p, look.ground, look.accent, name);
+}
+
+/// A piece of a module's own face (`ground`) with its `accent` under it, left of the name's
+/// rectangle on the back.
+pub(super) fn swatch(p: &egui::Painter, ground: Color32, accent: Color32, name: Rect) {
     let r = Rect::from_min_size(
         pos2(name.left() - 24.0, name.center().y - 5.0),
         vec2(16.0, 10.0),
     );
-    p.rect_filled(r, 1.5, look.ground);
+    p.rect_filled(r, 1.5, ground);
     let band = Rect::from_min_max(pos2(r.left(), r.bottom() - 3.5), r.max);
-    p.rect_filled(band, 1.0, look.accent);
+    p.rect_filled(band, 1.0, accent);
     p.rect_stroke(
         r,
         1.5,

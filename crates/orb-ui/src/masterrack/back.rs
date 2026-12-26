@@ -718,8 +718,10 @@ fn rear_plate(ui: &mut Ui, plate: Plate, full: Rect, bypass: bool, texture: Rack
         FontId::proportional(11.0),
         LABEL,
     );
-    if let Plate::Machine(k) = plate {
-        super::machine::back_mark(&p, k, printed);
+    match plate {
+        Plate::Machine(k) => super::machine::back_mark(&p, k, printed),
+        Plate::Module(m) if m.kind == ModuleKind::Lfo => super::lfo_skin::back_mark(&p, printed),
+        _ => {}
     }
     let led = egui::pos2(r.right() - 32.0, r.top() + 34.0);
     p.circle_filled(led, 4.0, if bypass { AMBER } else { OFF_LED });

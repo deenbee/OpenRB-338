@@ -184,6 +184,10 @@ position p of `docs/ui_spec.md` section 2. There is no value arc (task-179).
   with a white line and a soft shadow, bleed 4.5). The handle's top is at `(1 - v) * 43` px
   from the track's top (`v` = position / 999). Used by the mixer levels, the master and the four
   PCF faders.
+- ORB-LFO2000's own look (`parts/lfo.rs`, docs/master_rack.md): `rack_face_lfo` 1024 x 200 is
+  its brushed aluminum, one point of the rack a pixel, cut to the plate; `rack_knob_lfo_body`
+  (the shadow), `rack_knob_lfo_pointer` (the fluted knob with its pointer, which turns) and
+  `rack_knob_lfo_cap` (the light on it) are its knob, 41 x 41 with a bleed of 4.
 - The Master Rack's four machine plates (`parts/machines.rs`, docs/modular_rack.md 13), after each
   machine's section: `rack_face_303`, `rack_face_808` and `rack_face_909` 640 x 49 are the
   faces, cut to the plate's size; `rack_plate_303a`, `_303b`, `_808` and `_909` 528 x 49 go

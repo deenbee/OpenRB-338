@@ -89,17 +89,33 @@ fn at(center: Pos2, radius: f32, angle: f32) -> Pos2 {
 /// The ring: an arc from the knob's position `t` to the effective position `norm` (both 0 to
 /// 1 over the knob's 270 degrees) and a dot at the effective one.
 pub(super) fn ring(p: &Painter, center: Pos2, radius: f32, t: f32, norm: f32) {
+    ring_in(
+        p,
+        center,
+        radius,
+        t,
+        norm,
+        (RING.gamma_multiply(0.55), RING),
+    );
+}
+
+/// [`ring`] with its arc and its dot in `colors`.
+pub(super) fn ring_in(
+    p: &Painter,
+    center: Pos2,
+    radius: f32,
+    t: f32,
+    norm: f32,
+    (arc, at_end): (Color32, Color32),
+) {
     let angle = |x: f32| behavior::knob_angle((x * behavior::KNOB_MAX as f32).round() as i32);
     let (a0, a1) = (angle(t), angle(norm));
     let steps = (((a1 - a0).abs() / 4.0).ceil() as usize).max(1);
     let points: Vec<Pos2> = (0..=steps)
         .map(|i| at(center, radius, a0 + (a1 - a0) * i as f32 / steps as f32))
         .collect();
-    p.add(Shape::line(
-        points,
-        Stroke::new(1.5, RING.gamma_multiply(0.55)),
-    ));
-    dot(p, at(center, radius, a1));
+    p.add(Shape::line(points, Stroke::new(1.5, arc)));
+    dot_in(p, at(center, radius, a1), at_end);
 }
 
 /// The [`ring`] of a horizontal slider: a line from where the set value is (`from`) to where
@@ -110,6 +126,10 @@ pub(super) fn bar(p: &Painter, from: Pos2, to: Pos2) {
 }
 
 fn dot(p: &Painter, at: Pos2) {
+    dot_in(p, at, RING);
+}
+
+fn dot_in(p: &Painter, at: Pos2, color: Color32) {
     p.circle_filled(at, 2.4, Color32::from_black_alpha(160));
-    p.circle_filled(at, DOT_RADIUS, RING);
+    p.circle_filled(at, DOT_RADIUS, color);
 }

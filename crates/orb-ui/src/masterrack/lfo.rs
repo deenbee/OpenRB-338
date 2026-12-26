@@ -7,23 +7,20 @@
 
 use std::f32::consts::PI;
 
-use eframe::egui::{
-    self, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
-};
+use eframe::egui::{self, Color32, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 use orb_engine::master_rack::{
     CvOutput, CvSource, LFO_RATE_MAX_HZ, LFO_RATE_MIN_HZ, LFO_SHUFFLE_MAX, LfoSettings,
     SYNC_DIVISIONS, Waveform,
 };
 
+use super::lfo_skin as look;
 use super::{
-    AMBER, CELL, CREAM, KnobExtra, LABEL, MasterRack, OFF_LED, PLATE_EDGE, PLATE_LIGHT, Spec, WELL,
-    knob_with, led_switch_tip, live, numbered, unit, widget_id,
+    CELL, KnobExtra, MasterRack, PLATE_GAP, Spec, knob_with, min_height_id, numbered, screw,
+    screw_head, widget_id,
 };
 
 /// The unit's title (the front's and the screws').
 pub(super) const TITLE: &str = "ORB-LFO2000  (DUAL LFO, CV ONLY)";
-
-const PANEL: Color32 = Color32::from_rgb(0x1b, 0x1b, 0x1d);
 
 /// The name of an output jack for tooltips: `LFO 1 OUT 2`, `LFO 2 INV 4`, `LFO 1+2 SUM`.
 pub(super) fn cv_name(out: CvOutput) -> String {
@@ -133,18 +130,20 @@ fn fmt_cross(v: f32) -> String {
     }
 }
 
-/// A black panel set into the plate.
-fn panel<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(1.0, Color32::from_black_alpha(200)))
+/// An LFO's section box. Gives what `add` gives and the box.
+fn panel<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> (R, egui::Rect) {
+    let under = ui.painter().add(Shape::Noop);
+    let out = egui::Frame::new()
+        .stroke(Stroke::new(1.0, Color32::TRANSPARENT))
         .corner_radius(10.0)
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             add(ui)
-        })
-        .inner
+        });
+    let r = out.response.rect;
+    ui.painter().set(under, look::section(r));
+    (out.inner, r)
 }
 
 /// The rate LED: it follows the LFO's output (`out`, -1 to 1): dark at the bottom of the
@@ -152,18 +151,12 @@ fn panel<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 fn rate_led(ui: &mut Ui, out: f32, on: bool) {
     let (r, resp) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
     let level = led_level(out, on);
-    let p = ui.painter();
-    let c = r.center();
-    if level > 0.05 {
-        p.circle_filled(c, 7.5, AMBER.gamma_multiply(0.30 * level));
-    }
-    p.circle_filled(c, 4.5, Color32::from_black_alpha(160));
-    p.circle_filled(c, LED_RADIUS, led_color(level));
+    look::lamp(ui.painter(), r.center(), RATE_RADIUS, level);
     resp.on_hover_text("Rate: follows the LFO's output");
 }
 
-/// The radius of the rate LED's lit disc.
-const LED_RADIUS: f32 = 3.5;
+/// The radius of the rate lamp's lit disc (a little more than a switch's).
+const RATE_RADIUS: f32 = 4.1;
 
 /// How lit the rate LED is (0 to 1) for the LFO's output `out`: 0 when the LFO is off.
 fn led_level(out: f32, on: bool) -> f32 {
@@ -174,46 +167,11 @@ fn led_level(out: f32, on: bool) -> f32 {
     }
 }
 
-/// The rate LED's color at `level`.
-fn led_color(level: f32) -> Color32 {
-    OFF_LED.lerp_to_gamma(AMBER, level)
-}
-
 /// The color the rate LED shows for the output `out`, as a pair with its radius (for the
 /// tests).
 #[cfg(test)]
 pub(super) fn led_disc(out: f32, on: bool) -> (f32, Color32) {
-    (LED_RADIUS, led_color(led_level(out, on)))
-}
-
-/// A small triangle button (`up`: pointing up). Returns whether it was clicked.
-fn arrow_button(ui: &mut Ui, up: bool, tip: &str) -> bool {
-    let (r, resp) = ui.allocate_exact_size(vec2(20.0, 16.0), Sense::click());
-    let p = ui.painter();
-    p.rect_filled(
-        r,
-        3.0,
-        if resp.hovered() {
-            PLATE_LIGHT
-        } else {
-            Color32::from_rgb(0x26, 0x28, 0x2c)
-        },
-    );
-    p.rect_stroke(r, 3.0, Stroke::new(1.0, PLATE_EDGE), StrokeKind::Inside);
-    let c = r.center();
-    let s = if up { -1.0 } else { 1.0 };
-    p.add(Shape::convex_polygon(
-        vec![
-            c + vec2(0.0, 3.0 * s),
-            c + vec2(-4.5, -2.5 * s),
-            c + vec2(4.5, -2.5 * s),
-        ],
-        CREAM,
-        Stroke::NONE,
-    ));
-    let clicked = resp.clicked();
-    resp.on_hover_text(tip);
-    clicked
+    (RATE_RADIUS, look::lamp_color(led_level(out, on)))
 }
 
 /// The waveform display: two cycles of the wave, scaled by LEVEL and moved by PHASE, its name
@@ -221,57 +179,47 @@ fn arrow_button(ui: &mut Ui, up: bool, tip: &str) -> bool {
 fn wave_display(ui: &mut Ui, s: &LfoSettings, out: f32) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(112.0, 34.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(r, 4.0, WELL);
-    p.rect_stroke(r, 4.0, Stroke::new(1.0, PLATE_EDGE), StrokeKind::Inside);
-    let mid = r.center().y;
-    p.line_segment(
-        [pos2(r.left() + 3.0, mid), pos2(r.right() - 3.0, mid)],
-        Stroke::new(1.0, Color32::from_white_alpha(18)),
-    );
-    let (left, right) = (r.left() + 4.0, r.right() - 12.0);
-    let amp = (r.height() / 2.0 - 4.0) * s.level.clamp(0.0, 1.0);
+    let area = look::display(p, r, wave_name(s.waveform));
+    let mid = area.center().y;
+    let amp = area.height() / 2.0 * s.level.clamp(0.0, 1.0);
     let phase0 = s.phase_deg / 360.0;
     let n = 96;
     let points: Vec<Pos2> = (0..=n)
         .map(|i| {
             let x = i as f32 / n as f32;
             let v = wave_at(s.waveform, phase0 + 2.0 * x);
-            pos2(left + x * (right - left), mid - v * amp)
+            pos2(area.left() + x * area.width(), mid - v * amp)
         })
         .collect();
-    let color = if s.on {
-        AMBER
-    } else {
-        LABEL.gamma_multiply(0.6)
-    };
-    p.add(Shape::line(points, Stroke::new(1.5, color)));
-    p.text(
-        r.left_top() + vec2(4.0, 1.0),
-        Align2::LEFT_TOP,
-        wave_name(s.waveform),
-        FontId::proportional(7.5),
-        LABEL,
-    );
+    look::trace(p, points, s.on);
     let shown = if s.on { out } else { 0.0 };
-    let live_y = mid - shown * (r.height() / 2.0 - 4.0);
-    let dot = pos2(r.right() - 6.0, live_y);
-    p.circle_filled(dot, 2.6, live::RING);
+    let live_y = mid - shown * (area.height() / 2.0);
+    let dot = pos2(area.right() + 7.0, live_y);
+    p.circle_filled(dot, 3.4, Color32::from_black_alpha(160));
+    p.circle_filled(dot, 2.6, look::dot_color(s.on));
     resp.on_hover_text(format!("Waveform: {}", wave_name(s.waveform)))
 }
 
 /// One LFO's section in ORB-LFO2000 `inst`. `n` is 1 or 2, `out` the LFO's output now. Returns
 /// whether a control changed.
-fn section(ui: &mut Ui, inst: usize, n: usize, s: &mut LfoSettings, out: f32) -> bool {
+fn section(
+    ui: &mut Ui,
+    (inst, n): (usize, usize),
+    s: &mut LfoSettings,
+    out: f32,
+) -> (bool, egui::Rect) {
     let mut changed = false;
     let name = format!("LFO {n}");
-    panel(ui, |ui| {
+    let (_, rect) = panel(ui, |ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(egui::RichText::new(&name).size(11.0).strong().color(CREAM));
+                let text = egui::RichText::new(&name).size(11.0).strong();
+                let r = ui.label(text.color(Color32::TRANSPARENT)).rect;
+                look::lfo_name(ui.painter(), r, &name);
                 let on_tip = format!("{name}: on or off (off outputs 0)");
-                changed |= led_switch_tip(ui, "ON", &mut s.on, &on_tip);
-                changed |= led_switch_tip(
+                changed |= look::switch(ui, "ON", &mut s.on, &on_tip);
+                changed |= look::switch(
                     ui,
                     "SYNC",
                     &mut s.sync,
@@ -288,10 +236,10 @@ fn section(ui: &mut Ui, inst: usize, n: usize, s: &mut LfoSettings, out: f32) ->
                 let mut next = at;
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    if arrow_button(ui, true, "Previous waveform") {
+                    if look::arrow(ui, true, "Previous waveform") {
                         next = (at + waves.len() - 1) % waves.len();
                     }
-                    if arrow_button(ui, false, "Next waveform") {
+                    if look::arrow(ui, false, "Next waveform") {
                         next = (at + 1) % waves.len();
                     }
                 });
@@ -327,6 +275,7 @@ fn section(ui: &mut Ui, inst: usize, n: usize, s: &mut LfoSettings, out: f32) ->
                     &KnobExtra {
                         tip: Some(&tip),
                         key: None,
+                        lfo_look: true,
                     },
                 );
                 let spec = Spec::lin("PHASE", 0.0, 360.0, 0.0, fmt_deg);
@@ -340,6 +289,7 @@ fn section(ui: &mut Ui, inst: usize, n: usize, s: &mut LfoSettings, out: f32) ->
                     &KnobExtra {
                         tip: Some(&tip),
                         key: None,
+                        lfo_look: true,
                     },
                 );
                 let spec = Spec::lin("SHUFFLE", 0.0, LFO_SHUFFLE_MAX, 0.0, fmt_pct);
@@ -353,6 +303,7 @@ fn section(ui: &mut Ui, inst: usize, n: usize, s: &mut LfoSettings, out: f32) ->
                     &KnobExtra {
                         tip: Some(&tip),
                         key: None,
+                        lfo_look: true,
                     },
                 );
                 let spec = Spec::lin("LAG", 0.0, 1.0, 0.0, fmt_pct);
@@ -366,12 +317,13 @@ fn section(ui: &mut Ui, inst: usize, n: usize, s: &mut LfoSettings, out: f32) ->
                     &KnobExtra {
                         tip: Some(&tip),
                         key: None,
+                        lfo_look: true,
                     },
                 );
             });
         });
     });
-    changed
+    (changed, rect)
 }
 
 /// The RATE knob of LFO `n`: Hz (logarithmic), or with SYNC the tempo division, which steps.
@@ -388,6 +340,7 @@ fn rate_knob(ui: &mut Ui, inst: usize, n: usize, s: &mut LfoSettings) -> bool {
             &KnobExtra {
                 tip: Some(&tip),
                 key: None,
+                lfo_look: true,
             },
         );
     }
@@ -419,6 +372,7 @@ fn rate_knob(ui: &mut Ui, inst: usize, n: usize, s: &mut LfoSettings) -> bool {
         &KnobExtra {
             tip: Some(&tip),
             key: Some(&key),
+            lfo_look: true,
         },
     );
     if changed {
@@ -430,17 +384,22 @@ fn rate_knob(ui: &mut Ui, inst: usize, n: usize, s: &mut LfoSettings) -> bool {
 
 /// The front of ORB-LFO2000 `inst`.
 pub(super) fn lfo_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
-    let mut changed = false;
     let out = rack.meters.modules.lfo[inst].out;
     let s = &mut rack.settings.banks[inst].lfo;
-    changed |= unit(ui, &numbered(TITLE, inst as u8), None, |ui| {
+    let title = numbered(TITLE, inst as u8);
+    plate(ui, &title, inst, |ui| {
         let mut changed = false;
+        let mut boxes = [egui::Rect::NOTHING; 2];
+        let mut cross_y = 0.0;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            changed |= section(ui, inst, 1, &mut s.lfo[0], out[0]);
+            let (c, r) = section(ui, (inst, 1), &mut s.lfo[0], out[0]);
+            changed |= c;
+            boxes[0] = r;
             ui.vertical(|ui| {
                 ui.add_space(20.0);
                 ui.allocate_ui(vec2(CELL.x, CELL.y), |ui| {
+                    cross_y = ui.cursor().top() + super::KNOB_SIZE / 2.0 + 8.0;
                     let spec = Spec::lin("2>1 RATE", -1.0, 1.0, 0.0, fmt_cross);
                     changed |= knob_with(
                         ui,
@@ -451,15 +410,66 @@ pub(super) fn lfo_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool 
                         &KnobExtra {
                             tip: Some("LFO2 to LFO1 Rate"),
                             key: None,
+                            lfo_look: true,
                         },
                     );
                 });
             });
-            changed |= section(ui, inst, 2, &mut s.lfo[1], out[1]);
+            let (c, r) = section(ui, (inst, 2), &mut s.lfo[1], out[1]);
+            changed |= c;
+            boxes[1] = r;
         });
+        look::link(ui.painter(), boxes[0], boxes[1], cross_y);
         changed
-    });
-    changed
+    })
+}
+
+/// The unit's plate, laid out as the rack's `unit` lays one out, in its own look.
+fn plate(ui: &mut Ui, title: &str, inst: usize, add: impl FnOnce(&mut Ui) -> bool) -> bool {
+    let min_h = ui
+        .data_mut(|d| d.remove_temp::<f32>(min_height_id()))
+        .unwrap_or(0.0);
+    let surface = ui.painter().add(Shape::Noop);
+    let out = egui::Frame::new()
+        .stroke(Stroke::new(1.0, Color32::TRANSPARENT))
+        .corner_radius(3.0)
+        .inner_margin(egui::Margin::symmetric(16, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height((min_h - 18.0).max(0.0));
+            let row = ui.horizontal(|ui| {
+                let text = egui::RichText::new(title).size(12.0).strong();
+                ui.label(text.color(Color32::TRANSPARENT));
+                let right = egui::Layout::right_to_left(egui::Align::Center);
+                ui.with_layout(right, |_| {});
+            });
+            let number = if inst == 0 {
+                String::new()
+            } else {
+                format!(" #{}", inst + 1)
+            };
+            let row = row.response.rect;
+            let right = ui.max_rect().right();
+            look::title(ui.painter(), row, right, &number);
+            ui.add_space(2.0);
+            add(ui)
+        });
+    let r = out.response.rect;
+    ui.painter().set(surface, look::plate(ui, r));
+    let head = screw_head(title);
+    for (k, c) in [
+        r.left_top() + vec2(8.0, 8.0),
+        r.right_top() + vec2(-8.0, 8.0),
+        r.left_bottom() + vec2(8.0, -8.0),
+        r.right_bottom() + vec2(-8.0, -8.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        screw(ui, c, widget_id(ui, ("master_rack_screw", title, k)), head);
+    }
+    ui.add_space(PLATE_GAP);
+    out.inner
 }
 
 #[cfg(test)]

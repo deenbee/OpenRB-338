@@ -381,6 +381,10 @@ where it sits in the rack does not matter. Both LFOs are on, in the one you star
 one you add, but they change nothing until you plug a cable from one of their outputs. A rack
 file saved with an LFO off keeps it off.
 
+It has a look of its own, an analog modular synthesizer's: brushed aluminum, black fluted knobs
+and red lamps. Every copy looks the same, whatever SKIN says. A knob that a cable moves has a
+dark teal ring from its own position to the value it has now.
+
 <p align="center">
   <img src="lfo.webp" width="720"
     alt="ORB-LFO2000: LFO 1 and LFO 2 with their waveforms, the 2>1 RATE knob between them">

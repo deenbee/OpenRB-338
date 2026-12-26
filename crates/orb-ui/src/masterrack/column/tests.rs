@@ -1,13 +1,14 @@
 //! The module column and the dragging in a headless egui context: the whole window (`show`)
 //! with real pointer events.
 
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{Color32, Key, Modifiers};
 use orb_engine::master_rack::params::{self, ParamRef};
 use orb_engine::master_rack::{
     CvMeter, CvOutput, CvSource, MASTER_IN_MIX, RackCvCable, RackSettings,
 };
 
 use super::super::arrows::arrow_id;
+use super::super::lfo_skin;
 use super::super::plate::plates;
 use super::super::tests::{texts, textured};
 use super::super::{RackTrims, ScrewTurn, fmt_db, patch, show};
@@ -169,17 +170,22 @@ impl Win {
 
     /// How many modulation rings (their dots) are drawn in `r`, at zoom 1.
     fn rings(&self, r: Rect) -> usize {
-        fn walk(s: &egui::Shape, r: Rect) -> usize {
+        self.rings_in(r, live::RING) + self.rings_in(r, lfo_skin::RING)
+    }
+
+    /// The live rings in `r` whose dot is `color`.
+    fn rings_in(&self, r: Rect, color: Color32) -> usize {
+        fn walk(s: &egui::Shape, r: Rect, color: Color32) -> usize {
             match s {
-                egui::Shape::Vec(v) => v.iter().map(|s| walk(s, r)).sum(),
+                egui::Shape::Vec(v) => v.iter().map(|s| walk(s, r, color)).sum(),
                 egui::Shape::Circle(c) => {
-                    let dot = c.radius == live::DOT_RADIUS && c.fill == live::RING;
+                    let dot = c.radius == live::DOT_RADIUS && c.fill == color;
                     usize::from(dot && r.contains(c.center))
                 }
                 _ => 0,
             }
         }
-        self.shapes.iter().map(|c| walk(&c.shape, r)).sum()
+        self.shapes.iter().map(|c| walk(&c.shape, r, color)).sum()
     }
 
     /// Shows or hides the column with the top bar's MODULES switch.
@@ -285,14 +291,18 @@ fn every_kind_has_its_name_and_its_front_in_the_skin() {
             assert!(title.is_some(), "{texture:?}: the front of {name}");
             assert!(w.rack.column.heights[&kind] > 40.0, "{name}");
         }
-        let part = art::part("rack_grain").expect("the grain");
-        let grain = crate::app::part_texture_ids(&w.ctx, part.uri);
-        let plates = textured(&w.shapes)
-            .into_iter()
-            .filter(|(id, r, _)| inside(r.center()) && grain.iter().any(|(g, _)| g == id))
-            .count();
-        let want = if texture == RackTexture::Grain { 12 } else { 0 };
-        assert_eq!(plates, want, "{texture:?}");
+        let plates = |name| {
+            let part = art::part(name).expect(name);
+            let ids = crate::app::part_texture_ids(&w.ctx, part.uri);
+            textured(&w.shapes)
+                .into_iter()
+                .filter(|(id, r, _)| inside(r.center()) && ids.iter().any(|(g, _)| g == id))
+                .count()
+        };
+        // ORB-LFO2000 has its own aluminum at every SKIN, the other kinds the grain of SKIN 2
+        let want = if texture == RackTexture::Grain { 11 } else { 0 };
+        assert_eq!(plates("rack_grain"), want, "{texture:?}");
+        assert_eq!(plates("rack_face_lfo"), 1, "{texture:?}");
     }
 }
 
@@ -804,7 +814,18 @@ fn the_second_lfos_rings_are_on_their_own_plates() {
     w.frames(3);
     let lfo = |inst| Plate::Module(ModuleRef::new(ModuleKind::Lfo, inst));
     let plates = [lfo(0), lfo(1), Plate::Module(eq(0)), Plate::Module(eq(1))];
-    let dots = |w: &Win| plates.map(|p| w.rings(w.plate(p)));
+    // each plate's rings are in its own color: ORB-LFO2000's on its aluminum, the rack's teal
+    // on the others, and none in the other one
+    let (own, teal) = (lfo_skin::RING, live::RING);
+    let dots = |w: &Win| {
+        let colors = [(own, teal), (own, teal), (teal, own), (teal, own)];
+        std::array::from_fn(|i| {
+            let (color, wrong) = colors[i];
+            let r = w.plate(plates[i]);
+            assert_eq!(w.rings_in(r, wrong), 0, "plate {i}");
+            w.rings_in(r, color)
+        })
+    };
     assert_eq!(dots(&w), [0; 4]);
     let meter = |key| {
         Some(CvMeter {

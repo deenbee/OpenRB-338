@@ -35,6 +35,7 @@ mod column;
 mod docs_page_test;
 mod gr_meter;
 mod lfo;
+mod lfo_skin;
 mod live;
 mod machine;
 mod mark;
@@ -804,6 +805,8 @@ struct KnobExtra<'a> {
     /// the control's field itself (the division index of a synced LFO); else the control is
     /// found by the address of the value.
     key: Option<&'a str>,
+    /// Whether the knob is drawn as ORB-LFO2000's own (`lfo_skin`).
+    lfo_look: bool,
 }
 
 /// [`knob`] with a value tooltip, and a live ring and a driver in the tooltip when a cable
@@ -848,6 +851,13 @@ fn knob_with(
         }
     }
     let center = pos2(cell.center().x, cell.top() + KNOB_SIZE / 2.0 + 8.0);
+    if extra.lfo_look {
+        let shown = text.map_or_else(|| (spec.fmt)(*value), str::to_string);
+        let live_at = live.as_ref().map(|l| l.norm);
+        lfo_skin::knob(ui, cell, t, live_at, spec.label, &shown);
+        knob_tip(resp, spec, *value, live.as_ref(), locked, extra);
+        return *value != before;
+    }
     let painter = ui.painter();
     // the scale: eleven ticks over the 270 degrees, lit up to the value
     let lit = (t * 10.0 + 0.001).floor() as i32;
@@ -887,11 +897,23 @@ fn knob_with(
         FontId::monospace(10.5),
         if locked { LABEL } else { AMBER },
     );
+    knob_tip(resp, spec, *value, live.as_ref(), locked, extra);
+    *value != before
+}
+
+fn knob_tip(
+    resp: egui::Response,
+    spec: &Spec,
+    value: f32,
+    live: Option<&live::Live>,
+    locked: bool,
+    extra: &KnobExtra,
+) {
     let mut tip = String::new();
     if let Some(name) = extra.tip {
-        tip = format!("{name}: {}", (spec.fmt)(*value));
+        tip = format!("{name}: {}", (spec.fmt)(value));
     }
-    if let Some(l) = &live {
+    if let Some(l) = live {
         let eff = (spec.fmt)(l.effective);
         if !tip.is_empty() {
             tip.push('\n');
@@ -907,7 +929,6 @@ fn knob_with(
     if !tip.is_empty() {
         resp.on_hover_text(tip);
     }
-    *value != before
 }
 
 /// The panel's knob art in `rect` after the TEXTURE switch (OFF the 808's red knob, 1 the
@@ -4444,6 +4465,8 @@ mod tests {
             "knob_909_body",
             "knob_303_body",
             "knob_22_body",
+            // ORB-LFO2000's own knob, whatever the TEXTURE: the part that does not turn
+            "rack_knob_lfo_body",
         ];
         let tiles = [
             "desk_tile",
@@ -4483,7 +4506,8 @@ mod tests {
                 RackTexture::Desk => ("desk tile", &tiles),
                 _ => ("rack_grain", &["rack_grain"]),
             };
-            for (what, names) in [("knob", &knobs[..]), plate, ("wood", &woods[..])] {
+            let lfo: (&str, &[&str]) = ("lfo face", &["rack_face_lfo"]);
+            for (what, names) in [("knob", &knobs[..]), plate, ("wood", &woods[..]), lfo] {
                 let run = format!("{what} {texture:?} zoom {zoom} ppp {ppp} flipped {flipped}");
                 let mut asked = vec![];
                 for name in names {
@@ -4519,15 +4543,18 @@ mod tests {
                 eprintln!("{run}: {checked} sides checked, {skipped} skipped");
                 // every part is drawn and every side checked, none skipped: the front's 63
                 // knobs (MASTER IN's trim is a slider) and the machines' 4 pans, the back's 131
-                // (its trims), the 14 plates with the rack's surface (the machines have their
-                // own on the front) and the 2 wood sides, two sides each
+                // (its trims), the 13 plates with the rack's surface (the machines and
+                // ORB-LFO2000 have their own on the front), ORB-LFO2000's face and the 2 wood
+                // sides, two sides each
                 let want = match what {
                     "knob" if flipped => 262,
                     "knob" => 134,
                     // the back's plates all have the rack's surface
                     "rack_grain" | "desk tile" if flipped => 36,
                     "wood" => 4,
-                    _ => 28,
+                    "lfo face" if flipped => 0,
+                    "lfo face" => 2,
+                    _ => 26,
                 };
                 assert_eq!((checked, skipped), (want, 0), "{run}");
             }

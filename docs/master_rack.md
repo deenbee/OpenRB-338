@@ -665,8 +665,13 @@ uno por salida), y un cable a un control del propio LFO actúa un bloque despué
 desviaciones aceptadas en la revisión.
 
 **La placa en la ventana** (`crates/orb-ui/src/masterrack/lfo.rs`, `live.rs`, task-195). La
-unidad va arriba, debajo de los medidores, en la misma placa y textura que el resto (TEXTURE OFF,
-1 y 2, a todo zoom). Dos secciones, LFO 1 y LFO 2, con la perilla cruzada `2>1 RATE` entre ellas;
+unidad va debajo de las cuatro máquinas y tiene un aspecto propio, de sintetizador modular
+analógico (task-278, `lfo_skin.rs`): aluminio cepillado, perillas negras estriadas con marca
+blanca, líneas impresas finas y lámparas rojas redondas. No sigue a SKIN ni a la piel del
+panel, y todas las copias son iguales; el título lleva el número de la copia. El aluminio y la
+perilla son partes propias (`orb-ui-art`, `parts/lfo.rs`: `rack_face_lfo`, `rack_knob_lfo_*`),
+rasterizadas una vez por tamaño; lo demás lo pinta la interfaz en los lugares de siempre.
+Atrás la placa es la común, con una marca de aluminio y rojo junto al nombre. Dos secciones, LFO 1 y LFO 2, con la perilla cruzada `2>1 RATE` entre ellas;
 cada sección: ON, SYNC, un LED de tasa que sigue la salida del LFO (`meters.modules.lfo`, la de
 su copia), el selector
 de forma de onda (flechas arriba y abajo o la rueda sobre la pantalla) con su pantalla (dos
@@ -678,7 +683,7 @@ Los presets de fábrica y el rack del arranque tienen los dos LFO encendidos y s
 
 **Anillos vivos.** Una perilla de cualquier unidad cuyo control lleva un cable muestra su valor
 efectivo (`meters.modules.lfo[n].cv`, normalizado en la curva del control): un arco fino turquesa
-desde la posición de la perilla hasta el valor efectivo, con un punto, y su tooltip dice qué
+(oscuro sobre el aluminio de ORB-LFO2000) desde la posición de la perilla hasta el valor efectivo, con un punto, y su tooltip dice qué
 salida la maneja (`Driven by LFO 1 OUT 2: now ...`, o `ORB-LFO2000 #2 LFO 1 OUT 2` la de una
 copia). Vale para cualquier copia de un módulo, cada una con su banco (task-207). La perilla se reconoce por la dirección del valor que
 edita (`Param::field_addr`, nunca se desreferencia) o, la RATE con SYNC (el índice de la
