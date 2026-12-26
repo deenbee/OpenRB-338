@@ -1289,6 +1289,34 @@ mod tests {
 
     use super::*;
 
+    /// A third-party module's vendor must not be a name the rack already uses: every built-in
+    /// kind, unit and machine is reserved (docs/third_party_modules.md 4.2). A new one fails
+    /// here until it is added to orb-modules' list.
+    #[test]
+    fn built_in_names_are_reserved_for_third_party_modules() {
+        let mut names: Vec<String> = Unit::ALL.iter().map(|u| u.key().to_string()).collect();
+        for kind in ModuleKind::ALL {
+            let copies = if kind == ModuleKind::Machine {
+                MACHINES
+            } else {
+                1
+            };
+            for inst in 0..copies {
+                names.push(module_key(ModuleRef::new(kind, inst as u8)));
+            }
+        }
+        // The CV outputs' first words (`lfo1`, `lfo2`, `sum`), and the ids' form of the two
+        // fixed ends.
+        names.extend(CvOutput::all().map(|o| o.key().split('.').next().unwrap().to_string()));
+        names.extend(["master-in", "master-out"].map(String::from));
+        for name in names {
+            assert!(
+                orb_modules::manifest::RESERVED_VENDORS.contains(&name.as_str()),
+                "{name:?} is not in orb_modules::manifest::RESERVED_VENDORS"
+            );
+        }
+    }
+
     fn busy() -> MasterRackSettings {
         let mut s = MasterRackSettings {
             active: true,

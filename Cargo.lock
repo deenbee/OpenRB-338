@@ -3273,6 +3273,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "orb-modules"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "roxmltree 0.21.2",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "orb-player"
 version = "0.1.0"
 dependencies = [
@@ -3309,6 +3319,7 @@ dependencies = [
  "image",
  "orb-cli",
  "orb-engine",
+ "orb-modules",
  "orb-player",
  "orb-testkit",
  "orb-ui-art",

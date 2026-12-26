@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-12-22T00:53:04Z'
-updated_date: '2026-12-26T16:20:21Z'
+updated_date: '2026-12-26T16:52:26Z'
 labels:
   - tools
   - docs
@@ -29,7 +29,7 @@ document; the SDK only makes it comfortable.
 
 - crates/orb-module-sdk (no run-time dependencies) and its macro crate, the helpers listed there, and
   a panic hook that leaves the text in `message`.
-- examples/modules/orb.tapedelay, out of the main workspace so that `cargo test` needs no wasm target;
+- examples/modules/acme.tapedelay, out of the main workspace so that `cargo test` needs no wasm target;
   CI installs the target and builds it.
 - Publishing on crates.io is the user's step: do not publish.
 
@@ -43,7 +43,7 @@ clears lazily because orb_reset has fuel for about 2 MB of clearing.
 <!-- AC:BEGIN -->
 - [ ] #1 A module without unsafe code builds from the SDK for wasm32-unknown-unknown and passes the host's checks
 - [ ] #2 The macro makes Controls, Changed and Meters from module.toml, and a bad manifest is a compile error that names the key
-- [ ] #3 The example orb.tapedelay sounds as section 3.6's module within 1e-9, and has a panel, two presets and a LICENSE
+- [ ] #3 The example acme.tapedelay sounds as section 3.6's module within 1e-9, and has a panel, two presets and a LICENSE
 - [ ] #4 orb_module.h compiles as C, and its sizes and offsets are checked against the Rust layout
 - [ ] #5 cargo test of a module runs natively with test::Host, and CI builds and checks the example
 - [ ] #6 The license decided in task-245 is in the three pieces and in the README

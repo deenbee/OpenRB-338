@@ -698,7 +698,10 @@ pub extern "C" fn orb_process(frames: i32) -> i32 {
 
 ## 4. The manifest, `module.toml`
 
-TOML 1.0 in UTF-8, at most 64 KiB.
+TOML in UTF-8, at most 64 KiB (read with the `toml` crate; a byte order mark is passed over). A
+module author writes TOML 1.0. Where a number is asked for, an integer will do. A text that orb
+shows (a name, a label, a step, a unit, the author, the description) has no control character and
+no character that turns the direction of text, and one that is required is not only spaces.
 
 ### 4.1 Top level and `[module]`
 
@@ -711,7 +714,7 @@ TOML 1.0 in UTF-8, at most 64 KiB.
 | `module.version` | string | `MAJOR.MINOR.PATCH`, Semantic Versioning 2.0, no suffix |
 | `module.abi` | string | `"1.0"`: what `orb_abi` returns |
 | `module.author` | string | 1 to 64 characters |
-| `module.license` | string | an SPDX expression, or `"LicenseRef-..."`; the text is in `LICENSE`. With the SDK: GPL-3.0-only or compatible with it (9.4) |
+| `module.license` | string | an SPDX expression, or `"LicenseRef-..."`; the text is in `LICENSE`. With the SDK: GPL-3.0-only or compatible with it (9.4). A load checks only the expression's form, not its ids |
 | `module.description` | string | optional, at most 200 characters |
 | `module.homepage` | string | optional, an `https://` address; shown as text, never opened by orb alone |
 | `module.latency` | integer | 0 to 4096 frames at 44100 Hz; 0 if left out |
@@ -723,8 +726,11 @@ TOML 1.0 in UTF-8, at most 64 KiB.
 
 - **Reserved vendors**: every built-in key's first word (`lfo`, `input`, `eq`, `stereo`, `vinyl`,
   `bitcrush`, `rotary`, `saturation`, `compressor`, `classcomp`, `limiter`, `mixer`, `splitter`,
-  `sub-clean`), the ports' and outputs' (`master-in`, `master-out`, `lfo1`, `lfo2`, `sum`), and
-  `orb`, which is this project's own.
+  `sub-clean` and `sub_clean`), the ports' and outputs' (`master-in`, `master-out`, `master_in`,
+  `master_out`, `lfo1`, `lfo2`, `sum`), the
+  four machine modules' (`machine`, `machine_303a`, `machine_303b`, `machine_808`,
+  `machine_909`), and `orb`, which is this project's own. orb cannot tell who wrote a module, so
+  it loads no `orb.` module at all.
 - **Names Windows cannot have as a folder** are refused as a vendor: `con`, `prn`, `aux`, `nul`,
   `com1` to `com9`, `lpt1` to `lpt9`.
 
@@ -765,8 +771,12 @@ CV follows the rule of the built-in controls (`params::apply_cv`): a cable moves
 control by `cv * trim` of its whole range in its curve, a switch toggles, a stepped control steps.
 Any LFO output can go to any control with a jack, and to `active`.
 
+A step's name is used once (5.3 saves it by name). `scale` is not 0 and, like `min` and `max`, at
+most 1e9 in size. A key of another kind (`min` on a switch) is an unknown key (4.5).
+
 **`[[meter]]`** (0 to 8): `key`, `label`, `min`, `max` (as a control's) and `hold`: `"max"` shows
-the largest value of a 1024-frame call, `"last"` the newest.
+the largest value of a 1024-frame call, `"last"` the newest. All five are required, and a meter's
+label is 1 to 10 characters, unique among the meters.
 
 **`[panel]`**: `height`, and the parts, `[[panel.part]]`, of section 7. The whole table may be left
 out when there is no `panel.svg` (7.1).
@@ -919,6 +929,9 @@ default = 1                     # WORN; the ABI gets 1.0
 
 - orb checks the whole file and reports **every** problem, each with its key, what was found and
   what was expected (as `orb song check` does). `orb module check` prints the same list.
+- The list of one file is cut at **100 problems**. A warning is listed only while the list holds
+  fewer than 50 lines, so that errors have room. When anything was left out, one more line says
+  how many.
 - An error leaves the module out of the rack. It keeps its cell in the module column, dimmed, with
   the first problem in the tooltip. A song that uses it treats it as missing (5.4). The app and
   the other modules are not affected.
@@ -931,6 +944,13 @@ default = 1                     # WORN; the ABI gets 1.0
 `name`, and a table `controls` by control key. Missing controls take their default, unknown ones are
 ignored. The plate lists them in a PRESET menu, as ORB-EQ1 and ORB-Vinyl have; `active` is not
 part of a preset.
+
+- `id` is the module's id and `name` is 1 to 24 characters, used by one preset only. A value is a
+  number in the control's range, `true` or `false` for a switch, and for a stepped control the
+  step's name or its number.
+- A preset with an error is left out of the menu and reported; **the module still loads**. The
+  files are read in the byte order of their names, the first 64 of them.
+- A scan does not read the presets (6.2).
 
 ## 5. Keys and files
 
@@ -1068,12 +1088,27 @@ ReBirth's drum samples and panel, modules are effects of the Master Rack.
 1. **At start**, on a worker thread: list the folders, read and check each `module.toml`, and look
    at the sizes of the other files. The registry, sorted by id, goes to the UI. The window never
    waits for it.
-2. **When the column first shows a module**: its art (7).
-3. **When a rack first needs a module**: compile and check it (3.4).
+2. **At the first need of a module's art** (the column shows it, or a rack asks for the module,
+   whichever comes first): read and check its drawings (7). A rack **never gets a module whose
+   drawings were not checked**: a list shows only a module's id, name, author, version, license,
+   problems and state (not checked yet, good or bad), and its manifest and drawings come only
+   from `Registry::get` or `ModuleEntry::checked` of orb-modules, which do the check. A failure
+   is remembered until the next scan; from then on the module is invalid like one with a bad
+   manifest, and a song or rack that uses it treats it as **missing** (5.4), with the file's name.
+3. **When a rack first needs a module**: after 2, compile and check it (3.4).
 
 RESCAN repeats step 1. The modules in the rack keep the version they run until they are removed or
 the song is opened again. A song opened during the scan waits for it before it calls a module
-missing. Links to folders outside the modules folder are not followed.
+missing.
+
+**No link is followed**, wherever it points (a symbolic link, or a Windows junction): a link in
+place of a module's folder, of a file or of `parts/` or `presets/` is a problem of that module.
+The modules folder itself may be a link. A file is also opened without following a link put in
+its place after that check; a link put in the place of a folder above it (`parts/`) during a read
+is not detected. Files in the modules folder and names that begin with a
+dot are passed over. Of a modules folder or a `presets/` with more than 4,096 entries, the first
+4,096 in byte order are listed. A default folder that is not there is an empty one; a folder
+asked for by `--modules-dir` or `ORB_MODULES_DIR` must be there.
 
 ### 6.3 In the module column [D] (task-246)
 
@@ -1090,6 +1125,7 @@ small, the name, the author and the count, dragged like any other.
 | `dsp.wasm` / `module.toml` / `panel.svg` / each part | 8 MiB / 64 KiB / 512 KiB / 128 KiB |
 | Memory per copy | 16 MiB, so 384 MiB for a full rack at worst |
 | Inputs / outputs / controls / meters | 4 / 2 / 64 / 8 |
+| Panel parts / presets (of 64 KiB each) | 256 / 64 |
 | Latency | 4096 frames a module, 8,000 a path |
 
 ## 7. The panel
@@ -1116,40 +1152,59 @@ it does not bring is the rack's:
 The panel and each knob are independent: a module may have its own panel with the rack's knobs, or
 its own knobs on the rack's plate. A `panel.svg` that breaks the rules of 7.2, or a knob's drawing
 that is missing or breaks them, makes the module invalid: orb says which file, and does not fall
-back to the rack's art in silence.
+back to the rack's art in silence. The drawings are checked at the module's first need (6.2), so
+a scan alone does not yet say that they are good.
 
 **Without a layout** [D]. `[[panel.part]]` may be left out altogether, and only altogether, when there
 is no `panel.svg`. orb then lays the controls out: a part per control in the manifest's order (a knob
 of 42, a switch if it is on or off), then a `meter` per meter, in rows from left to right, each row
 centered and wrapped at 840 units; `panel.height` is left out too and follows from the rows, also
 above the 480 of 7.2 (64 knobs take 6 rows, 528 units). So a module can be made without drawing or
-placing anything.
+placing anything. A `panel.svg` of a module with no control and no meter needs no part.
 
 ### 7.2 `panel.svg`
 
 Optional (7.1). The fixed art under the controls. Its root's `viewBox` **must** be `0 0 840 H`, where `H` is
 `panel.height`, 40 to 480. What it leaves transparent shows the plate.
 
-orb draws it with resvg, as its own art, and accepts a static subset of SVG 1.1. It refuses:
-`<image>`, `<feImage>`, `<text>`, `<script>`, `<style>`, `<foreignObject>`, `<filter>`, animation,
-`href` or `xlink:href` to anything but `#id` in the same file, `url(...)` to anything but `#id` in
-any attribute (`fill`, `clip-path`, `mask` and the others) **and inside `style="..."`**, `@import`,
-a `DOCTYPE`, and more than 20,000 elements. The app has no fonts for SVG text, so letters in the art
-are paths. The names of the controls need no art: orb prints them.
+orb draws it with resvg, as its own art, and accepts a static subset of SVG 1.1. What it accepts
+is a list: `<svg>` (the root only), `<g>`, `<defs>`, `<symbol>`, `<use>`, `<path>`, `<rect>`,
+`<circle>`, `<ellipse>`, `<line>`, `<polyline>`, `<polygon>`, `<linearGradient>`,
+`<radialGradient>`, `<stop>`, `<clipPath>`, `<mask>`, and `<title>`, `<desc>`, `<metadata>` with
+text only, all in the SVG namespace (export "plain SVG"). So there is no `<image>`, `<feImage>`,
+`<text>`, `<script>`, `<style>`, `<foreignObject>`, `<filter>` or animation, and also no
+`<pattern>` or `<marker>`, whose drawing cost has no bound. It also refuses:
+
+- `href` or `xlink:href` to anything but `#id` in the same file, `url(...)` to anything but `#id`
+  in any attribute (`fill`, `clip-path`, `mask` and the others) **and inside `style="..."`**;
+  a CSS escape or comment in `style`; event handlers (`on...`); `@import` anywhere in the file;
+- a `DOCTYPE`, a processing instruction, an id used twice;
+- more than 20,000 elements or a depth of more than 32, **counting what each reference pulls
+  in**, and references that lead back to themselves;
+- more than 256 stops in a gradient, 256 attributes on a tag or 32 `xmlns` in the file.
+
+The app has no fonts for SVG text, so letters in the art are paths. The names of the controls need
+no art: orb prints them. A renderer takes the drawing as the checks read it (orb-modules'
+`Module::art`), never the file again.
 
 ### 7.3 `[[panel.part]]`
 
 `x` and `y` are the part's **center**. A part must lie inside the panel, and every control must have
-exactly one part, unless the module leaves the layout to orb (7.1).
+exactly one `knob`, `switch` or `selector`, unless the module leaves the layout to orb (7.1). A
+`value` may show a control besides it, and a meter needs no part. Inside the panel means the
+part's box: a knob's cell (below), `w` by `h` of a meter, `size` of a led, the width of a value,
+and the center alone of a switch or a selector. `led` needs its `size`, and `value` has a
+`control` or a `meter`, not both. A part's drawing is `parts/<name>.svg`, the name 1 to 64 of
+`a`-`z`, `0`-`9`, `_` and `-`, and not a Windows device name (`con`, `com1` and the like).
 
 | `kind` | Other keys | Draws |
 |---|---|---|
 | `knob` | `control`, `size` (24 to 96, 42 if left out), `body`, `pointer` | a knob with its label and value under it; for continuous and stepped controls |
 | `switch` | `control` | an LED switch with its label |
 | `selector` | `control` | a row of buttons with the steps' names; for stepped controls |
-| `meter` | `meter`, `w`, `h` | a bar, vertical if `h > w` |
-| `led` | `meter`, `size` (6 to 24) | a light as bright as the meter's position in its range |
-| `value` | `control` or `meter`, `w` | the value as text |
+| `meter` | `meter`, `w` (above 0, at most 840), `h` (above 0, at most 480) | a bar, vertical if `h > w` |
+| `led` | `meter`, `size` (6 to 24, required) | a light as bright as the meter's position in its range |
+| `value` | `control` or `meter`, `w` (above 0, at most 840) | the value as text |
 
 - A knob uses the rack's own knob, which follows the skin and TEXTURE. With `body` and `pointer`,
   both or neither, it uses the module's art: two square SVG files under `parts/`, by the rules of
@@ -1158,10 +1213,12 @@ exactly one part, unless the module leaves the layout to orb (7.1).
 - Dragging, `Shift`, the wheel, a double click for the default, the live ring of a CV cable and the
   tooltips are those of the built-in knobs.
 - A knob takes `size` + 28 units across and `size` + 46 down with its texts (the rack's `CELL` for
-  a knob of 42). Parts may not overlap by that measure; `orb module check` says which ones do.
+  a knob of 42). Knobs may not overlap by that measure, their boxes centered on `x`, `y` (touching
+  is allowed): an error of the manifest, which `orb module check` shows. The other kinds have no
+  such measure and are not checked against each other.
 
-The drawings of the example (4.4). They were only read against the rules above; orb has not drawn
-them yet.
+The drawings of the example (4.4). orb-modules' checks accept them (its tests read them from this
+document); orb has not drawn them yet.
 
 `panel.svg`:
 
@@ -1220,7 +1277,7 @@ import nothing. It cannot tell on which computer it runs.
 | A bug in wasmtime | the LTS branch, updated with each release; no signal handler, few features (1.4) |
 | Tampered compiled code | never on disk (1.5) |
 | Hostile SVG or TOML | the subset and limits of 4 and 7.2, checked before resvg sees the file |
-| Paths that leave the folder (`../`, absolute, links) | `body` and `pointer` must match `parts/<name>.svg`; links are not followed |
+| Paths that leave the folder (`../`, absolute, links) | `body` and `pointer` must match `parts/<name>.svg`; no link is followed (6.2) |
 | Very loud or broken output | a sample that is not finite is a fault. A loud one is allowed, as in any effect; MASTER OUT is clamped to 16 bits as today |
 | Misleading names | the id and the author are on the back and in the tooltip; `orb` and built-in names are reserved |
 
@@ -1268,7 +1325,8 @@ orb_module!(TapeDelay, "module.toml");
 - Other languages use section 3 directly. The SDK has a C header, `orb_module.h`, with the layout,
   the error codes and the six prototypes.
 
-**The example** in the repository is `examples/modules/orb.tapedelay`: the one of 3.6 written with
+**The example** in the repository is `examples/modules/acme.tapedelay` (the vendor `orb` is
+reserved, 4.2): the one of 3.6 written with
 the SDK, with its panel and two presets. CI builds and checks it; it is not in the packages.
 
 ### 9.2 `orb module new` and `pack`
@@ -1288,7 +1346,7 @@ errors, 1 with one.
 | Check | Error if | How |
 |---|---|---|
 | The manifest and the art | anything of 4 and 7 | |
-| Its license is free (9.4) | `module.license` is not on the list of free licenses compatible with GPL-3.0-only, or `LICENSE` is missing or empty | the list is in the check; `LicenseRef-...` is an error |
+| Its license is free (9.4) | `module.license` is not on the list of free licenses compatible with GPL-3.0-only, or `LICENSE` is missing or empty | the list is in the check (`orb_modules::license::check_free`); `LicenseRef-...` is an error, unless an `OR` offers a free one |
 | It loads | 3.4 fails | |
 | Its memory is fixed | warning: `memory.grow` or `table.grow` is called after `orb_init` | reported only. It is allowed: the call returns -1, as when the module plays (3.1) |
 | No faults | any | 10 s of noise, a sine sweep, impulses, silence and full-scale squares; controls at their defaults, all at `min`, all at `max`, and 200 random sets with a fixed seed, changed every 32 frames |

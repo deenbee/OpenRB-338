@@ -1,0 +1,8 @@
+format = "orb-module-preset"
+id = "acme.tapedelay"
+name = "Slapback"
+
+[controls]
+time_ms = 120.0
+feedback = 0.1
+mix = 0.35

@@ -1,0 +1,18 @@
+[package]
+name = "orb-modules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Both are in Cargo.lock already (MIT OR Apache-2.0).
+toml = "=0.9.12"
+roxmltree = "0.21.2"
+
+[target.'cfg(unix)'.dependencies]
+# In Cargo.lock already (MIT OR Apache-2.0): for O_NOFOLLOW.
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"

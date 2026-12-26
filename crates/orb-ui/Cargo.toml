@@ -55,6 +55,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 orb-ui-art = { path = "../orb-ui-art" }
 # The gated tests' external inputs (task-121).
 orb-testkit = { path = "../orb-testkit" }
+# The test that no third-party module can take a built-in module's name (rack_file).
+orb-modules = { path = "../orb-modules" }
 tempfile = "3.27.0"
 
 [build-dependencies]
