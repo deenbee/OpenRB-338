@@ -11,6 +11,7 @@ use std::process::Command;
 
 /// `Command::new(program)`, started without a console window on Windows.
 pub fn test_command(program: impl AsRef<OsStr>) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))] // only Windows changes it
     let mut c = Command::new(program);
     #[cfg(windows)]
     {
