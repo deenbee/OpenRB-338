@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+  <defs>
+    <linearGradient id="skirt" x1="0.15" y1="0.1" x2="0.85" y2="0.9">
+      <stop offset="0" stop-color="#f3ecda"/>
+      <stop offset="1" stop-color="#a59d89"/>
+    </linearGradient>
+    <linearGradient id="cap" x1="0.15" y1="0.1" x2="0.85" y2="0.9">
+      <stop offset="0" stop-color="#d9d0ba"/>
+      <stop offset="1" stop-color="#f6f0e0"/>
+    </linearGradient>
+    <path id="notch" d="M20 1.2V4.6" stroke="#6f6857" stroke-width="1.3" stroke-linecap="round"/>
+    <g id="third">
+      <use href="#notch"/>
+      <use href="#notch" transform="rotate(20 20 20)"/>
+      <use href="#notch" transform="rotate(40 20 20)"/>
+      <use href="#notch" transform="rotate(60 20 20)"/>
+      <use href="#notch" transform="rotate(80 20 20)"/>
+      <use href="#notch" transform="rotate(100 20 20)"/>
+    </g>
+  </defs>
+  <circle cx="20" cy="20" r="19.5" fill="#0b1415"/>
+  <circle cx="20" cy="20" r="18.5" fill="url(#skirt)"/>
+  <use href="#third"/>
+  <use href="#third" transform="rotate(120 20 20)"/>
+  <use href="#third" transform="rotate(240 20 20)"/>
+  <circle cx="20" cy="20" r="14" fill="#7d7563"/>
+  <circle cx="20" cy="20" r="13.2" fill="url(#cap)"/>
+</svg>

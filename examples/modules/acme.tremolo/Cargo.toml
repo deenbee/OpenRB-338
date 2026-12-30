@@ -1,0 +1,20 @@
+[package]
+name = "tremolo"
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+orb-module-sdk = { path = "../../../crates/orb-module-sdk" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# Its own workspace: `cargo build` in the repository's root needs no WebAssembly target.
+[workspace]

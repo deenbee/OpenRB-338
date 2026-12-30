@@ -1,0 +1,17 @@
+[package]
+name = "orb-module-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Write modules for the Master Rack of OpenRB-338 in Rust"
+readme = "README.md"
+
+[dependencies]
+# Runs in the compiler only: a module's dsp.wasm holds this crate, the standard library and the
+# module, and nothing else.
+orb-module-sdk-macros = { path = "../orb-module-sdk-macros" }
+
+[dev-dependencies]
+# Compiles include/orb_module.h in a test (MIT OR Apache-2.0, in Cargo.lock already).
+cc = "1.10.0"

@@ -52,3 +52,7 @@ required-features = ["host"]
 [[test]]
 name = "host_compile"
 required-features = ["host"]
+
+[[test]]
+name = "sdk"
+required-features = ["host"]

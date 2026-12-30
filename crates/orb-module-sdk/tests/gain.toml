@@ -1,0 +1,27 @@
+format = "orb-module"
+manifest = 1
+
+[module]
+id = "acme.gain"
+name = "Gain"
+version = "1.0.0"
+abi = "1.0"
+author = "Acme Audio"
+license = "GPL-3.0-only"
+
+[[input]]
+key = "in"
+label = "AUDIO IN"
+
+[[output]]
+key = "out"
+label = "AUDIO OUT"
+
+[[control]]
+key = "gain"
+label = "GAIN"
+kind = "continuous"
+min = -60.0
+max = 12.0
+default = 0.0
+unit = "dB"

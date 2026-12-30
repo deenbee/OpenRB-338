@@ -3533,6 +3533,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "orb-module-sdk"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "orb-module-sdk-macros",
+]
+
+[[package]]
+name = "orb-module-sdk-macros"
+version = "0.1.0"
+dependencies = [
+ "orb-modules",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "orb-modules"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,9 @@
+format = "orb-module-preset"
+id = "acme.tapedelay"
+name = "Dub"
+
+[controls]
+time_ms = 480.0
+feedback = 0.75
+tone_hz = 1800.0
+mix = 0.4

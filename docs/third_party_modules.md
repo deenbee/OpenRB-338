@@ -1041,7 +1041,8 @@ h = 12.0
 ```
 
 The manifest names three drawings, `panel.svg` and the two files of the TONE knob. They are in 7.3.
-task-248 uses this module as its test, and task-255 ships it, finished, as the example.
+orb-modules uses this module in its tests, and `examples/modules/acme.tapedelay` is the finished one,
+with this same manifest.
 
 A stepped control looks like this:
 
@@ -1389,8 +1390,10 @@ and the center alone of a switch or a selector. `led` needs its `size`, and `val
   is allowed): an error of the manifest, which `orb module check` shows. The other kinds have no
   such measure and are not checked against each other.
 
-The drawings of the example (4.4). orb-modules' checks accept them (its tests read them from this
-document); orb has not drawn them yet.
+Drawings for the manifest of 4.4, as simple as can be. orb-modules' checks accept them (its tests
+read them from this document). The finished ones are in `examples/modules/acme.tapedelay`, looked at
+with resvg from 0.75x to 4x; the app does not draw a module's front before task-253. When you draw
+around a knob, its center is 15 units above that of its part, which holds the texts too.
 
 `panel.svg`:
 
@@ -1477,7 +1480,8 @@ impl Module for TapeDelay {
         if changed.tone_hz() { /* c.tone_hz is an f64 */ }
     }
     fn process(&mut self, io: &mut Io) -> Result<(), Error> {
-        let (input, output) = (io.input::<0>(), io.output::<0>());
+        let Controls { feedback, mix, .. } = io.controls;
+        let ([in_left, in_right], [out_left, out_right]) = (io.input::<0>(), io.output::<0>());
         /* ... */
         io.meters.wet = 0.5;
         Ok(())
@@ -1487,20 +1491,48 @@ impl Module for TapeDelay {
 orb_module!(TapeDelay, "module.toml");
 ```
 
-- **The macro** reads `module.toml` when the crate compiles. It makes the types `Controls`,
-  `Changed` and `Meters` with a field per key, the static buffers, the exports of 3.2 and a panic
-  hook that writes the text to `message`. So the manifest is written once and cannot disagree with
-  the code.
-- **Helpers**: `Smooth`, `OnePole`, `Biquad`, `DelayLine` (cleared lazily), `flush` for denormals,
-  `db_to_gain`.
-- **Tests**: `orb_module_sdk::test::Host` runs a `Module` natively, so `cargo test` needs no
-  WebAssembly.
-- Other languages use section 3 directly. The SDK has a C header, `orb_module.h`, with the layout,
-  the error codes and the six prototypes.
+Written by task-255. `crates/orb-module-sdk/README.md` is for the developer: from an empty folder to a
+module that sounds. A test takes that module out of its text, builds it and runs it.
 
-**The example** in the repository is `examples/modules/acme.tapedelay` (the vendor `orb` is
-reserved, 4.2): the one of 3.6 written with
-the SDK, with its panel and two presets. CI builds and checks it; it is not in the packages.
+- **The macro** (`crates/orb-module-sdk-macros`) reads `module.toml` when the crate compiles, with
+  `parse_manifest` of orb-modules, so by the app's own rules. Each error is a compile error with the
+  key, and an unknown key is a warning. It checks `panel.svg` and the knobs' drawings too, and cargo
+  runs it again when one of these files changes. A macro cannot name a file that is not there, so a
+  `panel.svg` that is added later is checked with the next change of the manifest or the code; the
+  app checks it in any case (7.1). The crate's folder may have any name: only the installed
+  folder's must be the id (4.2).
+- **It makes** `Controls`, with a field per key: an `f64`, a `bool` for a switch, a `usize` for a
+  stepped control; `Changed`, with a method per key; `Meters`, an `f64` per key; `Io`; and the
+  exports of 3.2, in WebAssembly only. So the manifest is written once and cannot disagree with the
+  code. A control or a meter cannot be called `self`, `super` or `crate`, which Rust allows as no
+  field's name; ABI 1.0 does.
+- **In `process`**: `io.input::<0>()` and `io.output::<0>()` are the left and the right channel (a
+  port the manifest lacks is a compile error), and `io.controls`, `io.meters` and `io.transport`.
+- **No unsafe code**, neither in a module (both examples say `#![forbid(unsafe_code)]`) nor in the
+  SDK: what orb writes between the calls are cells and atomics, and each block's samples are copied
+  out of them. The exports need the attribute `#[unsafe(no_mangle)]`, which the macro writes.
+- **A panic** leaves its place, `src/lib.rs:` and the line, and its text in `message`, and stops the
+  module with a trap.
+  An allocation that does not fit traps without a text; `DelayLine::new` returns `ORB_E_MEMORY`.
+- **Helpers**: `Smooth`, `OnePole`, `Biquad` with `Coefficients`, `DelayLine` (32-bit floats, cleared
+  lazily), `flush` for denormals, `db_to_gain`. Their own states never hold a denormal.
+- **Tests**: `orb_module_sdk::test::Host` runs a `Module` natively, so `cargo test` needs no
+  WebAssembly, and `write_wav` writes what came out, to listen to it.
+- Other languages use section 3 directly. The SDK has a C header, `include/orb_module.h`, with the
+  layout, the error codes and the six prototypes. A test compiles it as C and as C++ and compares
+  its sizes, offsets and numbers with Rust's.
+- **Before crates.io**: the macro needs orb-modules, whose optional feature `host` needs orb-engine,
+  and crates.io wants every dependency there. So to publish the SDK, either both go there too or the
+  manifest's reader becomes a crate of its own. Until then a module names the SDK by its path.
+
+**The examples** are in `examples/modules`, each a workspace of its own, so that nothing else needs
+the WebAssembly target. CI builds and checks both; they are not in the packages.
+
+- `acme.tapedelay` (the vendor `orb` is reserved, 4.2): the module of 3.6 written with the SDK, with a
+  panel, its own TONE knob and two presets. Its `dsp.wasm` has 27 KB, and it sounds as 3.6's to
+  1.2e-24 (the test asks for 1e-9).
+- `acme.tremolo`: no `panel.svg`, no parts and no knobs, so the rack's skin and knobs (7.1). It has a
+  stepped control and a switch, and follows the song.
 
 ### 9.2 `orb module new` and `pack`
 
@@ -1628,9 +1660,10 @@ use, study, change and share, not about the price.
   CI has steps for the feature on Linux, Windows and macOS, but they have not run yet.
 - The overload guard ran only with a test clock and modules in Rust (task-250), not in real time
   with a slow module. Its 200 ms and 100 ms are judgment, like the limits of 2.5 and 6.4.
-- The SDK, the commands and the panel rules are designs: only the ABI and the manifest of the
-  example were run. `.rbr` version 5 is tested with made-up manifests (task-252), not with a module
-  that runs.
+- The commands and the fronts are designs. The SDK, its C header and the examples ran on x86_64
+  Windows only (the header with MSVC and gcc); CI's steps for them have not run yet. No module was
+  built from C: there was no C compiler for WebAssembly here. `.rbr` version 5 is tested with
+  made-up manifests (task-252), not with a module that runs.
 
 **Sources** (read on 2026-12-21): wasmtime's
 [tiers](https://docs.wasmtime.dev/stability-tiers.html),

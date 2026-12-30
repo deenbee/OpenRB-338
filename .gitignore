@@ -11,6 +11,8 @@
 
 # Rust build output
 /target/
+/examples/modules/*/target/
+/examples/modules/*/dsp.wasm
 
 # Agent worktrees, editor and OS files
 .claude/worktrees/

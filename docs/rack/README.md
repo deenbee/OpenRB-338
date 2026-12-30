@@ -447,12 +447,13 @@ Adds up to four signals into one. It has no ACTIVE switch and no master level.
 
 ## Make your own module
 
-**Modules made by others cannot be loaded yet.** The program has only the modules above, and there
-is no developer kit and no command to make or check a module. It is being designed: the design is
-in [docs/third_party_modules.md](../third_party_modules.md), and any of it may change until it is
-built.
+**Modules made by others cannot be loaded yet**: the program plays only the modules above. But the
+developer kit is here, so you can already write one, test it and listen to it:
+**[step by step, from an empty folder to a module that sounds](../../crates/orb-module-sdk/README.md)**.
+You write it in Rust; there is a header for C too. Two whole modules to learn from are in
+[examples/modules](../../examples/modules). There is no command to check or pack a module yet.
 
-What a module will be: a folder, named `vendor.name`, with
+What a module is: a folder, named `vendor.name`, with
 
 - `module.toml`: its name, version, ports and controls
   ([the manifest](../third_party_modules.md#4-the-manifest-moduletoml));
@@ -461,15 +462,15 @@ What a module will be: a folder, named `vendor.name`, with
 - `LICENSE`: its license;
 - if the author wants them, its own panel and knobs
   ([the panel](../third_party_modules.md#7-the-panel)). A module without its own skin uses the
-  rack's and follows the SKIN button;
+  rack's and follows the SKIN button, and so does each knob without its own drawing;
 - presets, also optional.
 
 To install it, you will copy the folder into the `modules` folder beside the program's settings
 file `ui.toml`
 ([where modules live](../third_party_modules.md#6-where-modules-live-and-how-they-load)).
 
-The developer kit will be free software under the GNU GPL v3.0, like OpenRB-F38, and modules made
-with it have to be free software too, with their source
-([the license](../third_party_modules.md#94-the-license-modules-are-free-software)). Their authors
-may charge for them. The step by step instructions will be added here with the kit. To take part, open an issue on the
+The developer kit is free software under the GNU GPL v3.0, like OpenRB-F38, and modules made with it
+have to be free software too, with their source
+([the license](../third_party_modules.md#94-the-license-modules-are-free-software-u)). Their authors
+may charge for them. To take part, open an issue on the
 [issues page](https://github.com/deenbee/OpenRB-338/issues).

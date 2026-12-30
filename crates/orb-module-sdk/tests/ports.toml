@@ -1,0 +1,62 @@
+# Two inputs, two outputs, every kind of control, keys that are words of Rust, a meter.
+format = "orb-module"
+manifest = 1
+
+[module]
+id = "acme.ports"
+name = "Ports"
+version = "0.1.0"
+abi = "1.0"
+author = "Acme Audio"
+license = "GPL-3.0-only"
+
+[[input]]
+key = "in"
+label = "AUDIO IN"
+
+[[input]]
+key = "side"
+label = "SIDE IN"
+
+[[output]]
+key = "out"
+label = "AUDIO OUT"
+
+[[output]]
+key = "copy"
+label = "COPY"
+
+[[control]]
+key = "loop"
+label = "LOOP"
+kind = "continuous"
+min = -1
+max = 1
+default = 0.5
+
+[[control]]
+key = "any"
+label = "ANY"
+kind = "switch"
+default = true
+
+[[control]]
+key = "mode"
+label = "MODE"
+kind = "stepped"
+steps = ["ONE", "TWO", "THREE"]
+default = 1
+
+[[meter]]
+key = "calls"
+label = "CALLS"
+min = 0
+max = 100
+hold = "last"
+
+[[meter]]
+key = "type"
+label = "TYPE"
+min = 0
+max = 1
+hold = "max"

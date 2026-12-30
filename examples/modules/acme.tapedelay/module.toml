@@ -1,0 +1,125 @@
+format = "orb-module"           # always this text
+manifest = 1                    # the version of this file's layout
+
+[module]
+id = "acme.tapedelay"           # the folder's name; never changes
+name = "Tape Delay"             # on the plate, in the column and in messages
+version = "1.2.0"               # of the module, semantic versioning
+abi = "1.0"                     # the ABI it was built for
+author = "Acme Audio"
+license = "GPL-3.0-only"        # an SPDX expression; free software (9.4)
+description = "A stereo tape echo with a soft, darkening repeat."
+homepage = "https://example.com/tapedelay"
+latency = 0                     # frames the output is late, at 44100 Hz
+
+[[input]]
+key = "in"
+label = "AUDIO IN"
+
+[[output]]
+key = "out"
+label = "AUDIO OUT"
+
+[[control]]
+key = "time_ms"
+label = "TIME"
+kind = "continuous"
+min = 20.0
+max = 2000.0
+default = 350.0
+curve = "log"
+unit = "ms"
+decimals = 0
+
+[[control]]
+key = "feedback"
+label = "FEEDBACK"
+kind = "continuous"
+min = 0.0
+max = 0.95
+default = 0.4
+unit = "%"
+scale = 100.0                   # shown as value * 100
+decimals = 0
+
+[[control]]
+key = "tone_hz"
+label = "TONE"
+kind = "continuous"
+min = 500.0
+max = 16000.0
+default = 5000.0
+curve = "log"
+unit = "Hz"
+decimals = 0
+
+[[control]]
+key = "mix"
+label = "MIX"
+kind = "continuous"
+min = 0.0
+max = 1.0
+default = 0.3
+unit = "%"
+scale = 100.0
+decimals = 0
+
+[[control]]
+key = "freeze"
+label = "FREEZE"
+kind = "switch"
+default = false
+
+[[meter]]
+key = "wet"
+label = "WET"
+min = 0.0
+max = 1.0
+hold = "max"
+
+[panel]
+height = 104                    # of panel.svg: its viewBox is "0 0 840 104"
+
+[[panel.part]]
+kind = "knob"
+control = "time_ms"
+x = 60.0
+y = 44.0
+size = 42.0
+
+[[panel.part]]
+kind = "knob"
+control = "feedback"
+x = 150.0
+y = 44.0
+size = 42.0
+
+[[panel.part]]
+kind = "knob"
+control = "tone_hz"
+x = 240.0
+y = 44.0
+size = 42.0
+body = "parts/tone_body.svg"    # its own art, instead of the rack's knob
+pointer = "parts/tone_pointer.svg"
+
+[[panel.part]]
+kind = "knob"
+control = "mix"
+x = 330.0
+y = 44.0
+size = 42.0
+
+[[panel.part]]
+kind = "switch"
+control = "freeze"
+x = 430.0
+y = 44.0
+
+[[panel.part]]
+kind = "meter"
+meter = "wet"
+x = 620.0
+y = 44.0
+w = 200.0
+h = 12.0

@@ -52,6 +52,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install nightly-2026-10-18 --profile minimal --component rustfmt
       - run: cargo +nightly-2026-10-18 fmt --all --check
+      # the example modules are workspaces of their own (task-255)
+      - run: cargo +nightly-2026-10-18 fmt --check
+        working-directory: examples/modules/acme.tapedelay
+      - run: cargo +nightly-2026-10-18 fmt --check
+        working-directory: examples/modules/acme.tremolo
 
   test:
     name: clippy and test (${{ matrix.os }})
@@ -70,4 +75,25 @@ jobs:
       - run: cargo test --workspace --locked --no-fail-fast
       # the WebAssembly host (task-249): a feature that no crate turns on yet
       - run: cargo clippy -p orb-modules --features host --all-targets --locked -- -D warnings
+      # The example modules (task-255): only from here on is the WebAssembly target there, so the
+      # steps above show that the workspace does not need it. With it, the test `sdk` of
+      # orb-modules builds both examples and the README's module and loads them with the host.
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo clippy -p orb-module-sdk --target wasm32-unknown-unknown --locked -- -D warnings
+      - name: The example acme.tapedelay
+        working-directory: examples/modules/acme.tapedelay
+        shell: bash
+        run: |
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+          cargo test --locked
+          cargo build --release --target wasm32-unknown-unknown --locked
+      - name: The example acme.tremolo
+        working-directory: examples/modules/acme.tremolo
+        shell: bash
+        run: |
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+          cargo test --locked
+          cargo build --release --target wasm32-unknown-unknown --locked
       - run: cargo test -p orb-modules --features host --locked --no-fail-fast

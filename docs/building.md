@@ -347,7 +347,12 @@ Actions are pinned to a commit SHA (the version in a comment). No workflow uses 
     `cargo clippy --workspace --all-targets --locked -- -D warnings` and
     `cargo test --workspace --locked --no-fail-fast` (one run shows every failure), then both for
     `-p orb-modules --features host` (the WebAssembly host, which no crate turns on yet). It needs
-    a C compiler on Linux and macOS, as other crates do, and no WebAssembly tool. Some tests
+    a C compiler on Linux and macOS, as other crates do. Before the host's tests the job installs
+    the target `wasm32-unknown-unknown` and runs clippy, the tests and the WebAssembly build of
+    each module of `examples/modules`, which are workspaces of their own (task-255). Only the
+    test `sdk` of orb-modules uses the target, to build the examples and the module of the SDK's
+    README; without it that test skips with a message. orb-module-sdk's test of its C header
+    skips where there is no C compiler. Some tests
     run `tools/*.py` with Python 3 (every runner has it): `ORB_PYTHON` if set, else the first of
     `python3`, `python`, `py -3` on PATH that is Python 3 (`tests/common/python.rs`); none found
     fails the test with a message naming `ORB_PYTHON`. The tests that need `ORB_CD_ISO`,

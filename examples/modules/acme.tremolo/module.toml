@@ -1,0 +1,45 @@
+# No [panel], no panel.svg and no knobs: orb lays the controls out on the rack's own plate, with
+# the rack's own knobs, and both follow the SKIN button.
+format = "orb-module"
+manifest = 1
+
+[module]
+id = "acme.tremolo"
+name = "Tremolo"
+version = "1.0.0"
+abi = "1.0"
+author = "Acme Audio"
+license = "GPL-3.0-only"
+description = "Moves the level, or the sound from side to side, in time with the song."
+
+[[input]]
+key = "in"
+label = "AUDIO IN"
+
+[[output]]
+key = "out"
+label = "AUDIO OUT"
+
+[[control]]
+key = "rate"
+label = "RATE"
+kind = "stepped"
+steps = ["1/2", "1/4", "1/8", "1/8 T", "1/16"]
+default = 2
+
+[[control]]
+key = "depth"
+label = "DEPTH"
+kind = "continuous"
+min = 0.0
+max = 1.0
+default = 0.6
+unit = "%"
+scale = 100.0
+decimals = 0
+
+[[control]]
+key = "pan"
+label = "PAN"
+kind = "switch"
+default = false

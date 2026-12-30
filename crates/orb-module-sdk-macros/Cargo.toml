@@ -1,0 +1,22 @@
+[package]
+name = "orb-module-sdk-macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The macro orb_module! of orb-module-sdk"
+
+[lib]
+proc-macro = true
+# Its examples are orb-module-sdk's.
+doctest = false
+
+[dependencies]
+# The rules of module.toml and of the drawings are the app's own. Without the feature `host` it
+# brings only toml and roxmltree (both MIT OR Apache-2.0), and nothing of this crate reaches a
+# module's dsp.wasm.
+orb-modules = { path = "../orb-modules" }
+toml = "=0.9.12"
+
+[dev-dependencies]
+tempfile = "3.27.0"
