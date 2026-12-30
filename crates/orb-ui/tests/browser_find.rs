@@ -115,7 +115,10 @@ impl Harness {
 
 fn browser(mode: Mode, dir: &Path) -> (Browser, Settings) {
     let s = Settings::default();
-    (Browser::new(mode, &s).with_dir(dir), s)
+    // a modules folder of the test's own, empty, whatever the environment names
+    let none = dir.join("no-modules");
+    let b = Browser::new(mode, &s).with_dir(dir);
+    (b.with_modules_dir(&none), s)
 }
 
 fn files(dir: &Path, names: &[&str]) {
@@ -500,6 +503,7 @@ fn the_selected_song_says_what_its_rack_holds() {
         modules,
         unknown,
         note,
+        ..
     } = facts(&mut b, 2).rack
     else {
         panic!("c has a rack");
@@ -515,6 +519,123 @@ fn the_selected_song_says_what_its_rack_holds() {
     b.select(3);
     let mut s = Settings::default();
     assert_eq!(b.accept(&mut s), Poll::Chosen(d.path().join("d.rbs")));
+}
+
+/// A module folder of `id` at `version`, as much of one as a scan looks at.
+fn install(dir: &Path, id: &str, name: &str, version: &str) {
+    let folder = dir.join(id);
+    fs::create_dir_all(&folder).unwrap();
+    let text = format!(
+        "format = \"orb-module\"\nmanifest = 1\n[module]\nid = \"{id}\"\nname = \"{name}\"\n\
+         version = \"{version}\"\nabi = \"1.0\"\nauthor = \"Acme\"\n\
+         license = \"GPL-3.0-only\"\nlatency = 0\n[[input]]\nkey = \"in\"\nlabel = \"IN\"\n\
+         [[output]]\nkey = \"out\"\nlabel = \"OUT\"\n"
+    );
+    fs::write(folder.join("module.toml"), text).unwrap();
+    fs::write(folder.join("dsp.wasm"), b"\0asm").unwrap();
+    fs::write(folder.join("LICENSE"), "free").unwrap();
+}
+
+/// The facts of a song whose rack has the third-party modules `ids`, each saved at 1.2.0 as
+/// "Saved <id>", with the modules folder at `modules`.
+fn third_party_facts(modules: &Path, ids: &[&str]) -> RackLine {
+    let d = tempfile::tempdir().unwrap();
+    fs::copy(diag_song(), d.path().join("a.rbs")).unwrap();
+    let rack: Vec<String> = ids.iter().map(|id| format!("\"{id}\"")).collect();
+    let mut text = format!(
+        "format = \"OpenRB-F38 Master Rack\"\nversion = 5\nrack = [{}]\n",
+        rack.join(", ")
+    );
+    for id in ids {
+        text += &format!("[\"{id}\"]\nname = \"Saved {id}\"\nmodule_version = \"1.2.0\"\n");
+    }
+    fs::write(d.path().join("a.rbr"), text).unwrap();
+    let (b, mut s) = browser(Mode::OpenSong, d.path());
+    let mut b = b.with_modules_dir(modules);
+    let mut h = Harness::new();
+    b.select(0);
+    h.frame(&mut b, &mut s, vec![]);
+    h.until(&mut b, &mut s, |b| b.facts().is_some());
+    b.facts().unwrap().rack.clone()
+}
+
+/// task-276: the third-party modules of a rack that are installed are listed by name, and the
+/// others are told apart.
+#[test]
+fn the_facts_tell_which_third_party_modules_are_installed() {
+    let m = tempfile::tempdir().unwrap();
+    install(m.path(), "acme.echo", "Tape Echo", "1.4.0");
+    install(m.path(), "acme.newer", "Newer", "2.0.1");
+    install(m.path(), "acme.broken", "Broken", "1.2.0");
+    fs::remove_file(m.path().join("acme.broken/dsp.wasm")).unwrap();
+    let ids = ["acme.echo", "acme.newer", "acme.broken", "acme.gone"];
+    let RackLine::Rack {
+        modules,
+        missing,
+        folder_error,
+        note,
+        ..
+    } = third_party_facts(m.path(), &ids)
+    else {
+        panic!("a rack");
+    };
+    assert_eq!(modules[0], "Tape Echo");
+    assert_eq!(modules.len(), 4);
+    let got: Vec<_> = missing
+        .iter()
+        .map(|(name, m)| (name.as_str(), m.id.as_str(), m.installed))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("Saved acme.newer", "acme.newer", Some((2, 0, 1))),
+            ("Saved acme.broken", "acme.broken", Some((1, 2, 0))),
+            ("Saved acme.gone", "acme.gone", None),
+        ]
+    );
+    assert_eq!(folder_error, None);
+    // the warnings say it, so the note does not say it again
+    assert_eq!(note, "");
+}
+
+/// A modules folder that is not there holds nothing and is not made.
+#[test]
+fn a_modules_folder_that_is_not_there_is_not_made() {
+    let m = tempfile::tempdir().unwrap();
+    let at = m.path().join("modules");
+    let RackLine::Rack {
+        missing,
+        folder_error,
+        ..
+    } = third_party_facts(&at, &["acme.echo"])
+    else {
+        panic!("a rack");
+    };
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].1.installed, None);
+    assert_eq!(folder_error, None);
+    assert!(!at.exists());
+}
+
+/// A file where the folder should be: the modules are not said to be missing.
+#[test]
+fn a_modules_folder_that_cannot_be_read_says_nothing_of_the_modules() {
+    let m = tempfile::tempdir().unwrap();
+    let at = m.path().join("modules");
+    fs::write(&at, "a file").unwrap();
+    let RackLine::Rack {
+        missing,
+        folder_error,
+        note,
+        ..
+    } = third_party_facts(&at, &["acme.echo"])
+    else {
+        panic!("a rack");
+    };
+    let error = folder_error.expect("the folder's error");
+    assert!(error.contains("cannot read the modules folder"), "{error}");
+    assert!(missing.is_empty(), "{missing:?}");
+    assert_eq!(note, "");
 }
 
 #[test]

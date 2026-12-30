@@ -31,6 +31,8 @@ rbs = { path = "../rbs" }
 rbm = { path = "../rbm" }
 # The export and the mod lookup of `orb render` (task-047).
 orb-cli = { path = "../orb-cli", default-features = false }
+# The modules folder and its scan (task-276).
+orb-modules = { path = "../orb-modules" }
 # The settings file (task-107).
 serde = { version = "1", features = ["derive"] }
 toml = "=0.9.12"

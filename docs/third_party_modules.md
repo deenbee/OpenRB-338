@@ -1042,8 +1042,9 @@ modules: the files translate them (5.2).
 Sections 5.2 to 5.4 are in `crates/orb-cli/src/rack_file.rs` and `rack_file/ext.rs` since task-252.
 The reader takes a `Registry` of orb-modules (`from_text_with`, `read_rack_with`) and returns,
 beside the settings, a `RackModules`: by slot, each module's keys, its state and what the file held
-of it. The writer needs it (`to_text_with`, `write_rack_with`). The app scans no folder yet
-(task-253), so it reads every module as not installed.
+of it. The writer needs it (`to_text_with`, `write_rack_with`). In the app only the file browser
+scans the folder, for the facts of the selected song (task-276). Opening a song does not until
+task-253, so it reads every module as not installed.
 
 ### 5.2 `.rbr` version 5 [D]
 

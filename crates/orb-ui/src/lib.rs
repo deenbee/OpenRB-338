@@ -31,6 +31,7 @@ pub mod masterrack;
 pub mod menu;
 pub mod mod_info;
 pub mod model;
+pub mod modules;
 pub mod palette;
 pub mod pattern_automation;
 pub mod rack_file;

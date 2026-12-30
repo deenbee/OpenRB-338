@@ -12,6 +12,7 @@ use super::query::{DateFilter, RackFilter, SortKey};
 use super::scan::Entry;
 use super::{Browser, GOLD, ModStatus, Mode, ORANGE, RED, ROW_H, SLATE, human_size};
 use crate::palette::{AMBER, BG, INK, INK_DIM, SLATE_DARK, SLATE_LINE};
+use crate::rack_file::{MissingModule, Why};
 use crate::settings::{self, Settings};
 use crate::shortcuts;
 
@@ -604,6 +605,8 @@ fn describe(f: &Facts) -> Vec<(String, Color32)> {
         }
         SongLine::AiSong => ("AI song: opens in File > AI Song".to_string(), INK),
         SongLine::Unreadable(e) => (format!("Cannot read the song: {e}"), RED),
+        // nothing is known of its rack either
+        SongLine::Failed => return vec![("Reading this song failed".to_string(), RED)],
     });
     match &f.rack {
         RackLine::None => {
@@ -618,6 +621,8 @@ fn describe(f: &Facts) -> Vec<(String, Color32)> {
             on,
             modules,
             unknown,
+            missing,
+            folder_error,
             note,
         } => {
             let power = if *on { "POWER on" } else { "in bypass" };
@@ -627,6 +632,11 @@ fn describe(f: &Facts) -> Vec<(String, Color32)> {
                 n => format!("{n} modules: {}", modules.join(", ")),
             };
             out.push((format!("Rack {power}  ·  {count}"), INK));
+            if let Some(e) = folder_error {
+                let text = format!("Warning: third-party modules could not be checked: {e}");
+                out.push((text, AMBER));
+            }
+            out.extend(missing_lines(missing).into_iter().map(|t| (t, AMBER)));
             if !unknown.is_empty() {
                 let text = format!(
                     "Warning: this app does not have {}; the song opens without {}",
@@ -639,6 +649,48 @@ fn describe(f: &Facts) -> Vec<(String, Color32)> {
                 out.push((format!("Rack file: {note}"), AMBER));
             }
         }
+    }
+    out
+}
+
+/// The most modules a warning names; the rest are counted.
+const MAX_NAMED: usize = 3;
+
+/// A warning for each of the reader's reasons for a third-party module of the rack not to run.
+fn missing_lines(missing: &[(String, MissingModule)]) -> Vec<String> {
+    let reasons = [
+        (Why::NotInstalled, "not installed"),
+        (Why::OtherVersion, "another version installed"),
+        (Why::Broken, "installed but broken"),
+        (Why::Ports, "installed version lacks a cabled port"),
+        (Why::Latency, "installed version's latency does not fit"),
+    ];
+    let mut out = Vec::new();
+    for (why, head) in reasons {
+        let these: Vec<_> = missing.iter().filter(|(_, m)| m.why == why).collect();
+        let named: Vec<String> = these
+            .iter()
+            .take(MAX_NAMED)
+            .map(|(name, m)| {
+                let mut wants = m.id.clone();
+                if !m.version.is_empty() {
+                    wants = format!("{wants} {}", m.version);
+                }
+                // which one is there, where that says more than "it has an error"
+                if let Some((a, b, c)) = m.installed.filter(|_| why != Why::Broken) {
+                    wants = format!("{wants}; you have {a}.{b}.{c}");
+                }
+                format!("{name} ({wants})")
+            })
+            .collect();
+        if named.is_empty() {
+            continue;
+        }
+        let more = match these.len() - named.len() {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        out.push(format!("Warning: {head}: {}{more}", named.join(", ")));
     }
     out
 }
@@ -683,4 +735,81 @@ fn block(ui: &mut Ui, lines: &[(String, Color32)], rows: usize) -> Rect {
         r.on_hover_text(all.join("\n"));
     }
     rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn module(id: &str, installed: Option<(u32, u32, u32)>, why: Why) -> (String, MissingModule) {
+        let m = MissingModule {
+            id: id.into(),
+            version: "1.2.0".into(),
+            installed,
+            why,
+        };
+        ("Echo".into(), m)
+    }
+
+    #[test]
+    fn the_readers_ports_and_latency_have_their_own_warnings() {
+        let same = Some((1, 2, 0));
+        let all = [
+            module("acme.a", same, Why::Ports),
+            module("acme.b", same, Why::Latency),
+        ];
+        assert_eq!(
+            missing_lines(&all),
+            [
+                "Warning: installed version lacks a cabled port: \
+                 Echo (acme.a 1.2.0; you have 1.2.0)",
+                "Warning: installed version's latency does not fit: \
+                 Echo (acme.b 1.2.0; you have 1.2.0)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_is_said_once_and_nothing_else_of_the_modules() {
+        let facts = Facts {
+            song: SongLine::AiSong,
+            rack: RackLine::Rack {
+                on: true,
+                modules: vec!["Echo".into()],
+                unknown: vec![],
+                missing: vec![],
+                folder_error: Some("mods: cannot read the modules folder: no".into()),
+                note: String::new(),
+            },
+        };
+        let lines: Vec<String> = describe(&facts).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(
+            lines[2..],
+            ["Warning: third-party modules could not be checked: \
+              mods: cannot read the modules folder: no"]
+        );
+    }
+
+    #[test]
+    fn each_way_of_not_running_has_its_warning_and_a_long_list_is_cut() {
+        let v = Some((2, 0, 1));
+        let mut all = vec![
+            module("acme.old", v, Why::OtherVersion),
+            module("acme.bad", v, Why::Broken),
+            module("acme.worse", None, Why::Broken),
+        ];
+        for n in 0..5 {
+            all.push(module(&format!("acme.gone{n}"), None, Why::NotInstalled));
+        }
+        assert_eq!(
+            missing_lines(&all),
+            [
+                "Warning: not installed: Echo (acme.gone0 1.2.0), Echo (acme.gone1 1.2.0), \
+                 Echo (acme.gone2 1.2.0) and 2 more",
+                "Warning: another version installed: Echo (acme.old 1.2.0; you have 2.0.1)",
+                "Warning: installed but broken: Echo (acme.bad 1.2.0), Echo (acme.worse 1.2.0)",
+            ]
+        );
+        assert!(missing_lines(&[]).is_empty());
+    }
 }

@@ -1039,8 +1039,20 @@ starts with it open. The panel takes no key or click while a browser is open. Th
   and names of the movable modules (MASTER IN and OUT and the meter are not counted), a warning
   with the module kinds this app does not have, the reader's note on anything else it drops, or
   that the file cannot be read. A newer file version is refused by the reader and shown so. The
-  thread keeps only the latest request, so walking the list queues no reads. Third-party modules
-  wait for task-252.
+  thread keeps only the latest request, so walking the list queues no reads.
+- **Third-party modules** (task-276, `docs/third_party_modules.md` 5 and 6): they are counted and
+  named with the others, an installed one by its manifest's name. The same thread scans the
+  modules folder (`modules.rs`: `ORB_MODULES_DIR`, else `modules` beside `ui.toml`; manifests
+  only) at the dialog's first rack and reads the `.rbr` against it, so the drawings of only the
+  modules that rack names are checked. Without a settings file and without the variable no folder
+  is looked for. A folder that is not there holds nothing and is not made. When it cannot be read,
+  one line says `Warning: third-party modules could not be checked: <folder's error>` and nothing
+  else is said of them. Else each of the reader's reasons for a module not to run has a warning of
+  its own, which names each module as `Name (id version)`, three at most and then `and N more`:
+  `Warning: not installed: ...`, `another version installed`, `installed but broken`,
+  `installed version lacks a cabled port` and `installed version's latency does not fit`; all but
+  the first and the broken one add `; you have X.Y.Z`. Until task-253, opening a song still reads
+  every third-party module as not installed, whatever the browser says.
 - **Recent files** (File > Open): the last 8 songs opened or saved (`recent_files`), those still
   there. A click shows the song in its folder (lifting a date or rack filter that hides it), a
   double click opens it.

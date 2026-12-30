@@ -1,15 +1,19 @@
 //! The facts of the selected song: what File > Info reads of the song, and what its `NAME.rbr`
 //! holds. Read on one thread that keeps only the latest request, so that walking fast through
-//! the list queues no reads.
+//! the list queues no reads. The same thread scans the modules folder, at the first rack.
 
+use std::cell::OnceCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 
 use orb_cli::info::SongFacts;
+use orb_modules::ModulesDir;
 
 use crate::masterrack::name_in;
-use crate::rack_file;
+use crate::modules::{Installed, installed};
+use crate::rack_file::{self, MissingModule};
 
 /// What is said of the song file.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +26,8 @@ pub enum SongLine {
     /// A `NAME.orb.json`, which File > Open hands to the AI Song window.
     AiSong,
     Unreadable(String),
+    /// Reading its facts panicked.
+    Failed,
 }
 
 /// What is said of its Master Rack.
@@ -37,6 +43,11 @@ pub enum RackLine {
         modules: Vec<String>,
         /// The kinds of the file that this app does not have.
         unknown: Vec<String>,
+        /// The third-party modules that do not run, each with its name.
+        missing: Vec<(String, MissingModule)>,
+        /// Why the modules folder could not be read, when the rack has such a module; `missing`
+        /// is then empty, because nothing is known of them.
+        folder_error: Option<String>,
         /// What else the reader dropped or changed, empty for nothing.
         note: String,
     },
@@ -48,8 +59,8 @@ pub struct Facts {
     pub rack: RackLine,
 }
 
-/// Reads the facts of the song at `path`.
-pub fn read(path: &Path) -> Facts {
+/// Reads the facts of the song at `path`; `modules` is called when it has a rack.
+fn read<'a>(path: &Path, modules: impl FnOnce() -> &'a Installed) -> Facts {
     if crate::menu::is_ai_song(path) {
         return Facts {
             song: SongLine::AiSong,
@@ -66,31 +77,55 @@ pub fn read(path: &Path) -> Facts {
     };
     let rack = match rack_file::beside(path) {
         None => RackLine::None,
-        Some(file) => match rack_file::read_rack_colored(&file) {
-            Err(e) => RackLine::Unreadable(e),
-            Ok(r) => {
-                // the unknown modules are named apart: the note counts the other drops
-                let mut report = r.report;
-                let mut unknown = std::mem::take(&mut report.unknown_modules);
-                report.modules_dropped -= unknown.len();
-                let mut seen = std::collections::HashSet::new();
-                unknown.retain(|kind| seen.insert(kind.clone()));
-                RackLine::Rack {
-                    on: r.settings.active,
-                    modules: r
-                        .settings
-                        .patch
-                        .modules()
-                        .iter()
-                        .map(|&m| name_in(&r.settings.patch, &r.modules, m))
-                        .collect(),
-                    unknown,
-                    note: report.note(),
-                }
+        Some(file) => {
+            let have = modules();
+            match rack_file::read_rack_with(&file, &have.registry) {
+                Err(e) => RackLine::Unreadable(e),
+                Ok(r) => rack_line(r, have),
             }
-        },
+        }
     };
     Facts { song, rack }
+}
+
+fn rack_line(r: rack_file::RackRead, have: &Installed) -> RackLine {
+    // the unknown and the missing modules are named apart: the note says the rest
+    let mut report = r.report;
+    let mut unknown = std::mem::take(&mut report.unknown_modules);
+    report.modules_dropped -= unknown.len();
+    let mut seen = std::collections::HashSet::new();
+    unknown.retain(|kind| seen.insert(kind.clone()));
+    let patch = &r.settings.patch;
+    let mut missing: Vec<_> = std::mem::take(&mut report.missing)
+        .into_iter()
+        .map(|m| {
+            let saved = r
+                .modules
+                .of(patch)
+                .find(|(_, s)| s.id == m.id && s.version == m.version);
+            (
+                saved.map_or_else(|| m.id.clone(), |(_, s)| s.name.clone()),
+                m,
+            )
+        })
+        .collect();
+    // against a folder that could not be read every module looks missing: say only that
+    let folder_error = have.error.clone().filter(|_| !missing.is_empty());
+    if folder_error.is_some() {
+        missing.clear();
+    }
+    RackLine::Rack {
+        on: r.settings.active,
+        modules: patch
+            .modules()
+            .iter()
+            .map(|&m| name_in(patch, &r.modules, m))
+            .collect(),
+        unknown,
+        folder_error,
+        missing,
+        note: report.note(),
+    }
 }
 
 /// The one request waiting to be read: a new one replaces it.
@@ -121,8 +156,19 @@ pub struct Reader {
     alive: Weak<()>,
 }
 
-fn run(mailbox: Shared, results: Sender<(u64, Facts)>) {
+/// `read`, with a panic of it kept from ending the thread. The app's crash hook (`crash.rs`)
+/// runs before and ends the process, so this counts where there is no hook.
+fn guarded(read: impl FnOnce() -> Facts) -> Facts {
+    catch_unwind(AssertUnwindSafe(read)).unwrap_or(Facts {
+        song: SongLine::Failed,
+        rack: RackLine::None,
+    })
+}
+
+fn run(mailbox: Shared, results: Sender<(u64, Facts)>, dir: Option<ModulesDir>) {
     let (lock, wake) = &*mailbox;
+    // scanned once for the reader's life, which is the dialog's
+    let scanned = OnceCell::new();
     loop {
         let (serial, path) = {
             let Ok(mut m) = lock.lock() else {
@@ -141,15 +187,16 @@ fn run(mailbox: Shared, results: Sender<(u64, Facts)>) {
                 };
             }
         };
-        if results.send((serial, read(&path))).is_err() {
+        let facts = guarded(|| read(&path, || scanned.get_or_init(|| installed(dir.as_ref()))));
+        if results.send((serial, facts)).is_err() {
             return;
         }
     }
 }
 
 impl Reader {
-    /// The thread, or `None` when the system gives none.
-    pub fn start() -> Option<Self> {
+    /// The thread, or `None` when the system gives none; `dir` is the modules folder.
+    pub fn start(dir: Option<ModulesDir>) -> Option<Self> {
         let mailbox: Shared = Arc::default();
         let (tx, results) = channel();
         let token = Arc::new(());
@@ -159,7 +206,7 @@ impl Reader {
             .name("orb-browser-song".into())
             .spawn(move || {
                 let _token = token;
-                run(shared, tx);
+                run(shared, tx, dir);
             })
             .ok()?;
         Some(Self {
@@ -207,6 +254,17 @@ impl Drop for Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_in_a_songs_facts_is_that_songs_alone() {
+        let failed = guarded(|| panic!("a panic of this test"));
+        assert_eq!(failed.song, SongLine::Failed);
+        let next = guarded(|| Facts {
+            song: SongLine::AiSong,
+            rack: RackLine::None,
+        });
+        assert_eq!(next.song, SongLine::AiSong);
+    }
 
     #[test]
     fn a_newer_request_replaces_the_waiting_one() {

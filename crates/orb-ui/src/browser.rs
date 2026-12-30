@@ -47,11 +47,13 @@ use eframe::egui::{
     self, Align, Color32, Context, Event, Frame, Id, Key, Layout, Margin, Modal, Modifiers, Rect,
     RichText, Stroke, TextEdit, Ui,
 };
+use orb_modules::{DirSource, ModulesDir};
 
 pub use facts::{Facts, RackLine, SongLine};
 pub use query::{DateFilter, RackFilter, SortKey};
 pub use scan::{Entry, MAX_FOUND, SearchState};
 
+use crate::modules;
 use crate::palette::{AMBER, BG, INK, INK_DIM, SLATE_DARK, SLATE_LINE};
 use crate::settings::{self, Settings};
 use crate::shortcuts;
@@ -293,6 +295,8 @@ pub struct Browser {
     reader: Option<facts::Reader>,
     facts_for: Option<PathBuf>,
     facts: Option<Facts>,
+    /// Where the third-party modules are installed.
+    modules_dir: Option<ModulesDir>,
     /// The recent songs that are there, for File > Open.
     recent_files: Vec<PathBuf>,
     error: Option<String>,
@@ -374,6 +378,7 @@ impl Browser {
             reader: None,
             facts_for: None,
             facts: None,
+            modules_dir: modules::folder(settings.file.as_deref()),
             recent_files,
             error: None,
             failures: Vec::new(),
@@ -408,6 +413,17 @@ impl Browser {
         {
             self.format = f;
         }
+        self
+    }
+
+    /// Takes `dir` as the modules folder, whatever the environment says. Tests use it.
+    pub fn with_modules_dir(mut self, dir: &Path) -> Self {
+        self.modules_dir = Some(ModulesDir {
+            path: dir.to_path_buf(),
+            source: DirSource::Option,
+        });
+        self.reader = None;
+        self.facts_for = None;
         self
     }
 
@@ -979,7 +995,7 @@ impl Browser {
             self.facts = None;
             if let Some(path) = &wanted {
                 if self.reader.is_none() {
-                    self.reader = facts::Reader::start();
+                    self.reader = facts::Reader::start(self.modules_dir.clone());
                 }
                 if let Some(r) = &mut self.reader {
                     r.request(path.clone());
