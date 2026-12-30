@@ -31,6 +31,22 @@ Reglas:
   (`rack_file::default_rack`, con los trims por defecto) y no existe ya un `NOMBRE.rbr`: una
   canción que nunca usó el rack no recibe archivo. Si el `NOMBRE.rbr` existe, **siempre se
   reescribe**, así nunca guarda un estado más viejo que la canción (`App::save_rack_beside`).
+- **Un `.rbr` que no se pudo leer se guarda como copia antes de escribir encima** (task-284;
+  `orb-ui/src/rbr_keep.rs`): una versión más nueva, un error de edición, demasiado grande, no
+  UTF-8 o un error de E/S. Vale para Guardar, Guardar como (también sobre el nombre de otra
+  canción) y `Save .rbr…`; la app nunca borra un `.rbr`. Al guardar se mira **el archivo que
+  está**: se lee y, si no se puede (o si esta sesión no lo pudo leer, aunque ahora sí: un error
+  pasajero o un arreglo a mano que la app no cargó), primero se copia byte por byte a
+  `NOMBRE.rbr.bak`, o `.bak2` … `.bak99` si ya hay uno (nunca se sobrescribe; una copia idéntica
+  se reutiliza). Si la copia no se puede hacer, el `.rbr` no se toca: la canción se guarda y el
+  mensaje dice que el rack no (la canción queda modificada). Todo `.rbr`, con copia o sin ella,
+  se escribe como la canción (`session::write_file`: un archivo temporal que se renombra
+  encima), así que un disco lleno no deja medio rack; como en la canción, un enlace simbólico
+  queda reemplazado por un archivo. El mensaje al abrir avisa de la copia y el de guardar la
+  nombra.
+- Un `.rbr` leído **con avisos** (claves o valores ignorados, cables o módulos descartados,
+  valores recortados) se reescribe sin copia y **lo ignorado se pierde**; solo se conservan los
+  módulos de terceros que faltan y sus controles desconocidos.
 - **Toda edición del rack marca la canción como modificada** (decisión task-272, task-274), y
   cerrar la app, File > New, abrir otra canción o importar una de AI Song preguntan antes. Cuenta
   todo lo que el `.rbr` guardaría: perillas, interruptores, POWER, presets del rack y de un
@@ -231,7 +247,8 @@ su salida de LFO recibe otro cable, el archivo se guarda sin él y la barra de e
 
 Una app anterior **rechaza** el archivo (`the preset is version 5; this app reads up to 4`) y la
 canción suena con el rack en bypass; si esa app guarda la canción, sobrescribe el `NOMBRE.rbr`
-que no pudo leer y se pierden los módulos. El lector acepta como máximo 4 MiB.
+que no pudo leer y se pierden los módulos (desde task-284 guarda antes una copia `.bak`,
+sección 2). El lector acepta como máximo 4 MiB.
 
 ### Formato `.rbr`, versión 3 (el *patch* modular, task-206)
 

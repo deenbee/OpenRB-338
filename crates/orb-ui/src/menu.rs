@@ -645,10 +645,17 @@ impl App {
                 Ok(read) => {
                     let (active, report) = (read.settings.active, read.report.clone());
                     self.master_rack.apply_read(read);
+                    self.unread_rbr.read(&file);
                     self.status = Some(rack_file::loaded_message(&file, &report, active));
                 }
                 // a broken preset never blocks the song: it plays in bypass
-                Err(e) => self.status = Some(format!("Master Rack preset not loaded: {e}")),
+                Err(e) => {
+                    self.unread_rbr.failed(&file);
+                    self.status = Some(format!(
+                        "Master Rack preset not loaded (saving will first keep a .bak copy of \
+                         it): {e}"
+                    ));
+                }
             }
         }
         self.rack_mark = RackMark::new(&self.master_rack);
@@ -838,8 +845,9 @@ impl App {
     /// (task-220: the file says which). Nothing is written only for a song that never used the
     /// rack: in bypass, the default rack and no `NAME.rbr`. An existing `NAME.rbr` is always
     /// rewritten, so it never holds an older state than the song. The `.rbs` is the original
-    /// format either way. A failure is reported in the status bar (the song is saved) and
-    /// returned, with the file's path.
+    /// format either way. A file that was not read is kept as a copy first (`rbr_keep`). A
+    /// failure is reported in the status bar (the song is saved) and returned, with the file's
+    /// path.
     fn save_rack_beside(&mut self, song: &Path) -> Result<(), String> {
         let file = rack_file::sibling_path(song);
         let rack = &self.master_rack;
@@ -851,26 +859,27 @@ impl App {
         {
             return Ok(());
         }
-        let written = rack_file::write_rack_with(
-            &file,
+        let text = rack_file::to_text_with(
             &rack.settings,
             rack.rack_trims(),
             rack.cable_colors(),
             rack.third_party(),
         );
         let note = left_out(&rack.settings, rack.third_party());
+        let written = self.unread_rbr.write(&file, &text);
         self.status = Some(match &written {
-            Ok(()) => format!(
-                "Saved {} and the rack preset {}{note}",
+            Ok(copy) => format!(
+                "Saved {} and the rack preset {}{note}{}",
                 song.display(),
-                file.display()
+                file.display(),
+                kept(copy.as_deref())
             ),
             Err(e) => format!(
                 "Saved {}; the rack preset was not saved: {e}",
                 song.display()
             ),
         });
-        written
+        written.map(drop)
     }
 
     /// The rack window asked for a file: opens the browser for it.
@@ -887,10 +896,14 @@ impl App {
             Ok(read) => {
                 let (active, report) = (read.settings.active, read.report.clone());
                 self.master_rack.apply_read(read);
+                self.unread_rbr.read(path);
                 self.send_rack();
                 self.status = Some(rack_file::loaded_message(path, &report, active));
             }
-            Err(e) => self.fail(e),
+            Err(e) => {
+                self.unread_rbr.failed(path);
+                self.fail(e);
+            }
         }
     }
 
@@ -908,18 +921,19 @@ impl App {
     /// Saves the whole rack as the `.rbr` preset file at `path`.
     pub fn save_rack_file(&mut self, path: &Path) {
         let rack = &self.master_rack;
-        match rack_file::write_rack_with(
-            path,
+        let text = rack_file::to_text_with(
             &rack.settings,
             rack.rack_trims(),
             rack.cable_colors(),
             rack.third_party(),
-        ) {
-            Ok(()) => {
-                let note = left_out(&rack.settings, rack.third_party());
+        );
+        let note = left_out(&rack.settings, rack.third_party());
+        match self.unread_rbr.write(path, &text) {
+            Ok(copy) => {
                 self.status = Some(format!(
-                    "Master Rack preset saved: {}{note}",
-                    path.display()
+                    "Master Rack preset saved: {}{note}{}",
+                    path.display(),
+                    kept(copy.as_deref())
                 ));
             }
             Err(e) => self.fail(e),
@@ -1998,6 +2012,13 @@ fn render_hires(
         .map_err(|e| orb_cli::fail(1, format!("{}: cannot write: {e}", output.display())))
 }
 
+/// The copy kept of a `.rbr` that was not read, to end the status line.
+fn kept(copy: Option<&Path>) -> String {
+    copy.map_or_else(String::new, |c| {
+        format!("; the old rack preset is kept as {}", c.display())
+    })
+}
+
 /// What a saved rack preset leaves out ([`rack_file::save_note`]), to end the status line.
 fn left_out(
     rack: &orb_engine::master_rack::RackSettings,
@@ -2638,6 +2659,93 @@ mod rack_tests {
         l.app.master_rack.settings.banks[0].eq.output_db = 1.0;
         l.app.save_to(&tune);
         assert!(!l.app.request_close(), "{:?}", l.app.status);
+    }
+
+    /// Task-284: a `.rbr` that was not read is copied before Save, Save As onto another
+    /// song's name and Save `.rbr` write over it, and the messages say so.
+    #[test]
+    fn a_rbr_that_was_not_read_is_kept_before_it_is_written_over() {
+        const NEWER: &[u8] = b"format = \"OpenRB-F38 Master Rack\"\nversion = 99\n# mine\n";
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        let (tune, other) = (file("tune.rbs"), file("other.rbs"));
+        std::fs::copy(diag_song(), &tune).unwrap();
+        std::fs::copy(diag_song(), &other).unwrap();
+        let read = |name: &str| std::fs::read(file(name)).unwrap();
+        let status = |app: &App| app.status.clone().unwrap();
+        std::fs::write(file("tune.rbr"), NEWER).unwrap();
+        let mut l = Live::new();
+        l.open(&tune);
+        let s = status(&l.app);
+        assert!(
+            s.starts_with("Master Rack preset not loaded (saving will first"),
+            "{s}"
+        );
+        assert!(s.contains("version 99"), "{s}");
+        // Save
+        l.app.save_to(&tune);
+        assert_eq!(read("tune.rbr.bak"), NEWER);
+        let s = status(&l.app);
+        assert!(s.contains("the old rack preset is kept as "), "{s}");
+        assert!(s.ends_with("tune.rbr.bak"), "{s}");
+        // the file is the app's now: no second copy
+        l.app.save_to(&tune);
+        assert!(!status(&l.app).contains("kept"), "{:?}", l.app.status);
+        assert!(!file("tune.rbr.bak2").exists());
+        // replaced since it was read: Save looks at the file
+        std::fs::write(file("tune.rbr"), "typo [").unwrap();
+        l.app.save_to(&tune);
+        assert_eq!(read("tune.rbr.bak2"), b"typo [");
+        // Save As onto a song whose .rbr was never opened, with a rack never used
+        l.app.new_now();
+        std::fs::write(file("other.rbr"), NEWER).unwrap();
+        l.app.chosen(Mode::SaveSong, other.clone());
+        assert_eq!(read("other.rbr.bak"), NEWER);
+        assert!(
+            status(&l.app).ends_with("other.rbr.bak"),
+            "{:?}",
+            l.app.status
+        );
+        // Save .rbr by hand
+        std::fs::write(file("hand.rbr"), NEWER).unwrap();
+        l.app.chosen(Mode::SaveRack, file("hand.rbr"));
+        assert_eq!(read("hand.rbr.bak"), NEWER);
+        assert!(
+            status(&l.app).ends_with("hand.rbr.bak"),
+            "{:?}",
+            l.app.status
+        );
+        // a file read with a warning is written as before
+        let warned = "format = \"OpenRB-F38 Master Rack\"\nversion = 4\nsurprise = 1\n";
+        std::fs::write(file("tune.rbr"), warned).unwrap();
+        l.app.open_now(&tune);
+        assert!(status(&l.app).contains("unknown key"), "{:?}", l.app.status);
+        l.app.save_to(&tune);
+        assert!(!status(&l.app).contains("kept"), "{:?}", l.app.status);
+        assert!(!file("tune.rbr.bak3").exists());
+        assert!(l.app.errors.is_empty(), "{:?}", l.app.errors);
+
+        // no copy can be made (every name is taken): the song is saved, the .rbr is not
+        std::fs::write(file("tune.rbr"), NEWER).unwrap();
+        for n in 3..=99 {
+            std::fs::write(file(&format!("tune.rbr.bak{n}")), n.to_string()).unwrap();
+        }
+        std::fs::write(file("tune.rbr.bak"), "a").unwrap();
+        std::fs::remove_file(&tune).unwrap();
+        l.app.save_to(&tune);
+        assert!(tune.is_file() && l.app.doc.modified);
+        assert_eq!(read("tune.rbr"), NEWER);
+        let s = status(&l.app);
+        assert!(s.contains("; the rack preset was not saved: "), "{s}");
+        assert!(
+            s.contains("not overwritten, a copy of it could not be made"),
+            "{s}"
+        );
+        l.app.chosen(Mode::SaveRack, file("tune.rbr"));
+        assert_eq!(read("tune.rbr"), NEWER);
+        let errors: Vec<&String> = l.app.errors.iter().collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("not overwritten"), "{errors:?}");
     }
 
     /// AC #4 of task-260: a cable's color is saved with the song and comes back with it, also

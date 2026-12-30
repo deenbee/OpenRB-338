@@ -202,6 +202,8 @@ pub struct App {
     pub(crate) error_text: Option<Rect>,
     /// What was done, shown at the bottom of the window ("Saved ...").
     pub status: Option<String>,
+    /// The `.rbr` files that could not be read: a save keeps a copy of them (task-284).
+    pub(crate) unread_rbr: crate::rbr_keep::Unread,
     /// The clipboard holding copied pattern or song track events.
     pub(crate) clipboard: Option<crate::clipboard::Clipboard>,
     /// The Options menu's keyboard mode (Ctrl/Cmd+F / +G).
@@ -323,6 +325,7 @@ impl App {
             error_copy: None,
             error_text: None,
             status: None,
+            unread_rbr: Default::default(),
             clipboard: None,
             key_mode: KeyMode::default(),
             menu: false,
