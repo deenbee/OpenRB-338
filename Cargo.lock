@@ -3552,6 +3552,7 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "orb-engine",
+ "orb-modules",
  "orb-testkit",
  "rbm",
  "rbs",
@@ -3559,7 +3560,9 @@ dependencies = [
  "rubato",
  "serde_json",
  "sha2",
+ "tempfile",
  "triple_buffer",
+ "wat",
 ]
 
 [[package]]

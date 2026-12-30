@@ -34,8 +34,9 @@ serde_json = "1.0.154"
 sha2 = "0.10"
 cab = "=0.6.0"
 ctrlc = "3.5.2"
-# The Master Rack's preset files (`rack_file`) and their third-party modules.
-orb-modules = { path = "../orb-modules" }
+# The Master Rack's preset files (`rack_file`) and their third-party modules. orb-player turns the
+# feature on too.
+orb-modules = { path = "../orb-modules", features = ["host"] }
 toml = "=0.9.12"
 
 [target.'cfg(windows)'.build-dependencies]

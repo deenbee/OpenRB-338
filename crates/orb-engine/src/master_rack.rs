@@ -2510,6 +2510,12 @@ impl MasterRack {
         self.settings.active || self.next.is_some() || self.duck != Duck::None
     }
 
+    /// POWER, as the update pending has it if there is one.
+    pub fn power(&self) -> bool {
+        let next = self.next.as_ref().map(|u| u.settings.active);
+        next.unwrap_or(self.settings.active)
+    }
+
     /// A call whose audio went by outside, the rack not [`running`](MasterRack::running).
     pub fn pass(&mut self) {
         self.heard = true;

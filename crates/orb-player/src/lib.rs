@@ -79,27 +79,42 @@
 //! [`Player::tracks`] gives the UI the current song's tracks ([`Tracks`], copied by the callback
 //! into a second triple buffer whenever they change), which is what a save of a recorded song
 //! writes.
+//!
+//! # Third-party modules
+//!
+//! [`modules`] says how an application uses them. The instances are made on threads of their own,
+//! go to the callback in the box of a rack update, are swapped in there by pointer, and come back
+//! in such a box ([`Command::MasterRack`], [`Command::RackModules`]). A closed player frees them
+//! on the thread that drops the [`output::Stream`] or the [`Player`], never in the callback. The
+//! rack has a clock here, for the overload guard (docs/third_party_modules.md 2.3).
 
 // A command that cannot be queued is given back to the caller (`Result<(), Command>`), and the
 // Master Rack's settings (a parametric EQ, a compressor, a limiter) make `Command` larger than
 // clippy's 128 byte limit for an error. The commands are sent a few times a second at most.
 #![allow(clippy::result_large_err)]
 
+pub mod modules;
 pub mod output;
 
+use std::cell::Cell;
 use std::sync::Arc;
+use std::time::Instant;
 
 use orb_engine::frame::edit::PatternShape;
 use orb_engine::frame::export::REALTIME_FRAMES;
 use orb_engine::frame::{Devices, Engine, LoadRefused, MasterMeters, MixerParams};
 use orb_engine::master_rack::{
-    MACHINES, MachineIn, MasterRack, MasterRackMeters, MasterRackSettings, RackSettings, RackUpdate,
+    ExtId, MACHINES, MachineIn, MasterRack, MasterRackMeters, MasterRackSettings, RackSettings,
+    RackUpdate,
 };
 use orb_engine::process::ProcessState;
 use orb_engine::samples::{Retired, STARTUP_ID, Sample, SampleSet};
 use orb_engine::seq::Pool;
 use orb_engine::song::{Device, Song};
 use orb_engine::tables::Tables;
+use orb_modules::Module;
+
+use modules::{Host, ModuleState, Modules, Source};
 
 /// The engine's output rate.
 pub const RATE: u32 = 44_100;
@@ -264,6 +279,10 @@ pub enum Command {
     /// the garbage queue once the rack has taken it, with the third-party instances that left
     /// (docs/third_party_modules.md 2.2).
     MasterRack(Box<RackUpdate>),
+    /// The same rack with instances of third-party modules that are ready now
+    /// ([`Player::poll_modules`]). It keeps the POWER the rack has: a song that became current
+    /// meanwhile switched it off.
+    RackModules(Box<RackUpdate>),
 }
 
 /// A sample for the preview player ([`Command::Preview`]).
@@ -433,6 +452,7 @@ pub struct Player {
     tracks: triple_buffer::Output<Tracks>,
     tables: Arc<Tables>,
     process: ProcessState,
+    modules: Modules,
 }
 
 /// The callback side.
@@ -491,6 +511,8 @@ impl Player {
         let (si, so) = triple_buffer::triple_buffer(&Snapshot::default());
         let (ti, to) = triple_buffer::triple_buffer(&Tracks::default());
         let master_meters = MasterMeters::of(&current.frame.state);
+        let mut master_rack = MasterRack::new();
+        master_rack.set_clock(Some(clock));
         let mut audio = Audio {
             current,
             pending: None,
@@ -507,7 +529,7 @@ impl Player {
             preview: None,
             preview_pos: 0,
             preview_on: false,
-            master_rack: MasterRack::new(),
+            master_rack,
             master_l: Box::new([0.0; CALL_FRAMES]),
             master_r: Box::new([0.0; CALL_FRAMES]),
             key: [Box::new([0.0; CALL_FRAMES]), Box::new([0.0; CALL_FRAMES])],
@@ -523,6 +545,7 @@ impl Player {
             tracks: to,
             tables,
             process,
+            modules: Modules::default(),
         };
         (player, audio)
     }
@@ -634,14 +657,88 @@ impl Player {
     /// Updates the Master Rack in the real-time audio callback: the plan of `settings.patch` is
     /// compiled here, off the audio thread (docs/modular_rack.md 6.2). A plan change ducks the
     /// rack's output for a moment; a settings change does not.
+    ///
+    /// The third-party modules that are new in it load, one after the other, and come in with
+    /// [`Player::poll_modules`]. With the command queue full nothing changes, not the modules
+    /// either.
     pub fn set_rack(&mut self, settings: RackSettings) -> Result<(), Command> {
-        let update = RackUpdate::new(settings).expect("a RackPatch is valid by construction");
-        self.send(Command::MasterRack(update))
+        self.send_rack(settings, false)
+    }
+
+    /// [`Player::set_rack`] for the rack of a song or a file just opened: every third-party
+    /// module starts with a new instance of what is installed now, also one that is in the rack
+    /// already, or that stopped.
+    pub fn open_rack(&mut self, settings: RackSettings) -> Result<(), Command> {
+        self.send_rack(settings, true)
+    }
+
+    fn send_rack(&mut self, settings: RackSettings, anew: bool) -> Result<(), Command> {
+        self.collect_garbage();
+        // (only this side fills the queue: a free place stays free)
+        let full = self.commands.is_full();
+        let ready = if full {
+            Default::default()
+        } else {
+            self.modules.take(&settings, anew);
+            self.modules.send_ready()
+        };
+        let update = RackUpdate::with_ext(settings, ready)
+            .expect("a RackPatch is valid by construction, and the instances are of its modules");
+        self.push(Command::MasterRack(update))
+    }
+
+    /// Says that the third-party module `id` of the racks to come is `module`. It is compiled
+    /// when a rack first needs it, or now if the one there does. Installed again, the instances
+    /// in the rack go on: the new one is for those made from now on.
+    pub fn install_module(&mut self, id: ExtId, module: &Module) {
+        self.modules.install(id, Source::of(module));
+    }
+
+    /// Sends the instances that are ready and starts the next load; to be called at each turn of
+    /// the application's loop. It never waits. True while a module of the rack still waits for
+    /// its instance: call again soon.
+    pub fn poll_modules(&mut self) -> bool {
+        self.modules.work();
+        if let Some(settings) = self.modules.ready() {
+            self.collect_garbage();
+            if !self.commands.is_full() {
+                let update = RackUpdate::with_ext(settings, self.modules.send_ready())
+                    .expect("the instances are of the rack's modules");
+                // (there is a place in the queue)
+                let _ = self.push(Command::RackModules(update));
+            }
+        }
+        self.modules.busy()
+    }
+
+    /// The RESTART button of the third-party module in `slot`: a new instance is loaded and
+    /// replaces the one there. False if there is no installed module in it.
+    pub fn restart_module(&mut self, slot: u8) -> bool {
+        self.modules.restart(slot)
+    }
+
+    /// What the third-party module in `slot` (its [`ModuleRef::inst`]) does, as of the last
+    /// snapshot. Its load and its own meters are in the snapshot, under
+    /// [`ModuleMeters::ext`].
+    ///
+    /// [`ModuleRef::inst`]: orb_engine::master_rack::ModuleRef::inst
+    /// [`ModuleMeters::ext`]: orb_engine::master_rack::ModuleMeters::ext
+    pub fn module_state(&mut self, slot: u8) -> ModuleState {
+        let meters = &self.snapshot.read().master_rack_meters.modules.ext;
+        self.modules.state(slot, meters.get(slot as usize))
+    }
+
+    /// The runtime the modules load with, for an export's own instances, which must not be made
+    /// on the UI thread; an error on a system it does not support. An export's load and one of
+    /// the player can run at the same time.
+    pub fn module_host(&mut self) -> Result<Arc<Host>, String> {
+        self.modules.host()
     }
 
     /// Queues a command (after dropping what the callback handed back). A full queue returns
     /// the command. A data block of the wrong length is refused here (the device would read
-    /// past it).
+    /// past it). A rack with third-party modules goes through [`Player::set_rack`]: what is sent
+    /// here as [`Command::MasterRack`] loads none.
     pub fn send(&mut self, c: Command) -> Result<(), Command> {
         self.collect_garbage();
         if let Command::DeviceData { device, payload } = &c
@@ -660,6 +757,10 @@ impl Player {
                 "a song for this player is built by Player::build"
             );
         }
+        self.push(c)
+    }
+
+    fn push(&mut self, c: Command) -> Result<(), Command> {
         self.commands.push(c).map_err(|rtrb::PushError::Full(c)| c)
     }
 
@@ -687,6 +788,25 @@ impl Player {
 /// The buffers of the machines the engine wrote in this call.
 fn written(outs: &[[[f32; CALL_FRAMES]; 2]; MACHINES], wrote: [bool; MACHINES]) -> MachineIn<'_> {
     std::array::from_fn(|m| wrote[m].then(|| outs[m].each_ref().map(|b| &b[..])))
+}
+
+/// The rack's clock ([`orb_engine::master_rack::RackClock`]): nanoseconds since this thread first
+/// asked, which is enough, because the rack only takes differences within a call. The origin is
+/// per thread so that it needs no lock, and without a destructor, so that it needs no memory.
+///
+/// The system's monotonic clock behind [`Instant`] takes none either: `QueryPerformanceCounter`
+/// on Windows, `clock_gettime` on Linux (in the process, without a system call, on the usual
+/// clock sources) and on macOS.
+fn clock() -> u64 {
+    thread_local! {
+        static ORIGIN: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    let now = Instant::now();
+    let origin = ORIGIN.get().unwrap_or_else(|| {
+        ORIGIN.set(Some(now));
+        now
+    });
+    now.saturating_duration_since(origin).as_nanos() as u64
 }
 
 impl Audio {
@@ -725,6 +845,8 @@ impl Audio {
 
     /// One engine call: the queued commands, then 1024 frames, then the snapshot.
     fn call(&mut self) {
+        // once per thread, and nothing after that: another output stream has another thread
+        Host::prepare_audio_thread();
         while self.garbage.slots() >= GARBAGE_PER_COMMAND {
             let Ok(c) = self.commands.pop() else { break };
             self.apply(c);
@@ -965,6 +1087,11 @@ impl Audio {
             Command::MasterRack(update) => {
                 // the last update wins, and a plan change waits in the rack for its duck
                 // (docs/modular_rack.md 6.3)
+                self.master_rack.update(update);
+                self.throw_spent();
+            }
+            Command::RackModules(mut update) => {
+                update.set_power(self.master_rack.power());
                 self.master_rack.update(update);
                 self.throw_spent();
             }

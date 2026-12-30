@@ -15,6 +15,10 @@
 //! first one to end the process (it never returns into a half-dead program), and after 30 s
 //! gives up and exits with 101 itself (it may be the main thread the box needs). The egui error box
 //! cannot be used: the frame that panicked may be unusable.
+//!
+//! **A panic on a thread that loads a third-party module** ([`LOAD_THREAD`]) does steps 1 and 2
+//! only and passes: it stays inside its load, which ends with a problem that the application shows
+//! (docs/third_party_modules.md 2.2). A module that breaks the runtime must not end the program.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -23,6 +27,8 @@ use std::panic::{AssertUnwindSafe, PanicHookInfo};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use orb_player::modules::LOAD_THREAD;
 
 use crate::version::utc;
 
@@ -218,6 +224,11 @@ pub fn install(version: &'static str) {
         if IN_HOOK.with(|c| c.replace(true)) {
             return;
         }
+        if std::thread::current().name() == Some(LOAD_THREAD) {
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| log(version, info)));
+            IN_HOOK.with(|c| c.set(false));
+            return;
+        }
         if HANDLING.swap(true, Ordering::SeqCst) {
             // another thread is writing the log and showing the box and will end the process.
             // This one waits, but not for ever: if it is the main thread, the box of a
@@ -245,6 +256,20 @@ fn message(info: &PanicHookInfo) -> String {
 
 /// The log and the box for one panic.
 fn handle(version: &str, info: &PanicHookInfo) {
+    let log = log(version, info);
+    if !no_dialog() {
+        let location = info.location().map(|l| l.to_string());
+        let _ = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("OpenRB-338")
+            .set_description(box_text(&message(info), location.as_deref(), &log))
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+    }
+}
+
+/// Writes the log of one panic: its path, or why there is none.
+fn log(version: &str, info: &PanicHookInfo) -> Result<PathBuf, String> {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
@@ -271,14 +296,7 @@ fn handle(version: &str, info: &PanicHookInfo) {
             "OpenRB-338: the crash log could not be saved: {e}"
         )),
     }
-    if !no_dialog() {
-        let _ = rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title("OpenRB-338")
-            .set_description(box_text(&message, location.as_deref(), &log))
-            .set_buttons(rfd::MessageButtons::Ok)
-            .show();
-    }
+    log
 }
 
 #[cfg(test)]

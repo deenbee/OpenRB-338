@@ -14,11 +14,12 @@
 //! here: orb copies in and out of the module's memory with checked ranges.
 
 mod check;
+mod describe;
 mod instance;
 pub mod settings;
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -27,6 +28,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use wasmtime::{Engine, Module as Code};
 
+pub use describe::{ext_info, shape_of, spec};
 pub use instance::{FaultNote, FaultText, Instance};
 
 use crate::files::{self, FileError};
@@ -70,13 +72,17 @@ impl Host {
 
     /// [`Host::load`] on a thread of its own, which the caller may stop waiting for.
     pub fn begin(self: &Arc<Self>, module: &Module) -> Loading {
-        let (host, dir) = (self.clone(), module.dir().to_path_buf());
-        let manifest = module.manifest().clone();
+        self.begin_source(&Source::of(module))
+    }
+
+    /// [`Host::begin`] for a module whose registry may be gone.
+    pub fn begin_source(self: &Arc<Self>, source: &Source) -> Loading {
+        let (host, source) = (self.clone(), source.clone());
         let (send, result) = mpsc::channel();
         let failed = send.clone();
         let work = move || {
             // If nobody waits any more the instance is freed here.
-            let _ = send.send(host.load_file(&dir, &manifest));
+            let _ = send.send(host.load_file(&source.0.dir, &source.0.manifest));
         };
         let worker = thread::Builder::new().name(LOAD_THREAD.to_string());
         if let Err(e) = worker.spawn(work) {
@@ -125,6 +131,30 @@ impl Host {
                 }
             },
         }
+    }
+}
+
+/// What a load needs of a module, for a caller that does not keep its [`Module`]. It is made from
+/// one, so the drawings were checked. A clone is cheap.
+#[derive(Clone, Debug)]
+pub struct Source(Arc<Files>);
+
+#[derive(Debug)]
+struct Files {
+    dir: PathBuf,
+    manifest: Manifest,
+}
+
+impl Source {
+    pub fn of(module: &Module) -> Self {
+        Self(Arc::new(Files {
+            dir: module.dir().to_path_buf(),
+            manifest: module.manifest().clone(),
+        }))
+    }
+
+    pub fn manifest(&self) -> &Manifest {
+        &self.0.manifest
     }
 }
 

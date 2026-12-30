@@ -1460,6 +1460,11 @@ impl RackUpdate {
         &self.settings
     }
 
+    /// Changes the POWER of the settings, on which the plan does not depend.
+    pub fn set_power(&mut self, on: bool) {
+        self.settings.active = on;
+    }
+
     /// The plan compiled from the settings' patch.
     pub fn plan(&self) -> &RunPlan {
         &self.plan

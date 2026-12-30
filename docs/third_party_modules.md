@@ -224,6 +224,12 @@ The runtime lives in the crate `orb-modules`, behind its Cargo feature `host` (o
 trait of orb-engine (2.1). orb-engine gets no dependency. Every setting, budget and limit is in
 `crates/orb-modules/src/host/settings.rs`.
 
+orb-player turns the feature on, always, and has no feature of its own for it [D] (task-251): so
+`orb` and OpenRB-338 both have the runtime. Both are meant to run modules, and they are built by one
+command (`scripts/build.sh`), in which Cargo gives a shared crate the features that either one asks
+for. A build of one without the runtime would need a build of its own, for no user. The app grew by
+11.5 MB with it; `orb` grows as much with the first command that uses it (`docs/building.md`).
+
 ### 1.5 No compiled code on disk [D]
 
 A cache of compiled modules is a file of machine code that orb would run without any check. Whoever
@@ -242,7 +248,8 @@ thread or memory for the load, that is not remembered, and the next one tries ag
 
 Sections 2.1 to 2.5 are in the engine since task-250: `crates/orb-engine/src/master_rack/ext.rs`,
 with `patch.rs`, `params.rs` and `master_rack.rs`. What needs wasmtime (the fuel, the threads'
-set-up) is in orb-modules since task-249 (`Host` and `Instance`); the player calls it from task-251.
+set-up) is in orb-modules since task-249 (`Host` and `Instance`), and the player's part since
+task-251 (`crates/orb-player/src/modules.rs`).
 
 ### 2.1 Slots and the trait [D]
 
@@ -314,12 +321,13 @@ set, then `process`, with `controls` before it only when a value changed (once p
 - **Without the player**: `MasterRack::with_ext`, and `process_interleaved_f32_ext` and `_i16_ext`
   for an export, which return the audio and each slot's last `ExtMeter`.
 - **Once per thread**: wasmtime prepares some state on a thread's first call. The audio thread
-  runs `Host::prepare_audio_thread()` (`Engine::tls_eager_initialize()`) in its first callback,
-  before any module.
+  runs `Host::prepare_audio_thread()` (`Engine::tls_eager_initialize()`) at the start of every
+  engine call, before any module. After the first time on a thread that does nothing, and another
+  output device has another thread.
 - **A bug of the compiler** that panics becomes a problem of the module: the host compiles and
   prepares on threads of its own, named `LOAD_THREAD`, and joins them. The app's crash hook
-  (`crates/orb-ui/src/crash.rs`) ends the process on a panic of any thread, so it must let that
-  one pass; the task that first loads modules in the app (task-251 or 253) changes it.
+  (`crates/orb-ui/src/crash.rs`) ends the process on a panic of any other thread. Of these it only
+  writes the crash log.
 - **What no code of orb can catch**: if the compiler runs out of memory or overflows its stack, the
   whole process ends, and work that was not saved is lost. The limits of 3.1, checked before the
   compile, are the only protection. The worst that passes them, of what was tried: 1.3 GB for one
@@ -333,8 +341,44 @@ set, then `process`, with `controls` before it only when a value changed (once p
   thread goes on, what it made is freed, and what it compiled stays in the cache. Closing the app
   does not wait for it.
 - `no_alloc.rs` has a module written in Rust in the rack: entering, playing, moving, failing, POWER,
-  a song change, leaving (and orb-engine's `ext_no_alloc.rs` every kind of stop). task-251 adds a
-  real one.
+  a song change, leaving (and orb-engine's `ext_no_alloc.rs` every kind of stop). It does the same
+  with one in WebAssembly that the player loads from its folder, for each way to break off.
+
+**What an application calls** (task-251). `orb_player::Player` does the UI's row of the table; none
+of these waits for a load:
+
+| Call | What it does |
+|---|---|
+| `install_module(id, &module)` | says which module an `ExtId` is, from a scan. It loads when a rack needs it. Again for a rescan: what runs goes on, what was missing or refused is tried again |
+| `set_rack(settings)` | as before; what is new in the rack starts to load |
+| `open_rack(settings)` | the same for the rack of a song or a file just opened: every module gets a new instance, also one that is there already or that stopped |
+| `poll_modules()` | at each turn of the application's loop: sends what is ready, starts the next load. True while one is missing: call again soon |
+| `module_state(slot)` | what the plate shows: `Empty`, `Missing`, `Loading`, `Running`, `Refused(Problem)` or `Stopped`, with the reason, the song's position and the text after "stopped: " |
+| `restart_module(slot)` | RESTART |
+| `module_host()` | the runtime, for an export's own instances (section 10), which are made on the export's thread |
+
+- **One load at a time**, in the order of the slots. A load whose module left the rack goes on
+  (above), and the next one waits for it. Only an export's load can run beside one of the player.
+- **Every instance has a number** (`ExtSlot::number`), which comes back in its meter
+  (`ExtMeter::number`). A load that ends late is recognized by it and freed on the UI thread, and
+  the stop of an instance is never shown for the one that replaces it. A slot whose module changed
+  or left always gets a new instance, also when the change is undone at once: the UI cannot know
+  whether the audio thread saw it.
+- **What is ready goes alone**, as `Command::RackModules`: the same settings, with the POWER the
+  rack has at that moment. A song that became current while a module loaded has switched the rack
+  off (`docs/master_rack.md`), and an instance that arrives must not switch it on.
+- **With the command queue full** nothing is sent and nothing changes: the instances wait on the UI's
+  side for the next call.
+- **The garbage queue has room.** An instance comes back in the box of an update, and
+  `GARBAGE_PER_COMMAND` counts that box already, also the one of an update that waits.
+- **Closing.** cpal drops the callback, and all it holds, on its audio thread on Windows and Linux.
+  So the callback gives its `Audio` back while it is dropped, and `output::Stream` frees it on the
+  thread that closes the stream, instances and all.
+- **The reset of a full rack.** When a song becomes current (`make_current`) the callback resets the
+  rack, and every module's `orb_reset` runs in the next slice. With 24 modules, the worst of 100, in
+  release on the machine of 1.2 (four runs): the reset 0.04 ms and the call after it 0.5 ms; if every
+  `orb_reset` clears 1.9 MB, nearly all its fuel allows, that call takes 2.6 ms. A call of 1024 frames
+  lasts 23.2 ms (`measure_the_reset_of_24_modules` in `crates/orb-player/tests/modules.rs`).
 
 ### 2.3 The time budget: fuel, and a clock for the whole rack [D]
 
@@ -450,6 +494,14 @@ Three examples, with slices of 32 frames and a clock that moves only inside `orb
   `Tape Delay stopped: the modules need more time than there is`. A rack of 24 hostile
   modules needs up to 24 such rounds, about 6 s on the processor measured; the window works all
   the time, and changes to the rack are taken between two calls of 1024 frames.
+- **The player's clock** is Rust's `Instant` from a first moment kept per thread: the system's
+  monotonic counter (`QueryPerformanceCounter` on Windows, `clock_gettime` on Linux and macOS), with
+  no allocation and no lock.
+- **In real time** (`crates/orb-player/tests/modules.rs`, x86_64 Windows, 2026-12-30): a module that
+  returns from every call with 603,000 of its 650,000 units used, nearly all of them loads that miss
+  the cache, needs 12 to 41 ms per slice [11-75] and is stopped after 0.22 s, within the first call
+  of 1024 frames; one of 0.0002 ms beside it goes on. Of two that last 0.45 ms each, one is stopped
+  after about 1.0 s and the other goes on.
 - A rack whose modules together need less time than the audio lasts, slice after slice, is not
   stopped, however high its load. An overload by the built-in modules is as today: the guard does
   not see them.
@@ -499,7 +551,8 @@ What follows is the same for both, except where it says otherwise:
   The rack's own part is tested: with modules in Rust, a fault makes 0 events (`ext_no_alloc.rs`,
   `no_alloc.rs`). With a WebAssembly module in a slot (`crates/orb-modules/tests/host_no_alloc.rs`)
   every kind of trap makes 3 events in the faulting call and 0 in every call after it; the test
-  allows 4.
+  allows 4. Through the player it is the same (`no_alloc.rs`), and a negative return or a sample
+  that is not finite makes none.
 - **What the module says.** The meters carry a number only. `Instance::fault_note`, taken before
   the instance goes into its slot, is where the host writes the trap's name and the module's
   message (3.3), through atomics and without a lock; any thread reads it. A sample that is not
@@ -1626,8 +1679,10 @@ use, study, change and share, not about the price.
   limits on the code of 3.1, whose units were weighed on that machine. That the limits bound every
   module's compile is not proved: they were set against the slowest kinds of code that were tried.
   CI has steps for the feature on Linux, Windows and macOS, but they have not run yet.
-- The overload guard ran only with a test clock and modules in Rust (task-250), not in real time
-  with a slow module. Its 200 ms and 100 ms are judgment, like the limits of 2.5 and 6.4.
+- The overload guard ran in real time without an audio device (task-251, 2.3), so nobody has heard
+  what 2.3 says the user notices. Its 200 ms and 100 ms are judgment, like the limits of 2.5 and 6.4.
+- That a closed output stream gives its `Audio` back (2.2) is tested with the callback's own object
+  on another thread, not with a device.
 - The SDK, the commands and the panel rules are designs: only the ABI and the manifest of the
   example were run. `.rbr` version 5 is tested with made-up manifests (task-252), not with a module
   that runs.

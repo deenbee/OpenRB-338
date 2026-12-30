@@ -10,7 +10,9 @@
 //! a stopped song, over a playing one (pending) and switched to by Play, the Master Rack active
 //! while playing (task-203: every unit on, CV cables, new settings twice; task-204: patch
 //! changes, insert, move, remove and hand cables, and a plan change with settings after it in
-//! one drain; task-250: third-party modules, in a test of their own), through the direct 44.1
+//! one drain; task-250: third-party modules, in a test of their own; task-251: those in
+//! WebAssembly, in another, with the one exception: the call in which such a module breaks off
+//! makes at most [`TRAP_EVENTS`] allocator events), through the direct 44.1
 //! kHz path and the resampled one, with stereo, mono and six-channel devices. The callback's songs
 //! play the drum machines, the 303s and every effect (the corpus song `full_mix`).
 //!
@@ -26,6 +28,8 @@
 //! triple_buffer and rubato's `process_into_buffer` are lock-free by their documentation).
 
 mod common;
+#[path = "common/wasm.rs"]
+mod wasm;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -35,13 +39,15 @@ use orb_engine::frame::Route;
 use orb_engine::master_rack::params::ParamId;
 use orb_engine::master_rack::{
     CLASSCOMP_KEY_IN, CvCable, CvOutput, CvPatch, ExtFault, ExtId, ExtInfo, ExtIo, ExtModule,
-    ExtSettings, ExtShape, ExtSlot, ExtSlots, ExtStatus, MASTER_IN_KEY909, MIXER_OFF_DB,
+    ExtReason, ExtSettings, ExtShape, ExtSlot, ExtSlots, ExtStatus, MASTER_IN_KEY909, MIXER_OFF_DB,
     MasterRackSettings, ModuleKind, ModuleRef, RackSettings, RackUpdate, SPLITTER_OUT_B,
 };
 use orb_engine::samples::Sample;
 use orb_engine::song::Device;
+use orb_player::modules::ModuleState;
 use orb_player::output::Output;
 use orb_player::{Audio, CALL_FRAMES, Command, Player, Preview};
+use wasm::text::{IN_PROCESS, gain_with};
 
 struct Counting;
 
@@ -633,6 +639,104 @@ fn third_party_modules_come_and_go_without_an_allocation() {
     p.collect_garbage();
     assert_eq!(dropped.get(), 4, "all of them came back");
     assert_eq!(events, 0, "the callback allocated or freed {events} times");
+}
+
+/// How many allocator events the call of a WebAssembly module that breaks off may make: the
+/// runtime's error value (docs/third_party_modules.md 2.4).
+const TRAP_EVENTS: usize = 4;
+
+/// The same with modules in WebAssembly, as an application brings them (task-251): installed from
+/// a folder, loaded beside the callback, playing, moving, breaking off in every way there is,
+/// RESTART, POWER, a song change, and out. Only the call that breaks off allocates.
+#[test]
+fn webassembly_modules_come_and_go_without_an_allocation() {
+    let m = manifest();
+    let mix = song(&m["diag"]["full_mix"]);
+    let ends = [
+        ("(unreachable)", ExtFault::Trap),
+        ("(drop (i32.load (i32.const -1)))", ExtFault::Trap),
+        ("(call $deep)", ExtFault::Trap),
+        ("(loop (br 0))", ExtFault::OutOfFuel),
+        ("(return (i32.const -9))", ExtFault::Returned(-9)),
+        ("(global.set $gain (f64.const nan))", ExtFault::NotFinite),
+    ];
+    for (code, fault) in ends {
+        // it breaks off when OTHER is turned up
+        let turned = "(f64.gt (f64.load (i32.const 0xc08)) (f64.const 1.5))";
+        let wasm = gain_with(&[
+            ("(module", "(module (func $deep (call $deep))"),
+            (
+                IN_PROCESS,
+                &format!("(if {turned} (then {code})) {IN_PROCESS}"),
+            ),
+        ]);
+        let (mut p, mut a) = Player::new(tables(), Some(samples()));
+        let mut buf = vec![0i16; 2 * CALL_FRAMES];
+        assert!(p.load(&mix, Some(samples())).is_ok());
+        send(&mut p, Command::Play);
+        let mut events = render(&mut a, &mut buf, 10);
+        let module = wasm::install(&mut p, 0, &wasm);
+        let mut s = RackSettings {
+            active: true,
+            ..RackSettings::default()
+        };
+        let x = wasm::insert(&mut s, &module, 0.5, 1);
+        assert!(p.set_rack(s).is_ok());
+        events += render(&mut a, &mut buf, 3);
+        assert_eq!(p.module_state(x.inst), ModuleState::Loading);
+        wasm::load_all(&mut p);
+        events += render(&mut a, &mut buf, 5);
+        assert_eq!(p.module_state(x.inst), ModuleState::Running);
+        s.move_to(x, 4).unwrap();
+        assert!(p.set_rack(s).is_ok());
+        events += render(&mut a, &mut buf, 5);
+        // a second one beside it, which plays on
+        let y = wasm::insert(&mut s, &module, 1.0, 2);
+        assert!(p.set_rack(s).is_ok());
+        wasm::load_all(&mut p);
+        events += render(&mut a, &mut buf, 5);
+        assert_eq!(events, 0, "{code}: before it broke off");
+
+        s.ext[x.inst as usize].as_mut().unwrap().controls[1] = 2.0;
+        assert!(p.set_rack(s).is_ok());
+        let calls: Vec<usize> = (0..10).map(|_| render(&mut a, &mut buf, 1)).collect();
+        println!("{code}: allocator events by call: {calls:?}");
+        let mut faulting = calls.iter().filter(|n| **n > 0);
+        assert!(faulting.next().is_none_or(|n| *n <= TRAP_EVENTS));
+        assert_eq!(faulting.next(), None, "{code}: more than one call");
+        let ModuleState::Stopped(stop) = p.module_state(x.inst) else {
+            panic!("{code}: {:?}", p.module_state(x.inst));
+        };
+        assert_eq!(stop.reason, ExtReason::Fault(fault), "{code}");
+        assert_eq!(p.module_state(y.inst), ModuleState::Running);
+
+        s.ext[x.inst as usize].as_mut().unwrap().controls[1] = 0.0;
+        assert!(p.set_rack(s).is_ok());
+        assert!(p.restart_module(x.inst));
+        wasm::load_all(&mut p);
+        let mut events = render(&mut a, &mut buf, 5);
+        assert_eq!(p.module_state(x.inst), ModuleState::Running);
+        p.collect_garbage();
+        for on in [false, true] {
+            s.active = on;
+            assert!(p.set_rack(s).is_ok());
+            events += render(&mut a, &mut buf, 5);
+        }
+        assert!(p.load(&mix, Some(samples())).is_ok());
+        assert!(p.open_rack(s).is_ok());
+        wasm::load_all(&mut p);
+        send(&mut p, Command::Play);
+        events += render(&mut a, &mut buf, 5);
+        assert_eq!(p.module_state(x.inst), ModuleState::Running);
+        for m in [x, y] {
+            s.remove(m).unwrap();
+            assert!(p.set_rack(s).is_ok());
+            events += render(&mut a, &mut buf, 5);
+            assert_eq!(p.module_state(m.inst), ModuleState::Empty);
+        }
+        p.collect_garbage();
+        assert_eq!(events, 0, "{code}: after it broke off");
+    }
 }
 
 /// No lock type in the code the callback runs: the player's sources and the engine's.

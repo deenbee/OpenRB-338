@@ -218,6 +218,8 @@ pub enum ExtStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ExtMeter {
     pub status: ExtStatus,
+    /// The [`ExtSlot::number`] of the instance that all this is about; 0 without one.
+    pub number: u32,
     /// The time its calls took, as a share of what the rack's last call lasts (1.0: all of it);
     /// `None` for a rack without a clock.
     pub load: Option<f32>,
@@ -309,6 +311,10 @@ impl Line {
 /// One instance ready to run in a slot: the module, its compensation lines, its dry line and
 /// its state. Made off the audio thread and handed over in a box.
 pub struct ExtSlot {
+    /// The application's own number for this instance, given back in [`ExtMeter::number`], so
+    /// that it knows which of the instances it sent a meter is about. The engine does not read
+    /// it. 0 until it is set.
+    pub number: u32,
     module: Box<dyn ExtModule>,
     shape: ExtShape,
     specs: Box<[ControlSpec]>,
@@ -392,6 +398,7 @@ impl ExtSlot {
             n => n,
         };
         Ok(Box::new(Self {
+            number: 0,
             module,
             shape,
             specs: info.controls.clone().into_boxed_slice(),
@@ -922,7 +929,7 @@ impl ExtRack {
     pub fn show_status(&self, to: &mut [ExtMeter; EXT_SLOTS]) {
         for (to, s) in to.iter_mut().zip(&self.slots) {
             match s {
-                Some(s) => to.status = s.status(),
+                Some(s) => (to.status, to.number) = (s.status(), s.number),
                 None if to.status != ExtStatus::Absent => *to = ExtMeter::default(),
                 None => {}
             }

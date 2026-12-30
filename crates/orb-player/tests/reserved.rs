@@ -77,7 +77,9 @@ fn a_song_reserves_one_pool() {
     // with the modular Master Rack's memory reserved up front, the four mixers' compensation
     // lines 512 KiB of it, task-213, docs/modular_rack.md 6.5; 3550988 B on 2026-12-26 with
     // lines of 8192 samples for third-party modules, 2.5 MiB with ORB-ClassComp's, task-250;
-    // 4637012 B with the lines of its KEY IN and its audio, 1 MiB, and the taps, task-283)
+    // 4637012 B with the lines of its KEY IN and its audio, 1 MiB, and the taps, task-283;
+    // 4637396 B on 2026-12-30 with the meters' instance numbers, task-251, so the limit stays: the
+    // player makes the runtime, and what it keeps of the modules, only when a rack has one)
     assert!(
         player > 4 * pool && player < 4 * pool + 4_800_000,
         "{player}"

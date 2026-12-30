@@ -15,6 +15,9 @@ rtrb = "0.4.1"
 triple_buffer = "9.0.0"
 # The resampler for a device that does not offer 44.1 kHz (sinc only: no FFT resampler).
 rubato = { version = "5.0.1", default-features = false }
+# The third-party modules of the Master Rack and the runtime that runs them (task-251). No Cargo
+# feature of this crate: `orb` and OpenRB-338 are always built together, and both run modules.
+orb-modules = { path = "../orb-modules", features = ["host"] }
 
 [features]
 # The native PipeWire and PulseAudio output hosts of cpal (the ALSA host is always compiled in
@@ -32,3 +35,6 @@ rbm = { path = "../rbm" }
 orb-testkit = { path = "../orb-testkit" }
 serde_json = "1"
 sha2 = "0.10"
+# Modules made by the tests: folders, and WebAssembly text.
+tempfile = "3.27.0"
+wat = "=1.264.0"

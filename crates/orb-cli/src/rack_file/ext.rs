@@ -9,11 +9,12 @@
 
 use std::collections::BTreeMap;
 
-use orb_engine::master_rack::params::{ControlSpec, Curve, ExtControl, ExtParam, Kind};
+use orb_engine::master_rack::params::{ExtControl, ExtParam};
 use orb_engine::master_rack::{
     CvSource, EXT_SLOTS, ExtId, ExtSettings, ExtShape, MAX_COPIES, MAX_EXT_CONTROLS,
     MAX_EXT_OUTPUTS, MAX_MODULES, ModuleKind, ModuleRef, PortRef, RackPatch, RackSettings,
 };
+pub use orb_modules::host::{shape_of, spec};
 use orb_modules::manifest::{self, Control, ControlKind, Manifest, RESERVED_VENDORS};
 use orb_modules::{Registry, Unavailable};
 use toml::{Table, Value};
@@ -243,42 +244,6 @@ impl RackModules {
         let new = installed(manifest, module, place.copy, Table::new());
         self.0.insert(m.inst, new);
         true
-    }
-}
-
-/// The engine's shape of the installed module `manifest`, the `index`-th of its registry.
-pub fn shape_of(index: usize, manifest: &Manifest) -> Option<ExtShape> {
-    ExtShape::new(
-        ExtId(index as u32),
-        manifest.inputs.len(),
-        manifest.outputs.len(),
-        manifest.latency as usize,
-    )
-}
-
-/// The engine's description of a control of a manifest.
-pub fn spec(control: &Control) -> ControlSpec {
-    match &control.kind {
-        ControlKind::Continuous {
-            min, max, curve, ..
-        } => ControlSpec {
-            kind: Kind::Continuous,
-            min: *min,
-            max: *max,
-            curve: match curve {
-                manifest::Curve::Linear => Curve::Linear,
-                manifest::Curve::Log => Curve::Log,
-            },
-        },
-        ControlKind::Switch { .. } => ControlSpec::SWITCH,
-        ControlKind::Stepped { steps, .. } => ControlSpec {
-            kind: Kind::Stepped {
-                steps: steps.len() as u8,
-            },
-            min: 0.0,
-            max: steps.len().saturating_sub(1) as f64,
-            curve: Curve::Linear,
-        },
     }
 }
 

@@ -63,14 +63,16 @@ Sizes on this Mac (2026-10-28, bytes; release profile with `strip = symbols`, th
 
 The Linux packages were not built (Docker was not running).
 
-**The WebAssembly host** (task-249) is the Cargo feature `host` of orb-modules, off by default, and
-no crate turns it on yet: nothing of it is in `orb` or the app. What it will add, measured on
-x86_64 Windows with the `dist` profile (2026-12-26, bytes):
+**The WebAssembly host** (task-249) is the Cargo feature `host` of orb-modules, off by default.
+orb-player turns it on (task-251), so it is compiled for `orb` and for the app. The app has it since
+then. The linker leaves nearly all of it out of `orb`, where no command sends a rack to the player
+yet: with one that does (task-257) `orb` grows as much as the app. x86_64 Windows, `dist` profile,
+both binaries in one build, bytes (and MB after `gzip -9`):
 
-| Binary | Before | As it is now | With a temporary call that links the host |
+| Binary | Before task-251 (2026-12-26) | Since task-251 (2026-12-30) | With a call that links the host |
 |---|---|---|---|
-| `orb` | 7,004,672 | 7,004,672 | 18,689,536 (+11,684,864) |
-| `OpenRB-338` | 24,864,768 | 24,864,768 | 36,453,376 (+11,588,608) |
+| `orb` | 7,015,936 (4.19) | 7,139,328 (4.24), +123,392 | 18,689,536 (task-249, a trial) |
+| `OpenRB-338` | 25,078,784 (11.16) | 36,618,240 (14.89), +11,539,456 | the same |
 
 The feature needs a C compiler on Linux and macOS (wasmtime compiles one small C file).
 
@@ -346,8 +348,9 @@ Actions are pinned to a commit SHA (the version in a comment). No workflow uses 
   - `test` on `ubuntu-latest`, `windows-latest` and `macos-latest`:
     `cargo clippy --workspace --all-targets --locked -- -D warnings` and
     `cargo test --workspace --locked --no-fail-fast` (one run shows every failure), then both for
-    `-p orb-modules --features host` (the WebAssembly host, which no crate turns on yet). It needs
-    a C compiler on Linux and macOS, as other crates do, and no WebAssembly tool. Some tests
+    `-p orb-modules`, which has no WebAssembly host then (in the workspace orb-player turns it on).
+    The host needs a C compiler on Linux and macOS, as other crates do, and no WebAssembly tool.
+    Some tests
     run `tools/*.py` with Python 3 (every runner has it): `ORB_PYTHON` if set, else the first of
     `python3`, `python`, `py -3` on PATH that is Python 3 (`tests/common/python.rs`); none found
     fails the test with a message naming `ORB_PYTHON`. The tests that need `ORB_CD_ISO`,

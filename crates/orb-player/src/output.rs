@@ -141,6 +141,11 @@ pub struct Stream {
     pub requested: Option<u32>,
     health: Health,
     stats: CallbackStats,
+    /// Where the callback's [`Audio`] comes back to when `_stream` is dropped (on Windows and
+    /// Linux cpal drops the callback on the audio thread). It is after `_stream` in this struct,
+    /// so it is dropped after it, and frees the song and the modules on the thread that closes
+    /// the stream.
+    _back: rtrb::Consumer<Audio>,
 }
 
 impl Stream {
@@ -683,8 +688,9 @@ fn choose(
 }
 
 /// Holds the [`Output`] inside the stream's callback and hands its [`Audio`] back when the
-/// callback is dropped, so that a refused build can be retried. The hand-back is a one-place
-/// wait-free queue, pushed to only in `drop`, never by the data callback.
+/// callback is dropped, so that a refused build can be retried and nothing of it is freed on the
+/// audio thread ([`Stream`] has the other end). The hand-back is a one-place wait-free queue,
+/// pushed to only in `drop`, never by the data callback.
 struct Keeper {
     out: Option<Output>,
     back: rtrb::Producer<Audio>,
@@ -889,6 +895,7 @@ fn try_candidates(
                         requested: req,
                         health,
                         stats,
+                        _back: recover,
                     });
                 }
                 Err(e) => {
@@ -911,6 +918,22 @@ mod tests {
     use super::*;
 
     const ERR: &str = "snd_pcm_avail_delay: I/O error";
+
+    /// The callback's closure, dropped on the audio thread, gives its [`Audio`] back instead of
+    /// freeing it there.
+    #[test]
+    fn a_dropped_callback_hands_its_audio_back() {
+        let tables = std::sync::Arc::new(orb_engine::tables::Tables::new());
+        let (_player, audio) = crate::Player::new(tables, None);
+        let (back, mut recover) = rtrb::RingBuffer::new(1);
+        let keeper = Keeper {
+            out: Some(Output::new(audio, 2, RATE).unwrap()),
+            back,
+        };
+        assert!(recover.is_empty());
+        std::thread::spawn(move || drop(keeper)).join().unwrap();
+        assert!(recover.pop().is_ok());
+    }
 
     #[test]
     fn buffer_choice() {
