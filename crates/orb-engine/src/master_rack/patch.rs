@@ -13,6 +13,7 @@ use super::ext::{
 };
 use super::lfo::{CvPatch, PatchError, RackCvPatch};
 use super::params::{CvTarget, Unit};
+use crate::frame::Route;
 
 /// Copies of one movable kind (task-201).
 pub const MAX_COPIES: usize = 4;
@@ -132,12 +133,14 @@ impl ModuleKind {
         }
     }
 
-    /// Its audio inputs (input 0 is the main one: `in`, the mixer's `in1`). 0 for
-    /// [`ModuleKind::Ext`]: ask [`RackPatch::inputs`].
+    /// Its audio inputs (input 0 is the main one: `in`, the mixer's `in1`; ORB-ClassComp's
+    /// second one is its KEY IN, [`CLASSCOMP_KEY_IN`]). 0 for [`ModuleKind::Ext`]: ask
+    /// [`RackPatch::inputs`].
     pub fn inputs(self) -> usize {
         match self {
             ModuleKind::MasterIn | ModuleKind::Lfo | ModuleKind::Machine | ModuleKind::Ext => 0,
             ModuleKind::Mixer => 4,
+            ModuleKind::ClassComp => 2,
             _ => 1,
         }
     }
@@ -256,6 +259,11 @@ impl ModuleRef {
     pub fn output(self, port: u8) -> PortRef {
         PortRef { module: self, port }
     }
+
+    /// Its KEY IN, if it has one: ORB-ClassComp's.
+    pub fn key_in(self) -> Option<PortRef> {
+        (self.kind == ModuleKind::ClassComp).then(|| self.input(CLASSCOMP_KEY_IN))
+    }
 }
 
 /// An audio port: an input or an output (the context says which) of a module.
@@ -265,6 +273,16 @@ pub struct PortRef {
     pub port: u8,
 }
 
+impl PortRef {
+    /// Whether this input only listens: a KEY IN (task-283). A third-party module's inputs are
+    /// all audio, since its manifest does not say which is a key.
+    pub fn is_key(self) -> bool {
+        self.module.key_in() == Some(self)
+    }
+}
+
+/// ORB-ClassComp's second input, the sidechain's KEY IN: only its detector hears it (and SOLO).
+pub const CLASSCOMP_KEY_IN: u8 = 1;
 /// MASTER IN's outputs.
 pub const MASTER_IN_MIX: u8 = 0;
 pub const MASTER_IN_KEY808: u8 = 1;
@@ -282,6 +300,12 @@ pub struct Routed {
     pub module: ModuleRef,
     pub skipped_in: bool,
     pub skipped_out: bool,
+    /// The cable in the moved module's KEY IN came out: from its new place the module feeds what
+    /// feeds that KEY IN.
+    pub skipped_key: bool,
+    /// The module got no cable: the ones of the module above it, which go to a KEY IN and
+    /// elsewhere, leave no output free. Its neighbors are as they were.
+    pub no_output: bool,
     /// The cable `(from, to)` opened to put the module in it (rules 1 to 3).
     pub opened: Option<(PortRef, PortRef)>,
 }
@@ -382,7 +406,68 @@ impl RackPatch {
         self.position(m).is_some()
     }
 
-    /// The machines a cable leaves: they are out of the mix while the rack is on.
+    /// Where each machine goes while the rack is on. One with a cable is out of the mix
+    /// ([`Route::Direct`]), unless what it feeds only listens ([`RackPatch::only_feeds_keys`]):
+    /// then it stays in it ([`Route::Tap`]). The one place this is decided: the engine, the
+    /// export and the plate's light and tooltip ask here.
+    pub fn routes(&self) -> [Route; MACHINES] {
+        let mut k = 0;
+        self.machines().map(|cabled| {
+            let m = ModuleRef::machine(k);
+            k += 1;
+            match cabled {
+                false => Route::Mix,
+                true if self.only_feeds_keys(m) => Route::Tap,
+                true => Route::Direct,
+            }
+        })
+    }
+
+    /// Whether what leaves `m` only drives sidechains: every way it takes, through modules and
+    /// splitters, ends at a KEY IN. A way that ends at MASTER OUT, or at a module with no cable
+    /// in any output, is an audio one; so is no cable at all. It is about the cables only: a
+    /// module in bypass, or a KEY that does not listen to its KEY IN, changes nothing.
+    pub fn only_feeds_keys(&self, m: ModuleRef) -> bool {
+        let mut stack = [m; NODES];
+        let mut top = 1;
+        let mut seen = 1u128 << m.node();
+        while top > 0 {
+            top -= 1;
+            let u = stack[top];
+            let mut cabled = false;
+            for (_, to) in self.cables().filter(|(from, _)| from.module == u) {
+                cabled = true;
+                if to.is_key() {
+                    continue;
+                }
+                if seen & (1 << to.module.node()) == 0 {
+                    seen |= 1 << to.module.node();
+                    stack[top] = to.module;
+                    top += 1;
+                }
+            }
+            if !cabled {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The machine whose clean sound arrives at `from` through splitters alone, which pass it as
+    /// it is.
+    fn machine_behind(&self, mut from: PortRef) -> Option<PortRef> {
+        // no cycle, so at most one step per module
+        for _ in 0..=MAX_MODULES {
+            match from.module.kind {
+                ModuleKind::Machine => return Some(from),
+                ModuleKind::Splitter => from = self.source(from.module.input(0))?,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The machines a cable leaves.
     pub fn machines(&self) -> [bool; MACHINES] {
         let mut out = [false; MACHINES];
         for (from, _) in self.cables() {
@@ -393,9 +478,9 @@ impl RackPatch {
         out
     }
 
-    /// Whether what leaves `m` arrives at MASTER OUT.
+    /// Whether what leaves `m` arrives at MASTER OUT as sound: not through a KEY IN.
     pub fn is_heard(&self, m: ModuleRef) -> bool {
-        self.reaches(m, ModuleRef::MASTER_OUT)
+        self.reaches(m, ModuleRef::MASTER_OUT, false)
     }
 
     /// Where `m` is in the rack, from the top (movable modules only).
@@ -580,11 +665,12 @@ impl RackPatch {
 
     /// Moves `m` to position `pos` from the top (its index after the move, clamped): its audio
     /// cables come off with the gap healed, as on remove, and it is cabled at the new place by
-    /// the insert rules. Its instance, settings, state and CV cables stay.
+    /// the insert rules. Its instance, settings, state and CV cables stay, and so does the cable
+    /// in its KEY IN, unless it would close a cycle there ([`Routed::skipped_key`]).
     pub fn move_to(&mut self, m: ModuleRef, pos: usize) -> Result<Routed, PatchError> {
         self.check_movable(m)?;
         self.try_to(|p| {
-            p.unplug_healing(m);
+            p.unplug_healing(m, true);
             p.unplace(m);
             p.place(m, pos);
             Ok(p.auto_route(m))
@@ -605,7 +691,7 @@ impl RackPatch {
     /// ([`RackSettings::remove`]).
     pub fn remove(&mut self, m: ModuleRef) -> Result<(), PatchError> {
         self.check_movable(m)?;
-        self.unplug_healing(m);
+        self.unplug_healing(m, false);
         self.unplace(m);
         if m.kind == ModuleKind::Ext {
             self.ext[m.inst as usize] = None;
@@ -636,7 +722,7 @@ impl RackPatch {
         if self.target(from).is_some() {
             return Err(PatchError::OutputTaken);
         }
-        if from.module == to.module || self.reaches(to.module, from.module) {
+        if from.module == to.module || self.reaches(to.module, from.module, true) {
             return Err(PatchError::Cycle);
         }
         self.inputs[to.module.node()][to.port as usize] = Some(from);
@@ -684,8 +770,11 @@ impl RackPatch {
         }
     }
 
-    /// Whether a path of cables leads from `from`'s outputs to `to` (a DFS on fixed arrays).
-    fn reaches(&self, from: ModuleRef, to: ModuleRef) -> bool {
+    /// Whether a path of cables leads from `from`'s outputs to `to` (a DFS on fixed arrays), with
+    /// `keys` by way of KEY INs too.
+    fn reaches(&self, from: ModuleRef, to: ModuleRef, keys: bool) -> bool {
+        let follows =
+            |v: usize, port: usize| keys || !ModuleRef::from_node(v).input(port as u8).is_key();
         let mut stack = [0u8; NODES];
         let mut top = 0;
         let mut seen = 0u128;
@@ -699,7 +788,10 @@ impl RackPatch {
                 return true;
             }
             for (v, ports) in self.inputs.iter().enumerate() {
-                if seen & (1 << v) == 0 && ports.iter().flatten().any(|p| p.module.node() == u) {
+                let fed = |(port, from): (usize, &Option<PortRef>)| {
+                    from.is_some_and(|p| p.module.node() == u) && follows(v, port)
+                };
+                if seen & (1 << v) == 0 && ports.iter().enumerate().any(fed) {
                     seen |= 1 << v;
                     stack[top] = v as u8;
                     top += 1;
@@ -709,43 +801,102 @@ impl RackPatch {
         false
     }
 
-    /// The free output at the end of the mix's way down the main outputs, if it has one.
+    /// Whether a cable into `to` only listens: `to` is a KEY IN, or the way on from it ends at
+    /// KEY INs only.
+    fn listens(&self, to: PortRef) -> bool {
+        to.is_key() || self.only_feeds_keys(to.module)
+    }
+
+    /// The outputs of `m` that carry the audio on, the main one first. MASTER IN's is the mix:
+    /// the drum machines' are keys.
+    fn audio_outputs(&self, m: ModuleRef) -> impl Iterator<Item = PortRef> + use<> {
+        let n = match m.kind {
+            ModuleKind::MasterIn => 1,
+            _ => self.outputs(m),
+        };
+        (0..n).map(move |port| m.output(port as u8))
+    }
+
+    /// A free output that carries the sound of `m`: its first one, else one of a module that it
+    /// feeds and that only feeds KEY INs (a splitter's other output). None when its cables take
+    /// them all.
+    fn free_output(&self, m: ModuleRef) -> Option<PortRef> {
+        self.audio_outputs(m)
+            .find_map(|out| match self.target(out) {
+                None => Some(out),
+                Some(to) if !to.is_key() && self.only_feeds_keys(to.module) => {
+                    self.free_output(to.module)
+                }
+                Some(_) => None,
+            })
+    }
+
+    /// The free output at the end of the mix's way down the main outputs, if it has one. An
+    /// output that only feeds KEY INs is not the way.
     fn mix_end(&self) -> Option<PortRef> {
         let mut at = ModuleRef::MASTER_IN;
         // no cycle, so at most one step per module
         for _ in 0..=MAX_MODULES {
-            if self.outputs(at) == 0 {
-                return None;
-            }
-            match self.target(at.output(0)) {
+            let on = |out| self.target(out).is_none_or(|to| !self.listens(to));
+            let Some(out) = self.audio_outputs(at).find(|&out| on(out)) else {
+                return self.free_output(at);
+            };
+            match self.target(out) {
                 Some(to) => at = to.module,
-                None => return Some(at.output(0)),
+                None => return Some(out),
             }
         }
         None
     }
 
-    /// Takes every audio cable of `m` off; when an output fed its input and its output fed an
-    /// input, cables those two (it cannot close a cycle: the path went through `m`).
+    /// The input that takes the place of `m` when it goes: the one its main output feeds. If that
+    /// one only listens, the audio comes first: the first input that `m` feeds and that does not,
+    /// or else the first that it feeds.
+    fn healed(&self, m: ModuleRef) -> Option<PortRef> {
+        let mut fed = self.audio_outputs(m).map(|out| self.target(out));
+        let main = fed.next()?;
+        match main {
+            Some(to) if !self.listens(to) => return main,
+            None if !self.only_feeds_keys(m) => return None,
+            _ => {}
+        }
+        let mut first = main;
+        for to in fed.flatten() {
+            if !self.listens(to) {
+                return Some(to);
+            }
+            first = first.or(Some(to));
+        }
+        first
+    }
+
+    /// Takes every audio cable of `m` off; when an output fed its input and it fed an input
+    /// ([`RackPatch::healed`]), cables those two (it cannot close a cycle: the path went through
+    /// `m`).
     ///
     /// A module with several inputs, such as a mixer, fed by a machine at its first one is the
     /// one exception. The machines of its other inputs go back to the mix, so the mix takes the
     /// module's place if its end is free: cabling the first machine there would silence the
-    /// others.
-    fn unplug_healing(&mut self, m: ModuleRef) {
+    /// others. ORB-ClassComp has one input for the audio, so it is no such module. With
+    /// `keep_key` the cable in the KEY IN of `m` stays.
+    fn unplug_healing(&mut self, m: ModuleRef, keep_key: bool) {
         let (inputs, outputs) = (self.inputs(m), self.outputs(m));
+        let mixes = inputs > 1 && m.key_in().is_none();
+        let y = self.healed(m);
+        let to_audio = y.is_some_and(|y| !self.listens(y));
         let x = (inputs > 0).then(|| self.disconnect(m.input(0))).flatten();
-        let y = (outputs > 0)
-            .then(|| self.disconnect_output(m.output(0)))
-            .flatten();
         for port in 0..inputs {
-            self.disconnect(m.input(port as u8));
+            let to = m.input(port as u8);
+            if !(keep_key && to.is_key()) {
+                self.disconnect(to);
+            }
         }
         for port in 0..outputs {
             self.disconnect_output(m.output(port as u8));
         }
         if let (Some(x), Some(y)) = (x, y) {
-            if inputs > 1
+            if mixes
+                && to_audio
                 && x.module.kind == ModuleKind::Machine
                 && let Some(mix) = self.mix_end()
                 && self.connect(mix, y).is_ok()
@@ -757,18 +908,19 @@ impl RackPatch {
     }
 
     /// The nearest module above position `pos` with an audio output (MASTER IN at the top),
-    /// and the nearest below with an audio input (MASTER OUT at the bottom).
+    /// and the nearest below with an audio input (MASTER OUT at the bottom). A module that only
+    /// feeds a KEY IN is on a way of its own, not in the chain: it is passed over.
     fn neighbors(&self, pos: usize) -> (ModuleRef, ModuleRef) {
         let mods = self.modules();
         let a = mods[..pos]
             .iter()
             .rev()
-            .find(|&&m| self.outputs(m) > 0)
+            .find(|&&m| self.outputs(m) > 0 && !self.only_feeds_keys(m))
             .copied()
             .unwrap_or(ModuleRef::MASTER_IN);
         let b = mods[pos + 1..]
             .iter()
-            .find(|&&m| self.inputs(m) > 0)
+            .find(|&&m| self.inputs(m) > 0 && !self.only_feeds_keys(m))
             .copied()
             .unwrap_or(ModuleRef::MASTER_OUT);
         (a, b)
@@ -778,14 +930,25 @@ impl RackPatch {
     /// (docs/modular_rack.md 4): into the cable out of A (to B, rule 1, or elsewhere, rule 2),
     /// else into the cable into B (rule 3), else to the free ports, skipping a cable that
     /// would close a cycle (rule 4; input cable first, then output cable). Going into a cable
-    /// cannot close a cycle and touches no other one.
+    /// cannot close a cycle and touches no other one, but for the cable in the KEY IN of a
+    /// module that moves: the one that gives way.
+    ///
+    /// It never opens a cable that only listens, into a KEY IN or into modules that only feed
+    /// one. If such a cable has A's main output, rule 4 takes another free output with A's sound
+    /// ([`RackPatch::free_output`]); without one `m` gets no cable, and nothing else changes
+    /// ([`Routed::no_output`]).
     fn auto_route(&mut self, m: ModuleRef) -> Routed {
         let mut r = Routed {
             module: m,
             skipped_in: false,
             skipped_out: false,
+            skipped_key: false,
+            no_output: false,
             opened: None,
         };
+        let key = m
+            .key_in()
+            .and_then(|to| self.source(to).map(|from| (from, to)));
         if !self.has_audio(m) {
             return r;
         }
@@ -800,16 +963,36 @@ impl RackPatch {
         // one cable per output: A's cable is rule 1 (into B) or rule 2 (elsewhere)
         r.opened = self
             .target(a_out)
+            .filter(|&to| !self.listens(to))
             .map(|to| (a_out, to))
             .or_else(|| self.source(b_in).map(|from| (from, b_in)));
         if let Some((from, to)) = r.opened {
             self.inputs[m.node()][0] = Some(from);
             self.inputs[to.module.node()][to.port as usize] = Some(m.output(0));
+            if let Some((from, to)) = key
+                && self.reaches(m, from.module, true)
+            {
+                self.disconnect(to);
+                r.skipped_key = true;
+            }
             return r;
         }
-        // rule 4: A's output and B's input are both free
-        r.skipped_in = self.plug(a_out, m.input(0)) == Err(PatchError::Cycle);
+        // rule 4: B's input is free, and so is A's output unless its cable only listens
+        let Some(from) = self.free_output(a) else {
+            r.no_output = true;
+            return r;
+        };
+        r.skipped_in = self.plug(from, m.input(0)) == Err(PatchError::Cycle);
         r.skipped_out = self.plug(m.output(0), b_in) == Err(PatchError::Cycle);
+        if let (Some((from, to)), true) = (key, r.skipped_out) {
+            self.disconnect(to);
+            r.skipped_out = self.plug(m.output(0), b_in).is_err();
+            r.skipped_key = !r.skipped_out;
+            if r.skipped_out {
+                // the loop is another one: the KEY IN's cable was not to blame
+                self.inputs[to.module.node()][to.port as usize] = Some(from);
+            }
+        }
         r
     }
 }
@@ -818,10 +1001,16 @@ impl RackPatch {
 /// machines are no steps, since the rack has nothing to run for them: a plan without their
 /// cables is the one it was before they existed, and a cable of theirs moves no other step.
 pub const MACHINE_STEP: u8 = u8::MAX;
+/// As [`MACHINE_STEP`], of an input that comes from a machine's tap ([`Route::Tap`]): its clean
+/// sound, whole, wherever the machine is heard. What only listens to a machine takes it from
+/// there, straight from the machine if there are only splitters between, so that a KEY IN goes
+/// on hearing it while the machine crosses between the mix and its cable.
+pub const TAP_STEP: u8 = u8::MAX - 1;
+const _: () = assert!(MAX_STEPS < TAP_STEP as usize);
 
 /// One step of a plan: a module, where each of its inputs comes from (the step and its
-/// output port, or a machine ([`MACHINE_STEP`]), or nothing: silence), and its first output
-/// buffer.
+/// output port, or a machine ([`MACHINE_STEP`], [`TAP_STEP`]), or nothing: silence), and its
+/// first output buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Step {
     pub module: ModuleRef,
@@ -841,8 +1030,10 @@ pub struct RunPlan {
     /// A bit per node ([`ModuleRef::node`]): the modules in the rack, MASTER IN and MASTER OUT
     /// included, the machines not.
     occupied: u128,
-    /// The machines a cable leaves ([`RackPatch::machines`]).
-    machines: [bool; MACHINES],
+    /// Where each machine goes ([`RackPatch::routes`]).
+    routes: [Route; MACHINES],
+    /// The machines whose tap some step hears.
+    taps: [bool; MACHINES],
     /// The third-party modules, by slot.
     ext: [Option<ExtShape>; EXT_SLOTS],
 }
@@ -910,9 +1101,13 @@ impl RunPlan {
             lfos,
             lfo_len: lfo_len as u8,
             occupied,
-            machines: patch.machines(),
+            routes: patch.routes(),
+            taps: [false; MACHINES],
             ext: patch.ext.map(|p| p.map(|p| p.shape)),
         };
+        // the modules that only drive sidechains: they hear the taps, as the KEY INs do
+        let keyed = patch.cables().any(|(_, to)| to.is_key());
+        let listens = |m: ModuleRef| keyed && patch.only_feeds_keys(m);
         let mut out_base = 0;
         for _ in 0..count {
             let ready = nodes[..count].iter().find(|&&m| {
@@ -929,10 +1124,20 @@ impl RunPlan {
             };
             let s = plan.len as usize;
             let mut inputs = [None; MAX_INPUTS];
+            let all_listen = listens(m);
             for (i, input) in inputs.iter_mut().enumerate().take(patch.inputs(m)) {
-                *input = patch.source(m.input(i as u8)).map(|f| match f.module.kind {
-                    ModuleKind::Machine => (MACHINE_STEP, f.module.inst),
-                    _ => (step_of[f.module.node()], f.port),
+                let to = m.input(i as u8);
+                *input = patch.source(to).map(|f| {
+                    if (all_listen || to.is_key())
+                        && let Some(machine) = patch.machine_behind(f)
+                    {
+                        plan.taps[machine.module.inst as usize] = true;
+                        return (TAP_STEP, machine.module.inst);
+                    }
+                    match f.module.kind {
+                        ModuleKind::Machine => (MACHINE_STEP, f.module.inst),
+                        _ => (step_of[f.module.node()], f.port),
+                    }
                 });
             }
             plan.steps[s] = Step {
@@ -947,9 +1152,14 @@ impl RunPlan {
         Ok(plan)
     }
 
-    /// The machines a cable leaves.
-    pub fn machines(&self) -> [bool; MACHINES] {
-        self.machines
+    /// Where each machine goes ([`RackPatch::routes`]).
+    pub fn routes(&self) -> [Route; MACHINES] {
+        self.routes
+    }
+
+    /// The machines whose tap some step hears ([`TAP_STEP`]).
+    pub fn taps(&self) -> [bool; MACHINES] {
+        self.taps
     }
 
     /// Whether `other` differs in nothing but machines plugged into inputs that are free here,
@@ -958,9 +1168,10 @@ impl RunPlan {
         let without = |p: &RunPlan| {
             let mut p = *p;
             for i in p.steps.iter_mut().flat_map(|s| &mut s.inputs) {
-                *i = i.filter(|(step, _)| *step != MACHINE_STEP);
+                *i = i.filter(|(step, _)| !matches!(*step, MACHINE_STEP | TAP_STEP));
             }
-            p.machines = [false; MACHINES];
+            p.routes = [Route::Mix; MACHINES];
+            p.taps = [false; MACHINES];
             p
         };
         // an input that goes from one machine to another changes what it hears
@@ -1059,10 +1270,44 @@ impl RackSettings {
         }
     }
 
-    /// The machines that are out of the mix, for an offline render (`export_song_routed`): those
-    /// with a cable, none in bypass. A live rack crosses to it ([`super::MasterRack::direct`]).
-    pub fn direct(&self) -> [bool; MACHINES] {
-        self.patch.machines().map(|m| m && self.active)
+    /// Where each machine goes, for an offline render (`export_song_routed`):
+    /// [`RackPatch::routes`], and in bypass all to the mix. A live rack crosses to it
+    /// ([`super::MasterRack::direct`]).
+    pub fn direct(&self) -> [Route; MACHINES] {
+        if self.active {
+            self.patch.routes()
+        } else {
+            [Route::Mix; MACHINES]
+        }
+    }
+
+    /// Turns the KEY of each ORB-ClassComp by the cable of its KEY IN, after a change of the
+    /// patch from `before`: one that came in selects IN, one that went away goes back to the
+    /// position from before (`key`, which IN leaves as it was). A cable that stays, or that goes
+    /// to another output, leaves the KEY where the user has it. Returns whether one turned.
+    pub fn follow_key_ins(&mut self, before: &RackPatch) -> bool {
+        let mut turned = false;
+        for (inst, bank) in self.banks.iter_mut().enumerate() {
+            let to = ModuleRef::new(ModuleKind::ClassComp, inst as u8).input(CLASSCOMP_KEY_IN);
+            let now = self.patch.source(to).is_some();
+            if before.source(to).is_some() != now {
+                turned |= bank.classcomp.key_in != now;
+                bank.classcomp.key_in = now;
+            }
+        }
+        turned
+    }
+
+    /// Runs `f` on the patch, and the KEYs follow the cables
+    /// ([`RackSettings::follow_key_ins`]).
+    fn on_patch<T>(
+        &mut self,
+        mut f: impl FnMut(&mut RackPatch) -> Result<T, PatchError>,
+    ) -> Result<T, PatchError> {
+        let before = self.patch;
+        let done = f(&mut self.patch)?;
+        self.follow_key_ins(&before);
+        Ok(done)
     }
 
     /// The bank of `m`'s instance: only for a built-in module (a third-party one has its panel
@@ -1090,7 +1335,7 @@ impl RackSettings {
 
     /// [`RackPatch::move_to`]: the CV cables stay.
     pub fn move_to(&mut self, m: ModuleRef, pos: usize) -> Result<Routed, PatchError> {
-        self.patch.move_to(m, pos)
+        self.on_patch(|p| p.move_to(m, pos))
     }
 
     /// [`RackPatch::reorder`].
@@ -1103,7 +1348,7 @@ impl RackSettings {
     /// 4, 7.3). The cables of the other instances of its kind stay. A third-party module's panel
     /// goes too.
     pub fn remove(&mut self, m: ModuleRef) -> Result<(), PatchError> {
-        self.patch.remove(m)?;
+        self.on_patch(|p| p.remove(m))?;
         let unit = m.kind.unit();
         let lfo = m.kind == ModuleKind::Lfo;
         let ext = m.kind == ModuleKind::Ext;

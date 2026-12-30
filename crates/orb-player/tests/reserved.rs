@@ -76,9 +76,10 @@ fn a_song_reserves_one_pool() {
     // key in the player's own 1024-frame buffers, not in the engine's; 1508900 B on 2026-12-13
     // with the modular Master Rack's memory reserved up front, the four mixers' compensation
     // lines 512 KiB of it, task-213, docs/modular_rack.md 6.5; 3550988 B on 2026-12-26 with
-    // lines of 8192 samples for third-party modules, 2.5 MiB with ORB-ClassComp's, task-250)
+    // lines of 8192 samples for third-party modules, 2.5 MiB with ORB-ClassComp's, task-250;
+    // 4637012 B with the lines of its KEY IN and its audio, 1 MiB, and the taps, task-283)
     assert!(
-        player > 4 * pool && player < 4 * pool + 3_700_000,
+        player > 4 * pool && player < 4 * pool + 4_800_000,
         "{player}"
     );
 }

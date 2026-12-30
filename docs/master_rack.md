@@ -108,11 +108,12 @@ TOML con `format = "OpenRB-F38 Master Rack"` y `version = 1` (la versión 2 va a
 `bitcrush.mode` es `bitcrush`, `high_crush` o `sine_crush`, y un preset sin la tabla `vinyl`,
 `bitcrush`, `rotary` o `classcomp` deja esa unidad apagada; `rotary.fast` es la palanca
 SLOW/FAST, `rotary.auto_s` el AUTO en segundos (0 apagado), `classcomp.ratio = 100` es ∞:1 y
-`classcomp.key` es `mix`, `tr808` o `tr909`). `active` no se guarda en las versiones 1 y 2: un
-preset cargado está encendido (la versión 3 sí lo guarda, task-220). El lector parte de los
-valores por defecto (una clave que falta los conserva), limita cada número al rango de su
-control (un archivo editado a mano no puede sacar el rack de rango) e ignora los `NaN`. Una
-versión mayor que la que conoce la app se rechaza con un mensaje. Código:
+`classcomp.key` es `mix`, `tr808` o `tr909`; `classcomp.key_in = true`, que se escribe solo si es
+así, pone el selector en IN y deja en `key` la posición a la que vuelve, task-283). `active` no
+se guarda en las versiones 1 y 2: un preset cargado está encendido (la versión 3 sí lo guarda,
+task-220). El lector parte de los valores por defecto (una clave que falta los conserva), limita
+cada número al rango de su control (un archivo editado a mano no puede sacar el rack de rango) e
+ignora los `NaN`. Una versión mayor que la que conoce la app se rechaza con un mensaje. Código:
 `crates/orb-cli/src/rack_file.rs` (con tests; desde task-252 en la biblioteca de orb-cli, que
 `orb render` usará; `orb-ui` la reexporta en `rack_file.rs`).
 
@@ -275,7 +276,8 @@ from = "master_in.mix"
 to = "sub_clean.in"
 # puertos: master_in.mix|key808|key909, master_out.in, <m>.in, <m>.out,
 #          splitter.out_a|out_b, mixer.in1..in4,
-#          machine_303a.out, machine_303b.out, machine_808.out, machine_909.out (task-275)
+#          machine_303a.out, machine_303b.out, machine_808.out, machine_909.out (task-275),
+#          classcomp.key_in (task-283; una app anterior descarta ese cable con su aviso)
 
 [[cv]]                             # claves con instancia en from y to
 from = "lfo#2.lfo1.out1"
@@ -418,6 +420,17 @@ trim = 0.5
    HPF pasa la llave por un pasa-altos de 12 dB/oct a 120 Hz (`CLASSCOMP_KEY_HZ`) y SOLO saca la
    llave para escucharla. `meters.classcomp_gr_db` alimenta el medidor GAIN. Costo: dos búferes
    de 16384 floats más por `Engine` (131 KB).
+   **KEY IN** (task-283, `docs/modular_rack.md` 15): segunda entrada estéreo, atrás, para la llave.
+   Toma el cable de cualquier salida y alimenta solo al detector: no se oye, salvo con SOLO. El
+   selector tiene una cuarta posición, **IN** (`key_in`): enchufar un cable la elige, sacarlo
+   vuelve a la de antes (`key`) y se puede girar a mano mientras tanto. En IN sin cable el
+   compresor no oye nada y no comprime, y la placa dice NO CABLE donde está la luz ACTIVE. HPF y
+   SOLO valen igual, en estéreo. Una máquina que solo llega a un KEY IN sigue en la mezcla de
+   ReBirth (luz MASTER). El CV de KEY recorre MIX, 808 y 909, y en IN no hace nada.
+   *Ejemplo*: `AUDIO OUT` de 303 A a KEY IN, ACTIVE, RATIO 4:1 y THRESHOLD hacia abajo hasta que
+   el medidor GAIN siga las notas: la mezcla, con la 303 adentro, baja con cada nota. Desde
+   `AUDIO OUT` de la 808 la llave es la 808 limpia, con su nivel y su mute; con KEY en 808, el
+   canal con sus insertos y sin su fader.
 9. **ORB-LIMAX, limitador "lookahead" / maximizer**: 64 muestras de anticipación, ganancia suavizada (sin
    escalones), estimación de *true peak* con interpolación 4x (techo en dBTP; opcional) y techo
    de salida entre –3 y –0,1 dB.
@@ -752,10 +765,10 @@ Los cables de CV se conectan a mano en la parte de atrás del rack (Tab o FLIP R
   #2`), los jacks de CV de su instancia y, si es un ORB-LFO2000, sus 17 salidas. Los jacks de
   audio son los puertos de cada módulo (MASTER IN: `MIX OUT`, `808 KEY OUT`, `909 KEY OUT`;
   las cuatro máquinas `AUDIO OUT`; MASTER OUT `AUDIO IN`; cada módulo `AUDIO IN` y `AUDIO OUT`;
-  el Splitter `OUT A` y `OUT B`; el Mixer `IN 1` a `IN 4`), un par L/R por puerto, y los cables de audio, los de
-  `RackPatch::cables` más los fijos (la cabecera a MASTER IN; MASTER OUT a la cabecera y a los
-  medidores). Los cables de audio del *patch* se conectan a mano (task-208, abajo); los fijos
-  no.
+  ORB-ClassComp además `KEY IN`; el Splitter `OUT A` y `OUT B`; el Mixer `IN 1` a `IN 4`), un
+  par L/R por puerto, y los cables de audio, los de `RackPatch::cables` más los
+  fijos (la cabecera a MASTER IN; MASTER OUT a la cabecera y a los medidores). Los cables de
+  audio del *patch* se conectan a mano (task-208, abajo); los fijos no.
 - **Lados de los jacks** (task-267). En todas las placas las entradas de audio están a la
   izquierda y las salidas a la derecha, en dos columnas comunes (al 30 % y al 68 % del ancho de
   la placa; `back::IN_X` y `OUT_X`). Las placas con varias salidas (Splitter, MASTER IN, MASTER
@@ -951,7 +964,8 @@ rack; `Ctrl` + clic derecho, toda la automatización, y el botón del medio la b
 bypass y no se guardan en el `.rbr`. Cada placa tiene el aspecto de la sección de su máquina en
 el panel por defecto y no cambia con SKIN. Atrás tienen `AUDIO OUT`, que viene sin cable:
 conectarla saca esa máquina de la mezcla (`MIX OUT`) y la da limpia, sin sus efectos. Por
-ejemplo, las cuatro a `IN 1`..`IN 4` de un MIXER.
+ejemplo, las cuatro a `IN 1`..`IN 4` de un MIXER. Con un cable que solo lleva al `KEY IN` de un
+ORB-ClassComp la máquina sigue en la mezcla (task-283).
 
 **La columna de módulos (`MODULES`, barra superior; `masterrack/column.rs`):** se muestra u oculta
 a la **izquierda** del rack. Mientras se ve, la ventana es `COLUMN_W` (224 puntos) más ancha,
@@ -1103,8 +1117,8 @@ MIC DIST, DRY/WET y VOLUME; `masterrack/rotary.rs`; detrás, dos válvulas del p
 en naranja con un leve parpadeo mientras la unidad está encendida, vistas a través de una
 rejilla perforada que cubre toda la ventana),
 saturación, compresor, ORB-ClassComp (tira para rotular, INPUT GAIN, THRESHOLD con SOFT KNEE,
-RATIO con su escala impresa, medidor GAIN de 0 a −20 dB, SIDECHAIN con MIX / 808 / 909, la luz
-ACTIVE, HPF y SOLO, ATTACK, RELEASE
+RATIO con su escala impresa, medidor GAIN de 0 a −20 dB, SIDECHAIN con MIX / 808 / 909 / IN, la luz
+ACTIVE (NO CABLE en IN sin cable), HPF y SOLO, ATTACK, RELEASE
 con ADAPT, OUTPUT GAIN; `masterrack/classcomp.rs`) y ORB-LIMAX (limitador).
 
 Si una perilla no está en el arte de la skin se usa la del 303, y si tampoco, `knob_22`.

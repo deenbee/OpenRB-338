@@ -115,7 +115,8 @@ without a cable: until you plug one, nothing changes.
   level. ReBirth's master compressor and MASTER IN's TRIM and PAD act on the mix only.
 - **Plug a cable** into an AUDIO OUT and that machine, only that one, leaves MASTER IN's MIX OUT with
   its effects. Pull the cable and it goes back. With all four plugged, MIX OUT is silent. With POWER
-  in bypass you hear the whole classic mix, whatever is plugged.
+  in bypass you hear the whole classic mix, whatever is plugged. The exception: a cable that leads
+  only to a KEY IN of [ORB-ClassComp](#orb-classcomp) leaves the machine in the mix.
 - **A cable that does not lead to MASTER OUT** makes the machine silent; the light's tooltip says so.
 - 808 KEY OUT, 909 KEY OUT and the KEY of ORB-ClassComp go on as before: they carry the drum
   machine after its effects, in the mix or out of it.
@@ -336,7 +337,7 @@ A second stereo compressor that can listen to a drum machine while it compresses
 | THRESHOLD | THRESHOLD | -36 dB to 0 dB | -12 dB | Louder than this gets turned down. |
 | SOFT KNEE | SOFT KNEE | off, on | on | A gentle start of the compression. |
 | RATIO | RATIO | 1:1 to ∞:1 | 4:1 | How strongly; at ∞:1 it is a limiter. |
-| SIDECHAIN | KEY | MIX, 808, 909 | MIX | What it listens to: the song, the TR-808 or the TR-909. |
+| SIDECHAIN | KEY | MIX, 808, 909, IN | MIX | What it listens to: the song, the TR-808, the TR-909 or the cable in KEY IN. |
 | HPF | KEY HPF | off, on | off | It does not hear the bass of what it listens to. |
 | SOLO | SOLO | off, on | off | You hear what it listens to. |
 | ATTACK | ATTACK | 0.1 ms to 100 ms | 10 ms | Longer lets the punch through. |
@@ -344,9 +345,23 @@ A second stereo compressor that can listen to a drum machine while it compresses
 | ADAPT | ADAPT | off, on | off | Quicker after a hit, slower under steady compression. |
 | OUTPUT GAIN | OUTPUT | -12 dB to +24 dB | 0 dB | Level out of the module. |
 
-- **Audio:** AUDIO IN, AUDIO OUT. The 808 and 909 sidechain needs no cable.
-- **CV:** every control in the table.
+- **Audio:** AUDIO IN, KEY IN, AUDIO OUT. The 808 and 909 sidechain needs no cable.
+- **KEY IN** takes a cable from any AUDIO OUT, or from MASTER IN's KEY OUTs. The compressor
+  listens to it and does not play it (SOLO lets you hear it). Plugging it turns SIDECHAIN to IN,
+  pulling it turns SIDECHAIN back to where it was, and you can turn it by hand meanwhile. On IN
+  without a cable the plate says NO CABLE: the compressor hears nothing and does not compress.
+- **A machine whose cable leads only to a KEY IN stays in the mix**, its light on MASTER. That is so
+  through other modules too: 909 > ORB-EQ1 > KEY IN lets the compressor hear only a part of the
+  909. If the cable leads to an audio input too, by a [SPLITTER](#splitter), the machine is on
+  DIRECT.
+- **CV:** every control in the table. The CV of KEY moves over MIX, 808 and 909, and does nothing
+  while SIDECHAIN is on IN.
 - **Uses:** SIDECHAIN on 909 for the pumping of the mix under the kick.
+- **Example, a 303 that drives the mix:** turn the rack around and drag a cable from 303 A's
+  AUDIO OUT to ORB-ClassComp's KEY IN. Switch the compressor on, RATIO at 4:1, and turn THRESHOLD
+  down until the GAIN lights move with the 303's notes. The mix, with the 303 in it, now ducks at
+  each note. Do the same from the 808's AUDIO OUT to duck under the 808 as its clean output sounds:
+  with its level and mute from the panel, and without its effects, unlike SIDECHAIN on 808.
 
 ### ORB-LIMAX
 

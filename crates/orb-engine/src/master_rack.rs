@@ -77,6 +77,8 @@
 
 use std::f64::consts::{LN_2, PI};
 
+use crate::frame::Route;
+
 mod classcomp;
 #[cfg(test)]
 mod equivalence;
@@ -120,10 +122,10 @@ pub use modules::{SLICE, StereoBuf};
 use params::{CvHold, CvTarget};
 use patch::Spent;
 pub use patch::{
-    DEFAULT_PATCH, ExtPlace, MACHINE_STEP, MACHINES, MASTER_IN_KEY808, MASTER_IN_KEY909,
-    MASTER_IN_MIX, MAX_BUFS, MAX_COPIES, MAX_INPUTS, MAX_MODULES, MAX_OUTPUTS, MAX_PATH_LATENCY,
-    MAX_STEPS, ModuleKind, ModuleRef, NODES, PortRef, RackPatch, RackSettings, RackUpdate, Routed,
-    RunPlan, SPLITTER_OUT_A, SPLITTER_OUT_B, Step,
+    CLASSCOMP_KEY_IN, DEFAULT_PATCH, ExtPlace, MACHINE_STEP, MACHINES, MASTER_IN_KEY808,
+    MASTER_IN_KEY909, MASTER_IN_MIX, MAX_BUFS, MAX_COPIES, MAX_INPUTS, MAX_MODULES, MAX_OUTPUTS,
+    MAX_PATH_LATENCY, MAX_STEPS, ModuleKind, ModuleRef, NODES, PortRef, RackPatch, RackSettings,
+    RackUpdate, Routed, RunPlan, SPLITTER_OUT_A, SPLITTER_OUT_B, Step, TAP_STEP,
 };
 pub use rotary::{
     AUTO_JITTER_S, AUTO_MAX_S, AUTO_MIN_S, DRUM_FAST_HZ, DRUM_SLOW_HZ, HORN_FAST_HZ, HORN_SLOW_HZ,
@@ -727,8 +729,8 @@ fn modulated_banks(cv: &RackCvPatch) -> [bool; MAX_COPIES] {
 /// in the path, `A`, the latency of the audio at its inputs (ORB-ClassComp's key waits that
 /// long, 5.2), and per input `d = A - L_in`, how long that input waits on its compensation
 /// line so that paths of different latency meet in time (only where paths join, at the
-/// mixer and at a third-party module with several inputs); and the rack's latency,
-/// `L_in(MASTER OUT)`.
+/// mixer, at a third-party module with several inputs and at an ORB-ClassComp with a cable in
+/// its KEY IN); and the rack's latency, `L_in(MASTER OUT)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Timeline {
     in_path: [bool; MAX_STEPS],
@@ -826,7 +828,7 @@ impl Timeline {
             // (a machine comes with no latency)
             let l_in = step.inputs.map(|i| {
                 i.map(|(src, _)| match src {
-                    MACHINE_STEP => 0,
+                    MACHINE_STEP | TAP_STEP => 0,
                     _ => l_out[src as usize],
                 })
             });
@@ -2184,16 +2186,18 @@ impl SongTransport {
     }
 }
 
-/// The machines' clean outputs over a call, left and right, as `Engine::render_routed` writes
-/// them; `None` for a machine it did not write, which is silence.
+/// The machines' clean outputs over a call, left and right, or their taps, as
+/// `Engine::render_tapped` writes them; `None` for a machine it did not write, which is silence.
 pub type MachineIn<'a> = [Option<[&'a [f32]; 2]>; MACHINES];
 
-/// What comes into the rack beside the mix, frame for frame with it: the sidechain key and the
-/// machines. A buffer shorter than the mix is silence past its end.
+/// What comes into the rack beside the mix, frame for frame with it: the sidechain key, the
+/// machines out of the mix and the machines' taps. A buffer shorter than the mix is silence past
+/// its end.
 #[derive(Clone, Copy, Default)]
 struct Side<'a> {
     key: Option<[&'a [f32]; 2]>,
     machines: MachineIn<'a>,
+    taps: MachineIn<'a>,
 }
 
 impl Side<'_> {
@@ -2205,6 +2209,7 @@ impl Side<'_> {
         Self {
             key: cut(self.key),
             machines: self.machines.map(cut),
+            taps: self.taps.map(cut),
         }
     }
 }
@@ -2258,9 +2263,10 @@ pub struct MasterRack {
     /// The updates the rack is done with, for [`MasterRack::take_spent`].
     spent: Spent,
     duck: Duck,
-    /// The machines that came into the last call on their own: a change that takes one of them
-    /// out waits until the engine has it back in the mix.
-    fed: [bool; MACHINES],
+    /// The most each machine came with into the last call, [`Route::Direct`] on its own or
+    /// [`Route::Tap`] on its tap only: a change that takes it back waits until the engine has
+    /// done it.
+    fed: [Route; MACHINES],
     /// Whether a call went by since the start or the reset, in bypass too: before, a switch of
     /// POWER has nothing to duck.
     heard: bool,
@@ -2297,7 +2303,7 @@ impl Default for MasterRack {
             next: None,
             spent: Spent::default(),
             duck: Duck::None,
-            fed: [false; MACHINES],
+            fed: [Route::Mix; MACHINES],
             heard: false,
             crossing: Crossing::default(),
             master_in: MasterInModule::default(),
@@ -2440,12 +2446,14 @@ impl MasterRack {
         }
     }
 
-    /// Whether the update pending takes out a machine that still comes in on its own.
+    /// Whether the update pending takes out a machine that still comes in on its own, or on its
+    /// tap.
     fn leaving(&self) -> bool {
         let stays = self.direct();
+        let runs = self.plan.routes();
         self.next.is_some()
             && self.settings.active
-            && (0..MACHINES).any(|c| self.fed[c] && self.plan.machines()[c] && !stays[c])
+            && (0..MACHINES).any(|c| self.fed[c].min(runs[c]) > stays[c])
     }
 
     /// Starts the update pending: now if only machines' cables change, else by the duck.
@@ -2476,15 +2484,21 @@ impl MasterRack {
         };
     }
 
-    /// The machines the engine is to take out of the mix (`Engine::set_direct`), asked before
-    /// each call renders: those with a cable in the plan that runs and in the one pending,
-    /// while the rack is on.
-    pub fn direct(&self) -> [bool; MACHINES] {
-        let of = |active: bool, plan: &RunPlan| plan.machines().map(|m| m && active);
+    /// Where the engine is to have each machine (`Engine::set_direct`), asked before each call
+    /// renders: the lesser of what the plan that runs takes of it and of what the one pending
+    /// does, and nothing while the rack is off.
+    pub fn direct(&self) -> [Route; MACHINES] {
+        let of = |active: bool, plan: &RunPlan| {
+            if active {
+                plan.routes()
+            } else {
+                [Route::Mix; MACHINES]
+            }
+        };
         let mut out = of(self.settings.active, &self.plan);
         if let Some(u) = &self.next {
             for (out, next) in out.iter_mut().zip(of(u.settings.active, &u.plan)) {
-                *out &= next;
+                *out = next.min(*out);
             }
         }
         out
@@ -2499,7 +2513,7 @@ impl MasterRack {
     /// A call whose audio went by outside, the rack not [`running`](MasterRack::running).
     pub fn pass(&mut self) {
         self.heard = true;
-        self.fed = [false; MACHINES];
+        self.fed = [Route::Mix; MACHINES];
         // back on, the rack starts on the timeline of then
         self.crossing.forget();
     }
@@ -2580,7 +2594,7 @@ impl MasterRack {
             self.spend(u);
         }
         self.duck = Duck::None;
-        self.fed = [false; MACHINES];
+        self.fed = [Route::Mix; MACHINES];
         self.heard = false;
         self.crossing.forget();
         self.master_in.reset();
@@ -2763,17 +2777,39 @@ impl MasterRack {
         key: Option<[&[f32]; 2]>,
         machines: MachineIn,
     ) {
+        self.process_stereo_tapped(left, right, key, machines, [None; MACHINES]);
+    }
+
+    /// [`MasterRack::process_stereo_routed`] with the machines' taps too, for what only listens
+    /// to a machine (`Engine::render_tapped`): without them a KEY IN with a machine hears
+    /// nothing.
+    pub fn process_stereo_tapped(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        key: Option<[&[f32]; 2]>,
+        machines: MachineIn,
+        taps: MachineIn,
+    ) {
         assert_eq!(left.len(), right.len());
         if !self.running() {
             self.pass();
             return;
         }
         self.heard = true;
-        self.fed = machines.map(|m| m.is_some());
+        self.fed = std::array::from_fn(|c| match (&machines[c], &taps[c]) {
+            (Some(_), _) => Route::Direct,
+            (None, Some(_)) => Route::Tap,
+            (None, None) => Route::Mix,
+        });
         if self.next.is_some() && !matches!(self.duck, Duck::Out(_)) && !self.leaving() {
             self.start_swap();
         }
-        let side = Side { key, machines };
+        let side = Side {
+            key,
+            machines,
+            taps,
+        };
         debug_assert_eq!(
             RunPlan::compile(&self.settings.patch).as_ref(),
             Ok(&self.plan),
@@ -2949,11 +2985,17 @@ impl MasterRack {
         let mut want = crossing.differs(&timeline).then_some(&timeline);
         let smooth_k = modules::smooth_k();
         let mut share = [1.0; SLICE];
-        // the machines that come in, in rack floats: only the cabled ones cost anything
+        // the machines that come in and the taps, in rack floats: only the cabled ones cost
+        // anything
         let mut machines = [SILENCE; MACHINES];
+        let mut taps = [SILENCE; MACHINES];
         let mut fed = side.machines;
-        for (fed, cabled) in fed.iter_mut().zip(plan.machines()) {
-            *fed = fed.filter(|_| cabled);
+        for (fed, route) in fed.iter_mut().zip(plan.routes()) {
+            *fed = fed.filter(|_| route == Route::Direct);
+        }
+        let mut fed_taps = side.taps;
+        for (fed, heard) in fed_taps.iter_mut().zip(plan.taps()) {
+            *fed = fed.filter(|_| heard);
         }
 
         let n = left.len();
@@ -2968,7 +3010,8 @@ impl MasterRack {
             if let Some(k) = side.key {
                 read_slice(k, o, m, &mut key_buf);
             }
-            for (to, from) in machines.iter_mut().zip(fed) {
+            let to = machines.iter_mut().chain(&mut taps);
+            for (to, from) in to.zip(fed.into_iter().chain(fed_taps)) {
                 if let Some(from) = from {
                     read_slice(from, o, m, to);
                 }
@@ -2989,6 +3032,7 @@ impl MasterRack {
                 let (done, own) = bufs.split_at_mut(step.out_base as usize);
                 let ins = step.inputs.map(|i| match i {
                     Some((MACHINE_STEP, machine)) => &machines[machine as usize],
+                    Some((TAP_STEP, machine)) => &taps[machine as usize],
                     Some((from, port)) => {
                         &done[(plan.steps()[from as usize].out_base + port) as usize]
                     }
@@ -3279,7 +3323,9 @@ pub fn process_interleaved_f32_ext(
         let ins: MachineIn = std::array::from_fn(|m| {
             (!machines[m].is_empty()).then(|| outs[m].each_ref().map(|b| &b[..]))
         });
-        rack.process_stereo_routed(l, r, Some(key.each_ref().map(|b| &b[..])), ins);
+        // the routes hold for the whole render, so a machine's tap is what its output is
+        let key = Some(key.each_ref().map(|b| &b[..]));
+        rack.process_stereo_tapped(l, r, key, ins, ins);
     }
     let mut out = Vec::with_capacity(frames * 2);
     for i in delay..frames + delay {

@@ -68,7 +68,7 @@ Movibles [U] (hasta 4 copias de cada uno y 24 en total):
 | `Rotary` | `Rotary` | `in` → `out` | `ROTARY_DELAY` (40) | `rotary`, `rotary_was_on` |
 | `Saturation` | `Saturation` | `in` → `out` | 0 | `sat_l`, `sat_r`, `dc_l`, `dc_r`, `sm_sat_mix` |
 | `Compressor` | `Compressor` | `in` → `out` | 0 | `comp_sidechain_l/r`, `comp_gr`, `comp_slow`, `sm_comp_makeup`, `sm_comp_mix` |
-| `ClassComp` | `ClassComp` | `in` → `out` (+ llave interna, 2.3) | 0 | `classcomp`, `sm_cc_in`, `sm_cc_out`, `key_line`, `key_pos` |
+| `ClassComp` | `ClassComp` | `in`, `key_in` (15) → `out` (+ llave interna, 2.3) | 0 | `classcomp`, `sm_cc_in`, `sm_cc_out`, `key_line`, `key_pos` |
 | `Limiter` | `Limiter` | `in` → `out` | `LOOKAHEAD_SAMPLES` (64) | `limiter_*`, `isp`, `sm_boost` |
 | `Splitter` | ninguna (sin controles) | `in` → `out_a`, `out_b` | 0 | nuevo |
 | `Mixer` | `Mixer` (nueva) | `in1`..`in4` → `out` | 0 | nuevo |
@@ -355,8 +355,8 @@ audio antes del compresor (`key_line`, `key_delay` = vinilo + rotativo). En el r
 - Las salidas `key808` y `key909` de MASTER IN son además salidas de audio comunes: un cable
   puede llevarlas a un módulo o al mixer (procesar la batería en paralelo, por ejemplo). Eso
   no cambia la llave interna.
-- Un jack KEY IN en ORB-ClassComp (llave desde cualquier punto del *patch*) queda fuera de m-9
-  (idea para después).
+- Desde task-283, ORB-ClassComp tiene además un jack KEY IN: la llave desde cualquier punto del
+  *patch* (sección 15).
 
 ## 3. El modelo del *patch*
 
@@ -437,7 +437,8 @@ y el test que recorre los campos sigue valiendo. Hasta task-204, task-203 trabaj
 **Vecinos.** Para una posición del rack, `A` es el módulo más cercano **arriba** con salida de
 audio (MASTER IN cuenta; los `Lfo` se saltan) y `B` el más cercano **abajo** con entrada de
 audio (MASTER OUT cuenta). **Puertos principales:** la salida 0 (`out`, `out_a` del Splitter,
-`mix` de MASTER IN) y la entrada 0 (`in`, `in1` del Mixer).
+`mix` de MASTER IN) y la entrada 0 (`in`, `in1` del Mixer). Un módulo que solo alimenta KEY INs se
+salta, y el cable que va a uno no se abre (15.5).
 
 **Insertar `M` entre `A` y `B`** (después de comprobar los límites). Un módulo con audio entra
 siempre en la cadena en el lugar donde se suelta (task-259); vale la primera regla que se
@@ -513,8 +514,8 @@ Para cada módulo `m`, en orden topológico:
 - `L_in(m, i)` = `L_out` de la salida que alimenta su entrada `i` (0 sin cable).
 - `A(m)` = el máximo de `L_in(m, i)` sobre sus entradas con cable (0 si no tiene).
 - Cada entrada `i` se retrasa `d(m, i) = A(m) − L_in(m, i)` antes de entrar (una línea de
-  compensación). Solo hace falta donde se juntan caminos: las entradas del Mixer y la llave de
-  ORB-ClassComp; un módulo de una entrada tiene `d = 0`.
+  compensación). Solo hace falta donde se juntan caminos: las entradas del Mixer, la llave de
+  ORB-ClassComp y su KEY IN con cable (15); un módulo de una entrada tiene `d = 0`.
 - `L_out(m)` = `A(m) + lat(m)`, con `lat(m)` = su `LATENCY` si está en el camino (5.3), si no 0.
   Las dos salidas del Splitter tienen la misma `L_out`.
 - `L_out(MasterIn) = 0` para sus tres salidas.
@@ -611,7 +612,8 @@ rotativos y cuatro limitadores en serie) sin módulos de terceros, y 8000 con el
 `docs/third_party_modules.md` 2.5). Las líneas de compensación tienen `COMP_LINE = 8192`
 muestras (2048 hasta task-250; potencia de 2, sobra para un trozo), en f64 estéreo: 128 KiB cada
 una. Hay una por entrada de Mixer (4 × 4 = 16) y una de llave por ClassComp (4, reemplaza
-`KEY_LINE = 256`): 20 líneas, 2,5 MiB, reservadas al crear el rack. Un reset limpia solo las que
+`KEY_LINE = 256`): 20 líneas, 2,5 MiB, reservadas al crear el rack. Desde task-283 cada ClassComp
+tiene dos más, la del audio y la de KEY IN: 28 líneas, 3,5 MiB. Un reset limpia solo las que
 se usaron.
 
 ## 6. Tiempo real: el plan y el cambio de *patch*
@@ -712,7 +714,7 @@ resetea cuando vuelva a usarse.
 
 Todo se reserva al crear el rack (`MasterRack::new`, en `Player::new`, en el hilo de la UI):
 los 4 huecos de cada uno de los 13 tipos (menos de 100 KiB, la mayor parte vinilo y rotativo), las
-20 líneas de compensación (2,5 MiB, 5.6) y los búferes de los trozos (`StereoBuf` de 512 B,
+28 líneas de compensación (3,5 MiB, 5.6) y los búferes de los trozos (`StereoBuf` de 512 B,
 uno por salida de cada paso: menos de 64, 32 KiB). `Audio` guarda el rack en una caja, y los
 arreglos grandes se crean directamente en el heap (`vec![..].into_boxed_slice()` y
 `try_into`): hoy `MasterRack::default()` arma el valor en la pila, y con un rack de este
@@ -730,6 +732,10 @@ total pasa de 1 MB, que era la estimación de este diseño antes de medir; el l�
 **Desde task-250** (2026-12-26): 6 750 988 B, **3 550 988 B** sin las reservas de eventos, de los
 que 2 621 440 B son las 20 líneas de 8192 muestras. El límite del test es 4 reservas +
 3 700 000 B. La memoria de un módulo de terceros viene con él y no está en esa cuenta.
+
+**Desde task-283** (2026-12-26): 7 837 012 B, **4 637 012 B** sin las reservas: 1 048 576 B más por
+las líneas del audio y de KEY IN de los cuatro ORB-ClassComp y el resto por los búferes de los
+*taps* (15.3). El límite del test es 4 reservas + 4 800 000 B.
 
 ### 6.6 El test `no_alloc` [U la regla (sin reserva en el hilo de audio); D cómo se prueba]
 
@@ -1097,8 +1103,9 @@ lista está en las notas de task-202):
 - **task-208**: un cable por jack en las dos puntas; las salidas de llave de MASTER IN son jacks
   de audio comunes; la llave interna del ClassComp no se dibuja como cable (2.3).
 
-Fuera de m-9 (ideas, sin tarea): un jack KEY IN en ORB-ClassComp; deshacer en el rack; un test
-de carga con 24 módulos encendidos en el peor caso de CPU; quitar la copia congelada.
+Fuera de m-9 (ideas, sin tarea): un jack KEY IN en ORB-ClassComp (hecho en task-283, 15);
+deshacer en el rack; un test de carga con 24 módulos encendidos en el peor caso de CPU; quitar la
+copia congelada.
 
 ## 11. Lo que implementa la parte 1 (task-204)
 
@@ -1323,7 +1330,8 @@ de la mezcla de ReBirth no queda nada, salvo la cola del delay que ya estaba son
 en las máquinas el motor corre el código original, muestra por muestra.
 
 **Un cable que no llega a MASTER OUT** deja la máquina en silencio: está fuera de la mezcla y no
-se oye por ningún lado. El tooltip de su luz lo dice.
+se oye por ningún lado. El tooltip de su luz lo dice. La excepción es un cable que solo llega a
+un KEY IN: la máquina sigue en la mezcla (15.2).
 
 ### 13.2 El patch
 
@@ -1379,7 +1387,8 @@ búferes de las cuatro salidas están en `Audio`. **Offline** (el Export de la a
   posiciones del panel a `MachineStrips` antes de dibujar el rack y le pasa al panel los
   movimientos después (`App::machine_moves`).
 - **La luz**: MASTER (verde) si la máquina suena en la mezcla, también en bypass con un cable
-  puesto; DIRECT (roja) si está afuera.
+  puesto o con uno que solo va a un KEY IN (15.2; el tooltip lo dice); DIRECT (roja) si está
+  afuera.
 - **El medidor** es el del canal en el mixer del panel.
 - **El aspecto** es el de la sección de cada máquina en el panel por defecto [U], con todos los
   SKIN y con cualquier mod: caras y letras son piezas de `orb-ui-art` (`parts/machines.rs`).
@@ -1410,3 +1419,106 @@ El motor acepta módulos que no conoce al compilar. El modelo está en `docs/thi
 
 **Tests**: `master_rack/ext/tests.rs`, `crates/orb-engine/tests/ext_no_alloc.rs` y `no_alloc` de
 orb-player.
+
+## 15. KEY IN de ORB-ClassComp (task-283)
+
+ORB-ClassComp tiene una segunda entrada estéreo, **KEY IN** (`CLASSCOMP_KEY_IN`, puerto 1), para
+una llave desde cualquier salida del *patch* [U]. Lo que llega solo alimenta al detector: no se oye,
+salvo con SOLO. MIX, 808 y 909 y los `KEY OUT` de MASTER IN siguen iguales [U].
+
+**Ejemplo: una 303 que hace bajar la mezcla.** `AUDIO OUT` de 303 A a `KEY IN` de ORB-ClassComp. La
+303 sigue en la mezcla (luz MASTER) y cada nota suya baja todo. Con `AUDIO OUT` de la 808 pasa lo
+mismo con la 808 limpia, que obedece a su nivel y su mute; el KEY en 808 oye en cambio su canal con
+los insertos y sin el fader.
+
+### 15.1 El selector
+
+- KEY tiene cuatro posiciones: MIX, 808, 909 e **IN** [U]. Enchufar un cable en KEY IN elige IN;
+  sacarlo vuelve a la de antes; a mano se puede girar siempre [U]. Mover el cable a otra salida
+  no toca el selector (`RackSettings::follow_key_ins`, por instancia).
+- En los ajustes IN es `ClassCompSettings::key_in`, aparte de `key` [D]: `key` es así la posición a
+  la que se vuelve, también después de guardar y abrir, y el CV de KEY sigue con el rango de tres
+  pasos de antes. Con IN puesto ese CV no hace nada, e IN no tiene CV (`NOT_CV_TARGETS`).
+- **IN sin cable** no oye nada: no comprime. La placa dice NO CABLE en el lugar de ACTIVE.
+- El detector pasa de una llave a otra en el acto, como siempre; lo que SOLO deja oír se funde.
+
+### 15.2 Una máquina que solo se escucha sigue en la mezcla [U]
+
+`RackPatch::routes` lo decide, solo con los cables, para el motor, el export, la luz y su tooltip:
+
+| `Route` | Cuándo | Dónde suena | Luz |
+|---|---|---|---|
+| `Mix` | sin cable | mezcla de ReBirth | MASTER |
+| `Tap` | todos sus caminos terminan en un KEY IN (`only_feeds_keys`) | mezcla, y su copia limpia va a la llave | MASTER |
+| `Direct` | algún camino termina en otra parte | su cable | DIRECT |
+
+- **Máquina > ORB-EQ1 > KEY IN**: `Tap`. Los módulos del camino no cambian nada.
+- **SPLITTER con una salida a KEY IN**: la salida libre no cuenta; si la otra va a audio, `Direct`.
+- **Un camino que muere en un módulo sin cable de salida** es audio, `Direct`: la máquina queda en
+  silencio y el tooltip lo dice, como en 13.
+- **ACTIVE apagado, o KEY girado a mano a MIX, 808 o 909**: no cambian la ruta. Girar una
+  perilla no debe mover una máquina de lugar. POWER en bypass sí: todo a la mezcla.
+- **Módulos de terceros**: todas sus entradas son audio, porque su manifiesto no marca una llave.
+  Si más adelante la marca, el lugar es `PortRef::is_key`.
+
+### 15.3 El cambio sin clic
+
+El motor da de cada máquina dos cosas con su propio fundido de `DIRECT_FADE` (`frame/direct.rs`): la
+salida de 13.3 y una copia limpia, el **tap**, que no le saca nada a la mezcla
+(`Engine::render_tapped`). Un KEY IN y los módulos que solo llevan a uno leen el tap
+(`TAP_STEP` en el plan), también a través de Splitters, así que la llave sigue entera mientras la
+máquina cruza entre la mezcla y un cable de audio. El rack pide la menor de las dos rutas, la del plan
+que corre y la del que espera, y cambia de plan cuando el motor ya no da lo que el nuevo no usa.
+
+- Entre la mezcla, KEY IN y una entrada de audio, si solo se mueven cables de máquinas, no hay *duck*
+  y la máquina suena en un solo lugar en cada muestra (menos de 4/32768 de diferencia, 1:1).
+- Si cambia otro cable (el de un Splitter), el *duck* de 6.3 cubre el cambio. Si la máquina llega al
+  KEY IN y al audio por un módulo común que no es un Splitter (máquina > EQ > SPLITTER), la llave
+  tiene además un hueco de hasta una llamada y un fundido, unos 33 ms, en ese cambio.
+
+### 15.4 El tiempo
+
+`A` (5.1) es la latencia mayor de las dos entradas, con cable, esté KEY donde esté. El audio y KEY IN
+esperan cada uno en su línea (`SliceCtx::in_delay`) y la llave interna espera `A`. Sin cable en
+KEY IN el audio espera 0 y no cambia ninguna muestra. Una llave que llega más tarde retrasa el audio:
+sube la latencia del rack, que el export compensa. El límite es el de siempre
+(`PatchError::LatencyFull`), y un ciclo por KEY IN se rechaza (`Cycle`).
+
+### 15.5 Auto-ruteo
+
+KEY IN se cablea solo a mano. Insertar y mover no lo conectan ni abren su cable, y un módulo que solo
+alimenta KEY INs no es vecino de nadie (4). Al quitar un módulo que lo alimentaba, el cable pasa a lo
+que entraba en ese módulo. El cable viaja con ORB-ClassComp al moverlo; si
+en el lugar nuevo cerraría un ciclo, se saca y la barra de estado lo dice (`Routed::skipped_key`).
+
+Un cable que solo escucha (a un KEY IN, o a módulos que solo llevan a uno) puede ocupar la salida
+principal de `A`. Las reglas de 4 quedan así:
+
+- **Insertar o mover a ese lugar.** Las reglas 1 y 2 no abren ese cable; la 3 vale igual. En la 4,
+  `M` toma otra salida libre con el sonido de `A`: la de `A`, o la de un Splitter que `A` alimenta y
+  que solo lleva a un KEY IN (`RackPatch::free_output`). Si no hay ninguna (OUT A al KEY IN y OUT B
+  a un módulo que no es el de abajo), `M` queda sin cables, los vecinos no se tocan y la barra de
+  estado lo dice (`Routed::no_output`). Los `KEY OUT` de MASTER IN no cuentan como salida de la
+  mezcla.
+- **Quitar o mover un Splitter** con OUT A en un KEY IN y OUT B en el audio: lo que lo alimentaba
+  pasa al audio, no a la llave (`RackPatch::healed`). El KEY IN queda sin cable y KEY vuelve a su
+  posición de antes.
+- **Quitar un Mixer de máquinas**: el final de la mezcla se busca también más allá de un cable que
+  solo escucha, por la otra salida del Splitter (`mix_end`).
+- Lo que una de estas operaciones deja sin su cable, o una máquina que deja de oírse, se dice en la
+  barra de estado (`MasterRack::say_lost` en `column.rs`).
+
+### 15.6 `.rbr`
+
+El cable es `to = "classcomp.key_in"` y la posición `key_in = true` en la tabla, junto a `key`; los
+dos se escriben solo si se usan, y la versión no cambia. Una app anterior abre el rack, descarta el
+cable, ignora la clave, avisa las dos cosas en la barra de estado y deja KEY en `key`. Un valor
+nuevo en `key` le habría hecho rechazar el archivo entero. Un caso queda distinto ahí: con
+máquina > SPLITTER > KEY IN, la app anterior conserva el primer cable y la máquina queda en
+silencio (13.1); el cable descartado está en el aviso.
+
+**Memoria**: dos líneas de 8192 muestras más por copia, 1 MiB en total, reservadas al crear el rack.
+
+**Tests**: `crates/orb-engine/tests/key_in.rs` (detector, SOLO, tiempo, copias), `machines.rs` (los
+cruces con el motor), `master_rack/patch/routing_tests.rs` (la regla y el auto-ruteo), `no_alloc` de
+orb-player, `rack_file.rs` de orb-cli y `masterrack/machine_test.rs` y `masterrack.rs` de orb-ui.

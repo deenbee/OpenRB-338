@@ -11,11 +11,12 @@ use common::{manifest, samples, song};
 use orb_engine::frame::export::{export_song, export_song_keyed, export_song_routed};
 use orb_engine::frame::{
     BLOCK, Block, BlockContext, Bypass, CHANNELS, ChannelDevice, DIRECT_FADE, Devices, Engine,
-    IdleSend, Silent, SongDevice,
+    IdleSend, Route, Silent, SongDevice,
 };
 use orb_engine::master_rack::{
-    MachineIn, MasterRack, ModuleKind, ModuleRef, RackPatch, RackSettings, RackUpdate, SWAP_FADE,
-    SongTransport, process_interleaved_i16, process_interleaved_i16_routed,
+    CLASSCOMP_KEY_IN, MachineIn, MasterRack, ModuleKind, ModuleRef, PortRef, RackPatch,
+    RackSettings, RackUpdate, SWAP_FADE, SongTransport, process_interleaved_i16,
+    process_interleaved_i16_routed,
 };
 use orb_engine::song::Song;
 use orb_engine::tables::Tables;
@@ -59,8 +60,12 @@ fn songs() -> impl Iterator<Item = (&'static str, Song, u32)> {
     })
 }
 
-fn only(c: usize) -> [bool; CHANNELS] {
-    std::array::from_fn(|k| k == c)
+fn only(c: usize) -> [Route; CHANNELS] {
+    std::array::from_fn(|k| direct(k == c))
+}
+
+fn direct(out: bool) -> Route {
+    if out { Route::Direct } else { Route::Mix }
 }
 
 /// An export with one machine out: its output is, at every sample, the song played by that
@@ -109,7 +114,8 @@ fn an_output_is_the_machine_alone_and_the_mix_is_the_rest() {
 #[test]
 fn with_all_four_out_the_mix_is_silent() {
     for (name, s, idle) in songs() {
-        let (mix, stems) = export_song_routed(&mut engine(), &s, idle, [true; CHANNELS]).unwrap();
+        let all = [Route::Direct; CHANNELS];
+        let (mix, stems) = export_song_routed(&mut engine(), &s, idle, all).unwrap();
         assert!(mix.iter().all(|&x| x == 0), "{name}");
         assert!(stems.machines.iter().all(|m| 2 * m.len() == mix.len()));
     }
@@ -120,9 +126,24 @@ fn with_all_four_out_the_mix_is_silent() {
 fn with_none_out_nothing_changes() {
     let (_, s, idle) = songs().next().unwrap();
     let want = export_song(&mut engine(), &s, idle).unwrap();
-    let (mix, stems) = export_song_routed(&mut engine(), &s, idle, [false; CHANNELS]).unwrap();
+    let none = [Route::Mix; CHANNELS];
+    let (mix, stems) = export_song_routed(&mut engine(), &s, idle, none).unwrap();
     assert!(mix == want);
     assert!(stems.machines.iter().all(Vec::is_empty));
+}
+
+/// A machine that is only listened to (task-283): the mix is the plain one, bit for bit, and
+/// what is listened to is the output it would have on its own.
+#[test]
+fn a_tap_changes_no_sample_of_the_mix_and_is_the_clean_output() {
+    let (_, s, idle) = songs().next().unwrap();
+    let (want, keys) = export_song_keyed(&mut engine(), &s, idle).unwrap();
+    let all = |r: Route| export_song_routed(&mut engine(), &s, idle, [r; CHANNELS]).unwrap();
+    let ((mix, taps), (_, outs)) = (all(Route::Tap), all(Route::Direct));
+    assert!(mix == want && taps.keys == keys);
+    assert!(taps.machines == outs.machines);
+    let heard = |m: &Vec<[f32; 2]>| m.iter().flatten().any(|&x| x != 0.0);
+    assert!(taps.machines.iter().any(heard));
 }
 
 /// The song in calls of `n` frames as the player renders them, `direct` asked before each:
@@ -131,7 +152,7 @@ fn live(
     e: &mut Engine,
     calls: usize,
     n: usize,
-    mut direct: impl FnMut(usize) -> [bool; CHANNELS],
+    mut direct: impl FnMut(usize) -> [Route; CHANNELS],
 ) -> (Vec<i16>, [Vec<f32>; CHANNELS]) {
     let mut mix = Vec::new();
     let mut outs: [Vec<f32>; CHANNELS] = Default::default();
@@ -167,12 +188,12 @@ fn a_machine_is_never_twice_nor_missing() {
     for n in [1024, 735, 100] {
         let calls = 60_000 / n;
         let (want, _) = live(&mut playing(dry_engine(), &s), calls, n, |_| {
-            [false; CHANNELS]
+            [Route::Mix; CHANNELS]
         });
         // each machine out and in at its own times, one turned back halfway through its fade
         let at = |call: usize, c: usize| (call * n / (3_000 + 700 * c)) % 2 == 1;
         let (mix, outs) = live(&mut playing(dry_engine(), &s), calls, n, |call| {
-            std::array::from_fn(|c| at(call, c))
+            std::array::from_fn(|c| direct(at(call, c)))
         });
         assert!(outs.iter().all(|o| o.iter().any(|&x| x != 0.0)));
         for i in 0..want.len() {
@@ -195,7 +216,7 @@ fn the_delay_rings_out() {
     let calls = 172;
     let out_at = 2;
     let (mix, _) = live(&mut playing(engine(), &s), calls, 1024, |call| {
-        [call >= out_at; CHANNELS]
+        [direct(call >= out_at); CHANNELS]
     });
     let part = |from: usize| energy(&mix[2 * 1024 * from..2 * 1024 * (from + 20)]);
     assert!(part(out_at + 1) > 1e6, "no echo: {}", part(out_at + 1));
@@ -284,9 +305,13 @@ fn run_on(e: &mut Engine, updates: &[(usize, RackSettings)], calls: usize) -> [V
         }
         e.set_direct(rack.direct());
         let mut buf = vec![0i16; 2 * N];
-        let mut b = [[[0.0f32; N]; 2]; CHANNELS];
-        let to = b.each_mut().map(|m| m.each_mut().map(|x| &mut x[..]));
-        let wrote = e.render_routed(&mut buf, N, None, Some(to));
+        // the outputs, and the taps
+        let mut b = [[[[0.0f32; N]; 2]; CHANNELS]; 2];
+        let to = b.each_mut().map(|b| {
+            let to = b.each_mut().map(|m| m.each_mut().map(|x| &mut x[..]));
+            Some(to)
+        });
+        let wrote = e.render_tapped(&mut buf, N, None, to);
         let side = |k: usize| -> Vec<f32> {
             buf.iter()
                 .skip(k)
@@ -296,9 +321,10 @@ fn run_on(e: &mut Engine, updates: &[(usize, RackSettings)], calls: usize) -> [V
         };
         let (mut l, mut r) = (side(0), side(1));
         if rack.running() {
-            let ins: MachineIn =
-                std::array::from_fn(|m| wrote[m].then(|| b[m].each_ref().map(|x| &x[..])));
-            rack.process_stereo_routed(&mut l, &mut r, None, ins);
+            let ins = |k: usize| -> MachineIn {
+                std::array::from_fn(|m| wrote[k][m].then(|| b[k][m].each_ref().map(|x| &x[..])))
+            };
+            rack.process_stereo_tapped(&mut l, &mut r, None, ins(0), ins(1));
         } else {
             rack.pass();
         }
@@ -406,8 +432,8 @@ fn in_bypass_four_cabled_machines_change_nothing() {
         active: false,
         ..on
     };
-    assert_eq!(on.direct(), [true; CHANNELS]);
-    assert_eq!(off.direct(), [false; CHANNELS]);
+    assert_eq!(on.direct(), [Route::Direct; CHANNELS]);
+    assert_eq!(off.direct(), [Route::Mix; CHANNELS]);
     const CALLS: usize = 100;
     // the engine's plain call, that knows nothing of the rack
     let plain = |mut e: Engine| -> Vec<i16> {
@@ -461,7 +487,7 @@ fn an_export_mixes_the_cabled_machines() {
     dry = common::without_delay(dry);
     let base = mixer_rack();
     let set = cabled(cabled(base, 2), 3);
-    assert_eq!(set.direct(), [false, false, true, true]);
+    assert_eq!(set.direct(), [false, false, true, true].map(direct));
     let want = process_interleaved_i16(&base, &export_song(&mut engine(), &dry, 0).unwrap());
     let (mix, stems) = export_song_routed(&mut engine(), &dry, 0, set.direct()).unwrap();
     let machines = stems.machines.each_ref().map(|m| &m[..]);
@@ -473,7 +499,97 @@ fn an_export_mixes_the_cabled_machines() {
     }
     let mut off = set;
     off.active = false;
-    assert_eq!(off.direct(), [false; CHANNELS]);
+    assert_eq!(off.direct(), [Route::Mix; CHANNELS]);
+}
+
+const CLASS: ModuleRef = ModuleRef::new(ModuleKind::ClassComp, 0);
+
+/// The mixer's rack with an ORB-ClassComp after the mixer, `ratio` to one.
+fn comp_rack(ratio: f32) -> RackSettings {
+    let mut s = mixer_rack();
+    s.insert(ModuleKind::ClassComp, 1).unwrap();
+    let c = &mut s.banks[0].classcomp;
+    (c.enabled, c.ratio, c.threshold_db) = (true, ratio, -20.0);
+    s
+}
+
+/// Machine `c`'s output moved to `to`, or pulled, the KEY after it.
+fn moved(mut s: RackSettings, c: usize, to: Option<PortRef>) -> RackSettings {
+    let (from, was) = (ModuleRef::machine(c).output(0), s.patch);
+    s.patch.disconnect_output(from);
+    if let Some(to) = to {
+        s.patch.connect(from, to).unwrap();
+    }
+    s.follow_key_ins(&was);
+    s
+}
+
+/// A machine from the mix to the KEY IN, on to an audio input, back and out, one after the
+/// other and in quick succession (task-283). With a ratio of 1:1 nothing of it is heard: it is
+/// in one place at every sample, with no duck. With 4:1 there is no click.
+#[test]
+fn a_machine_between_the_mix_the_key_in_and_an_audio_input_does_not_click() {
+    let steps = |base: RackSettings| {
+        let key = moved(base, 2, Some(CLASS.input(CLASSCOMP_KEY_IN)));
+        let audio = moved(key, 2, Some(MIX.input(1)));
+        assert_eq!(key.direct()[2], Route::Tap);
+        assert_eq!(audio.direct()[2], Route::Direct);
+        assert!(key.banks[0].classcomp.key_in && !audio.banks[0].classcomp.key_in);
+        [
+            (0, base),
+            (6, key),
+            (12, audio),
+            (18, key),
+            (24, base),
+            (30, audio),
+            (31, key),
+            (32, audio),
+            (33, base),
+        ]
+    };
+    let base = comp_rack(1.0);
+    let still = run(&[(0, base)], 40);
+    for (i, (a, b)) in still.iter().zip(&run(&steps(base), 40)).enumerate() {
+        assert!((a - b).abs() < 4.0 / 32768.0, "sample {i}: {a} {b}");
+    }
+    let base = comp_rack(4.0);
+    let still = click(&run(&[(0, base)], 40));
+    let x = run(&steps(base), 40);
+    let c = click(&x);
+    println!("4:1: {c:.5} (still {still:.5})");
+    assert!(c < still + 0.002, "{c} (still {still})");
+}
+
+/// The same through a splitter, whose second output takes the machine to an audio input too:
+/// that changes the plan, so it ducks, and before and after it the machine is heard once.
+#[test]
+fn a_splitter_from_the_key_in_to_the_audio_does_not_click_nor_change_the_level() {
+    let mut key = comp_rack(1.0);
+    key.insert(ModuleKind::Splitter, key.patch.len()).unwrap();
+    let split = ModuleRef::new(ModuleKind::Splitter, 0);
+    let p = &mut key.patch;
+    p.disconnect(split.input(0)).unwrap();
+    p.disconnect(ModuleRef::MASTER_OUT.input(0));
+    p.connect(CLASS.output(0), ModuleRef::MASTER_OUT.input(0))
+        .unwrap();
+    p.connect(split.output(0), CLASS.input(CLASSCOMP_KEY_IN))
+        .unwrap();
+    let key = moved(key, 2, Some(split.input(0)));
+    let mut both = key;
+    both.patch.connect(split.output(1), MIX.input(1)).unwrap();
+    assert_eq!(key.direct()[2], Route::Tap);
+    assert_eq!(both.direct()[2], Route::Direct);
+    let still = run(&[(0, key)], 40);
+    let x = run(&[(0, key), (10, both), (20, key), (21, both)], 40);
+    let (c, s) = (click(&x), click(&still));
+    println!("{c:.5} (still {s:.5})");
+    assert!(c < s + 0.002, "{c} (still {s})");
+    for at in [0..10 * N, 14 * N..20 * N, 25 * N..40 * N] {
+        for i in at {
+            let d = (still[i] - x[i]).abs();
+            assert!(d < 4.0 / 32768.0, "sample {i}: {d}");
+        }
+    }
 }
 
 /// The fade is whole blocks, shorter than the player's call: a machine that leaves its cable

@@ -16,6 +16,7 @@ use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, PointerButton, Pos2, Rect, Response, Sense, Stroke,
     StrokeKind, Ui, Vec2, pos2, vec2,
 };
+use orb_engine::frame::Route;
 use orb_engine::master_rack::{MACHINES, ModuleRef, RackSettings};
 
 use super::plate::Plate;
@@ -201,10 +202,10 @@ impl MachineStrips {
     }
 }
 
-/// Whether machine `k` is out of ReBirth's mix (the light DIRECT): its output has a cable and
-/// the rack is on.
+/// Whether machine `k` is out of ReBirth's mix (the light DIRECT): its output has a cable that
+/// does not only lead to KEY INs, and the rack is on.
 pub(super) fn is_direct(s: &RackSettings, k: u8) -> bool {
-    s.direct()[usize::from(k)]
+    s.direct()[usize::from(k)] == Route::Direct
 }
 
 /// What the light says, in words.
@@ -218,6 +219,16 @@ pub(super) fn light_tip(s: &RackSettings, k: u8) -> String {
         );
     };
     let to = patch::port_name(to, false);
+    if s.patch.routes()[usize::from(k)] == Route::Tap {
+        let mut tip = format!(
+            "MASTER: {name} is in ReBirth's mix, with its effects (MASTER IN's MIX OUT).\n\
+             Its cable to {to} leads only to a KEY IN: a compressor listens to it, clean."
+        );
+        if !s.active {
+            tip += "\nNow the rack is in bypass and does not.";
+        }
+        return tip;
+    }
     if !s.active {
         return format!(
             "MASTER: the rack is in bypass, so {name} is in ReBirth's mix.\n\

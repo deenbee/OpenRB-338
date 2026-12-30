@@ -13,7 +13,7 @@
 
 use std::f64::consts::PI;
 
-use super::classcomp::{ClassComp, ClassCompParams};
+use super::classcomp::{ClassComp, ClassCompParams, Keys};
 use super::lfo::{Clock, Lfo};
 use super::rotary::{Rotary, RotaryParams};
 use super::*;
@@ -57,7 +57,8 @@ pub struct SliceCtx<'a> {
     pub key_delay: [usize; 2],
     /// How long each input waits on its compensation line, `d = A - L_in` of
     /// docs/modular_rack.md 5.1 (0 for an input without a cable), on the old and on the new
-    /// timeline: only the mixer's differ from 0, where paths join.
+    /// timeline: they differ from 0 only where paths join, at a mixer, a third-party module
+    /// with several inputs or an ORB-ClassComp with a cable in its KEY IN.
     pub in_delay: [[usize; MAX_INPUTS]; 2],
 }
 
@@ -1131,7 +1132,8 @@ impl RackModule for CompressorModule {
 
 /// ORB-ClassComp, with its internal key: MASTER IN's TR-808 or TR-909 bus, delayed as long
 /// as the audio before it (`SliceCtx::key_delay`), so the key stays in time with what it
-/// compresses.
+/// compresses. Its audio and its KEY IN wait for each other on compensation lines, as a mixer's
+/// inputs do (`SliceCtx::in_delay`); without a cable in KEY IN the audio waits for nothing.
 #[derive(Debug, Clone)]
 pub struct ClassCompModule {
     classcomp: ClassComp,
@@ -1139,8 +1141,11 @@ pub struct ClassCompModule {
     sm_out: Smooth,
     on: OnFade,
     primed: bool,
-    /// [`COMP_LINE`] stereo samples, on the heap (built off the audio thread, reset in place).
+    /// [`COMP_LINE`] stereo samples each, on the heap (built off the audio thread, reset in
+    /// place): the internal keys, and the audio and the KEY IN, input after input. They take
+    /// every sample, with or without a cable.
     key_line: Box<[[f64; 2]; COMP_LINE]>,
+    lines: Box<[[f64; 2]]>,
     key_pos: usize,
 }
 
@@ -1156,13 +1161,14 @@ impl Default for ClassCompModule {
                 .into_boxed_slice()
                 .try_into()
                 .unwrap_or_else(|_| unreachable!()),
+            lines: vec![[0.0; 2]; Self::INPUTS * COMP_LINE].into_boxed_slice(),
             key_pos: 0,
         }
     }
 }
 
 impl RackModule for ClassCompModule {
-    const INPUTS: usize = 1;
+    const INPUTS: usize = 2;
     const OUTPUTS: usize = 1;
     const LATENCY: usize = 0;
 
@@ -1179,12 +1185,13 @@ impl RackModule for ClassCompModule {
         self.on = OnFade::default();
         if self.primed {
             self.key_line.fill([0.0; 2]);
+            self.lines.fill([0.0; 2]);
         }
         self.primed = false;
         self.key_pos = 0;
     }
 
-    /// The gain reduction goes to `acc`. The key line takes every sample, also while off.
+    /// The gain reduction goes to `acc`. The lines take every sample, also while off.
     fn process(
         &mut self,
         ctx: &SliceCtx,
@@ -1193,7 +1200,7 @@ impl RackModule for ClassCompModule {
         outs: &mut [StereoBuf],
         acc: &mut ModuleAcc,
     ) {
-        let (inp, out) = (ins[0], &mut outs[0]);
+        let out = &mut outs[0];
         let enabled = bank.classcomp.enabled;
         let cc = ClassCompParams::new(&bank.classcomp);
         if !self.primed {
@@ -1218,14 +1225,29 @@ impl RackModule for ClassCompModule {
                     *k = fade_to(old, *k, ctx.share[i]);
                 }
             }
+            // the audio and the KEY IN, each after its own wait
+            let mut x = [[0.0f64; 2]; Self::INPUTS];
+            for (c, x) in x.iter_mut().enumerate() {
+                let line = &mut self.lines[c * COMP_LINE..(c + 1) * COMP_LINE];
+                line[self.key_pos] = [ins[c][0][i], ins[c][1][i]];
+                let [old, new] = ctx.in_delay.map(|d| d[c].min(COMP_LINE - 1));
+                *x = line[(self.key_pos + COMP_LINE - new) % COMP_LINE];
+                if old != new {
+                    let old = line[(self.key_pos + COMP_LINE - old) % COMP_LINE];
+                    *x = [0, 1].map(|side| fade_to(old[side], x[side], ctx.share[i]));
+                }
+            }
             self.key_pos = (self.key_pos + 1) % COMP_LINE;
 
             let cc_in = self.sm_in.step(cc.input_target(), ctx.smooth_k);
             let cc_out = self.sm_out.step(cc.output_target(), ctx.smooth_k);
-            let mut l = inp[0][i];
-            let mut r = inp[1][i];
+            let [mut l, mut r] = x[0];
             if on > 0.0 {
-                let (wl, wr, gr) = self.classcomp.process(l, r, ext_key, &cc, cc_in, cc_out);
+                let keys = Keys {
+                    drums: ext_key,
+                    cable: x[1],
+                };
+                let (wl, wr, gr) = self.classcomp.process(l, r, keys, &cc, cc_in, cc_out);
                 l = fade_to(l, wl, on);
                 r = fade_to(r, wr, on);
                 acc.max = acc.max.max(gr as f32);

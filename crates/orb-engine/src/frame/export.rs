@@ -2,7 +2,7 @@
 //! `sub_4280D5`, `docs/export_state.md` section 4) after `N` idle blocks, which is how
 //! `tools/rbhost` reproduces the app's exports (`docs/export_state.md` sections 12 and 13).
 
-use super::{Activation, BLOCK, CHANNELS, Engine, LoadRefused};
+use super::{Activation, BLOCK, CHANNELS, Engine, LoadRefused, Route};
 use crate::song::{Globals, Song};
 
 /// The frames of one realtime MME call (`docs/export_state.md` section 2.1): the idle blocks are
@@ -122,8 +122,9 @@ pub fn export_keyed(
 pub struct Stems {
     /// The sidechain key: the TR-808's and the TR-909's channel bus.
     pub keys: Vec<[f32; 2]>,
-    /// The clean outputs, left and right, of the channels that are off the mix
-    /// ([`Engine::set_direct`]); empty for the others.
+    /// The clean sound, left and right, of the channels that are not on [`Route::Mix`]
+    /// ([`Engine::set_direct`]): off the mix, or in it with something listening to them. Empty
+    /// for the others.
     pub machines: [Vec<[f32; 2]>; CHANNELS],
 }
 
@@ -161,11 +162,14 @@ fn export_into(
                     outs = std::array::from_fn(|_| key.clone());
                 }
                 let [k808, k909] = &mut key;
-                let wrote = engine.render_routed(
+                // the taps alone: with the routes set from the start they are whole, and equal
+                // to the outputs of the channels off the mix
+                let taps = outs.each_mut().map(|o| o.each_mut().map(|b| &mut b[..]));
+                let [_, wrote] = engine.render_tapped(
                     &mut buf,
                     n,
                     Some([&mut k808[..], &mut k909[..]]),
-                    Some(outs.each_mut().map(|o| o.each_mut().map(|b| &mut b[..]))),
+                    [None, Some(taps)],
                 );
                 let pairs = |a: &[f32], b: &[f32], to: &mut Vec<[f32; 2]>| {
                     to.extend(a[..n].iter().zip(&b[..n]).map(|(&a, &b)| [a, b]));
@@ -221,23 +225,25 @@ pub fn export_song_keyed(
     ))
 }
 
-/// [`export_song_keyed`] on a new engine with the channels of `direct` off the mix from the
-/// start, on outputs of their own.
+/// [`export_song_keyed`] on a new engine with each channel where `routes` has it from the
+/// start, and the clean sound of those that are not on [`Route::Mix`].
 pub fn export_song_routed(
     engine: &mut Engine,
     song: &Song,
     idle_blocks: u32,
-    direct: [bool; CHANNELS],
+    routes: [Route; CHANNELS],
 ) -> Result<(Vec<i16>, Stems), LoadRefused> {
-    engine.set_direct(direct);
+    engine.set_direct(routes);
     engine.load(song)?;
     engine.activate(Activation::ReplacesCurrent {
         current_playing: false,
     });
     let range = ExportRange::from(&song.globals);
     let mut stems = Stems::default();
-    for (m, _) in stems.machines.iter_mut().zip(direct).filter(|m| m.1) {
-        m.reserve(frame_count(range));
+    for (m, r) in stems.machines.iter_mut().zip(routes) {
+        if r != Route::Mix {
+            m.reserve(frame_count(range));
+        }
     }
     let samples = export_into(engine, range, idle_blocks, Some(&mut stems));
     Ok((samples, stems))

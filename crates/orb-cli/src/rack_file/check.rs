@@ -3,8 +3,8 @@
 //! range are counted where they are clamped.
 //!
 //! The keys and types of an instance's table are those of the writer's own tables of the
-//! default settings: the writer writes every key, and every key an older version wrote is one of
-//! today's (or is moved by `migrate.rs` before this looks).
+//! default settings with KEY on IN: the writer writes every key of those, and every key an older
+//! version wrote is one of today's (or is moved by `migrate.rs` before this looks).
 
 use orb_engine::master_rack::{MasterRackSettings, RackPatch};
 use toml::{Table, Value};
@@ -20,7 +20,10 @@ pub(super) fn skipped(
     has_rack: bool,
     report: &mut CableReport,
 ) {
-    let units = bank_tables(&MasterRackSettings::default());
+    let mut all = MasterRackSettings::default();
+    // written only when on
+    all.classcomp.key_in = true;
+    let units = bank_tables(&all);
     for (key, v) in root {
         match key.as_str() {
             "format" | "version" | "rack" | "audio" => {}

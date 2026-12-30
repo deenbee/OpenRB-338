@@ -232,8 +232,8 @@ fn mutate(s: &mut MasterRackSettings, rng: &mut Rng) {
 }
 
 /// The frozen copy's settings for `s`, through the registry's keys (bank 1 and its cables);
-/// both `Debug` forms must be equal, but for the mixer's settings and the PAD, which the frozen
-/// copy has not.
+/// both `Debug` forms must be equal, but for the mixer's settings, the PAD and the KEY's IN,
+/// which the frozen copy has not.
 fn to_legacy(s: &MasterRackSettings) -> old::MasterRackSettings {
     let mut o = old::MasterRackSettings {
         active: s.active,
@@ -259,7 +259,8 @@ fn to_legacy(s: &MasterRackSettings) -> old::MasterRackSettings {
     assert_eq!(
         format!("{s:?}")
             .replacen(&mixer, "", 1)
-            .replacen(&pad, "", 1),
+            .replacen(&pad, "", 1)
+            .replacen(", key_in: false", "", 1),
         format!("{o:?}"),
         "settings conversion"
     );

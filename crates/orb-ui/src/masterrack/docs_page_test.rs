@@ -194,6 +194,12 @@ fn value(p: &Param, v: f64) -> String {
 }
 
 fn range(p: &Param) -> String {
+    if p.key == "classcomp.key" {
+        // the selector has a position more than its CV input moves over
+        let keys = super::classcomp::KEYS;
+        assert_eq!(names(p).unwrap(), keys[..3]);
+        return keys.join(", ");
+    }
     if let Some(n) = names(p) {
         return n.join(", ");
     }

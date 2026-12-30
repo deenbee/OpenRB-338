@@ -932,6 +932,8 @@ fn the_notices_say_what_happened() {
         module: eq(1),
         skipped_in: true,
         skipped_out: false,
+        skipped_key: false,
+        no_output: false,
         opened: None,
     });
     assert!(rack.routed(done));
@@ -940,9 +942,85 @@ fn the_notices_say_what_happened() {
         text.starts_with("ORB-EQ1 #2: its input is not connected"),
         "{text}"
     );
+    let done = Ok(Routed {
+        module: ModuleRef::new(ModuleKind::ClassComp, 0),
+        skipped_in: false,
+        skipped_out: false,
+        skipped_key: true,
+        no_output: false,
+        opened: None,
+    });
+    assert!(rack.routed(done));
+    let text = rack.notice.take().unwrap();
+    assert!(text.contains(": its KEY IN is not connected"), "{text}");
     while rack.insert_module(ModuleKind::Eq, 0) {}
     let text = rack.notice.take().unwrap();
     assert!(text.contains("already holds 4"), "{text}");
+}
+
+/// Beside key cables (task-283): a module that finds no output free, and what a splitter or a
+/// mixer that goes or moves leaves without a cable or silent, are said.
+#[test]
+fn the_notices_say_what_the_key_cables_leave_unconnected() {
+    let mut rack = MasterRack::default();
+    rack.settings.patch = RackPatch::empty();
+    rack.insert_module(ModuleKind::Splitter, 0);
+    rack.insert_module(ModuleKind::ClassComp, 1);
+    rack.insert_module(ModuleKind::Stereo, 2);
+    let [sp, cc, st] = [
+        ModuleKind::Splitter,
+        ModuleKind::ClassComp,
+        ModuleKind::Stereo,
+    ]
+    .map(|k| ModuleRef::new(k, 0));
+    let p = &mut rack.settings.patch;
+    p.disconnect(cc.input(0));
+    p.disconnect(st.input(0));
+    p.connect(sp.output(0), cc.key_in().unwrap()).unwrap();
+    p.connect(sp.output(1), st.input(0)).unwrap();
+    rack.notice = None;
+    let was = rack.settings;
+
+    assert!(rack.insert_module(ModuleKind::Vinyl, 1));
+    let text = rack.notice.take().unwrap();
+    assert!(text.contains("not connected"), "{text}");
+    assert!(text.contains("no output free"), "{text}");
+
+    for moved in [false, true] {
+        rack.settings = was;
+        if moved {
+            assert!(rack.move_module(sp, 2));
+        } else {
+            assert!(rack.remove_module(sp));
+        }
+        let text = rack.notice.take().unwrap();
+        assert!(text.contains("KEY IN has no cable now"), "{text}");
+        assert!(rack.settings.patch.is_heard(ModuleRef::MASTER_IN));
+    }
+
+    // the mix leads to a KEY IN only: the machines of a mixer that goes are not heard
+    rack.settings.patch = RackPatch::empty();
+    rack.insert_module(ModuleKind::ClassComp, 0);
+    rack.insert_module(ModuleKind::Mixer, 1);
+    let mx = ModuleRef::new(ModuleKind::Mixer, 0);
+    let p = &mut rack.settings.patch;
+    p.disconnect(cc.input(0));
+    p.disconnect(mx.input(0));
+    let mix = ModuleRef::MASTER_IN.output(0);
+    p.connect(mix, cc.key_in().unwrap()).unwrap();
+    for k in 0..2 {
+        let from = ModuleRef::machine(k).output(0);
+        p.connect(from, mx.input(k as u8)).unwrap();
+    }
+    rack.notice = None;
+    assert!(rack.remove_module(mx));
+    let text = rack.notice.take().unwrap();
+    assert!(text.ends_with("303 B is not heard now"), "{text}");
+    // nothing lost, nothing said
+    rack.apply_rack(rack_file::default_rack());
+    rack.notice = None;
+    assert!(rack.move_module(cc, 0) && rack.remove_module(cc));
+    assert_eq!(rack.notice, None);
 }
 
 /// A factory preset (one bank) is the default patch with it in bank 1: the copies and their
@@ -1806,8 +1884,9 @@ fn each_fan_screw_turns_by_itself() {
 // ---- the sides of the back's jacks (task-267) -----------------------------------------------
 
 /// The labels of the audio jacks, and of ORB-LFO2000's groups of outputs.
-const JACK_LABELS: [&str; 18] = [
+const JACK_LABELS: [&str; 19] = [
     "AUDIO IN",
+    "KEY IN",
     "AUDIO OUT",
     "METER INPUT",
     "METER OUT",
@@ -1837,7 +1916,7 @@ fn jack_wells(plate: Plate) -> usize {
         Plate::MasterOut => 3,
         Plate::Module(m) => match m.kind {
             ModuleKind::Lfo => 5,
-            ModuleKind::Splitter => 3,
+            ModuleKind::Splitter | ModuleKind::ClassComp => 3,
             ModuleKind::Mixer => 5,
             _ => 2,
         },

@@ -21,9 +21,10 @@ use eframe::egui::{
     layers::{PaintList, ShapeIdx},
     pos2, vec2,
 };
+use orb_engine::frame::Route;
 use orb_engine::master_rack::{
-    MAX_COPIES, MAX_MODULES, MasterRackSettings, ModuleKind, ModuleRef, PatchError, PortRef,
-    RackPatch, Routed,
+    MACHINES, MAX_COPIES, MAX_MODULES, MasterRackSettings, ModuleKind, ModuleRef, PatchError,
+    PortRef, RackPatch, Routed,
 };
 
 use super::patch::port_label;
@@ -249,8 +250,38 @@ impl MasterRack {
         if self.settings.patch.position(m) == Some(pos) {
             return false;
         }
+        let before = self.settings.patch;
         let done = self.settings.move_to(m, pos);
-        self.routed(done)
+        let changed = self.routed(done);
+        self.say_lost(&before, m);
+        changed
+    }
+
+    /// Adds to the notice what `m`, which left its place in the rack `before`, leaves without a
+    /// cable or silent: its other cables are not healed, and a KEY IN is cabled by hand only.
+    fn say_lost(&mut self, before: &RackPatch, m: ModuleRef) {
+        let now = &self.settings.patch;
+        let mut lost: Vec<String> = before
+            .cables()
+            .filter(|&(_, to)| to.module != m && now.source(to).is_none())
+            .map(|(_, to)| match to.module.kind {
+                ModuleKind::Mixer | ModuleKind::ClassComp => {
+                    format!("{} {}", self.name_of(to.module), port_label(to, false))
+                }
+                _ => self.name_of(to.module),
+            })
+            .map(|name| format!("{name} has no cable now"))
+            .collect();
+        for k in 0..MACHINES {
+            if is_heard(before, k) && !is_heard(now, k) {
+                let name = self.name_of(ModuleRef::machine(k));
+                lost.push(format!("{name} is not heard now"));
+            }
+        }
+        if !lost.is_empty() {
+            let first = self.notice.take().map(|n| n + "; ").unwrap_or_default();
+            self.notice = Some(first + &lost.join("; "));
+        }
     }
 
     /// Moves `m` to `pos` from the top and leaves every cable where it is (the arrows on the
@@ -273,8 +304,10 @@ impl MasterRack {
 
     /// Takes `m` out of the rack, with its CV cables and their trims.
     pub(super) fn remove_module(&mut self, m: ModuleRef) -> bool {
+        let before = self.settings.patch;
         match self.settings.remove(m) {
             Ok(()) => {
+                self.say_lost(&before, m);
                 self.cv.forget(m);
                 self.cv.chosen.retain(&self.settings);
                 self.selected_preset = CUSTOM;
@@ -293,11 +326,23 @@ impl MasterRack {
         match done {
             Ok(r) => {
                 self.selected_preset = CUSTOM;
-                let free = match (r.skipped_in, r.skipped_out) {
-                    (false, false) => return true,
-                    (true, false) => "its input is",
-                    (false, true) => "its output is",
-                    (true, true) => "its input and its output are",
+                if r.no_output {
+                    let name = self.name_of(r.module);
+                    self.notice = Some(format!(
+                        "{name}: not connected, the cables of the module above it (one leads to a \
+                         KEY IN) leave no output free"
+                    ));
+                    return true;
+                }
+                let free = match (r.skipped_in, r.skipped_out, r.skipped_key) {
+                    (false, false, false) => return true,
+                    (true, false, false) => "its input is",
+                    (false, true, false) => "its output is",
+                    (true, true, false) => "its input and its output are",
+                    (false, false, true) => "its KEY IN is",
+                    (true, false, true) => "its input and its KEY IN are",
+                    (false, true, true) => "its KEY IN and its output are",
+                    (true, true, true) => "its inputs and its output are",
                 };
                 let name = self.name_of(r.module);
                 self.notice = Some(format!(
@@ -355,6 +400,15 @@ impl MasterRack {
         };
         preview(&self.settings.patch, held, pos)?.1.opened
     }
+}
+
+/// Whether machine `k` arrives at MASTER OUT: by its own cable, or in the mix.
+fn is_heard(patch: &RackPatch, k: usize) -> bool {
+    if patch.routes()[k] == Route::Direct {
+        return patch.is_heard(ModuleRef::machine(k));
+    }
+    let mix = patch.target(ModuleRef::MASTER_IN.output(0));
+    mix.is_some_and(|to| !to.is_key() && patch.is_heard(to.module))
 }
 
 /// What letting `held` go at `pos` does: the engine's own operation on a copy of `patch`, so

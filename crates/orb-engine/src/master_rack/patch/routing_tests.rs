@@ -263,6 +263,430 @@ fn removing_what_a_machine_goes_into_silences_nothing() {
     );
 }
 
+/// Where machine 0 goes and what of it the plan hears, over the ways its cable can take to a
+/// KEY IN, to the audio and to nowhere (task-283, docs/modular_rack.md 15).
+#[test]
+fn a_machine_that_only_feeds_key_ins_stays_in_the_mix() {
+    let out = |m: ModuleRef| m.output(0);
+    let a = out(ModuleRef::machine(0));
+    // ORB-ClassComp #1 in the audio, two more, ORB-EQ1, SPLITTER and MIXER with no cable
+    let mut p = RackPatch::empty();
+    let cc = p.insert(K::ClassComp, 0).unwrap().module;
+    let loose = |p: &mut RackPatch, k: K, n: u8| {
+        let m = ModuleRef::new(k, n);
+        p.place_unrouted(m).unwrap();
+        m
+    };
+    let cc2 = loose(&mut p, K::ClassComp, 1);
+    let eq = loose(&mut p, K::Eq, 0);
+    let sp = loose(&mut p, K::Splitter, 0);
+    let mx = loose(&mut p, K::Mixer, 0);
+    let ext = p
+        .place_ext(
+            ExtShape::new(crate::master_rack::ExtId(1), 2, 1, 0).unwrap(),
+            0,
+        )
+        .unwrap();
+    let [k1, k2] = [cc, cc2].map(|c| c.key_in().unwrap());
+    let end = ModuleRef::MASTER_OUT.input(0);
+    type Cables = Vec<(PortRef, PortRef)>;
+    let ways: Vec<(&str, Cables, Route, bool)> = vec![
+        ("no cable", vec![], Route::Mix, false),
+        ("a KEY IN", vec![(a, k1)], Route::Tap, true),
+        (
+            "an audio input",
+            vec![(a, eq.input(0))],
+            Route::Direct,
+            false,
+        ),
+        (
+            "ORB-EQ1 to a KEY IN",
+            vec![(a, eq.input(0)), (out(eq), k1)],
+            Route::Tap,
+            true,
+        ),
+        (
+            "two KEY INs",
+            vec![(a, sp.input(0)), (sp.output(0), k1), (sp.output(1), k2)],
+            Route::Tap,
+            true,
+        ),
+        (
+            "a KEY IN and a free output of the SPLITTER",
+            vec![(a, sp.input(0)), (sp.output(1), k1)],
+            Route::Tap,
+            true,
+        ),
+        (
+            "a KEY IN and a dead end",
+            vec![
+                (a, sp.input(0)),
+                (sp.output(0), k1),
+                (sp.output(1), eq.input(0)),
+            ],
+            Route::Direct,
+            true,
+        ),
+        (
+            "a KEY IN and the audio of a compressor that only feeds a KEY IN",
+            vec![
+                (a, sp.input(0)),
+                (sp.output(0), k2),
+                (sp.output(1), cc2.input(0)),
+                (out(cc2), k1),
+            ],
+            Route::Tap,
+            true,
+        ),
+        // a third-party module's inputs are all audio: its manifest does not mark a key
+        (
+            "a third-party module",
+            vec![(a, ext.input(1))],
+            Route::Direct,
+            false,
+        ),
+        (
+            "a third-party module to a KEY IN",
+            vec![(a, ext.input(1)), (out(ext), k1)],
+            Route::Tap,
+            true,
+        ),
+    ];
+    for (what, cables, route, tap) in ways {
+        let mut p = p;
+        for (from, to) in cables {
+            p.connect(from, to).unwrap();
+        }
+        assert_eq!(p.routes()[0], route, "{what}");
+        assert!(!p.is_heard(ModuleRef::machine(0)), "{what}");
+        let plan = RunPlan::compile(&p).unwrap();
+        assert_eq!((plan.routes(), plan.taps()[0]), (p.routes(), tap), "{what}");
+        // the KEYs and the switches change none of it
+        let mut s = RackSettings {
+            active: true,
+            patch: p,
+            ..RackSettings::default()
+        };
+        s.banks[0].classcomp.enabled = false;
+        assert_eq!(s.direct(), p.routes(), "{what}");
+        s.active = false;
+        assert_eq!(s.direct(), [Route::Mix; MACHINES], "{what}");
+    }
+    // the KEY IN and the audio both: out of the mix, and the KEY IN hears it straight
+    p.disconnect(end).unwrap();
+    p.connect(out(mx), end).unwrap();
+    p.connect(out(cc), mx.input(0)).unwrap();
+    p.connect(a, sp.input(0)).unwrap();
+    p.connect(sp.output(0), k1).unwrap();
+    p.connect(sp.output(1), mx.input(1)).unwrap();
+    assert_eq!(p.routes()[0], Route::Direct);
+    assert!(p.is_heard(ModuleRef::machine(0)));
+    let plan = RunPlan::compile(&p).unwrap();
+    let step = |m| plan.steps().iter().find(|s| s.module == m).unwrap().inputs;
+    assert_eq!(step(cc)[CLASSCOMP_KEY_IN as usize], Some((TAP_STEP, 0)));
+    assert_eq!(step(sp)[0], Some((MACHINE_STEP, 0)));
+}
+
+/// A loop through a KEY IN is a loop: refused, and nothing changes.
+#[test]
+fn a_loop_through_a_key_in_is_refused() {
+    let mut p = RackPatch::empty();
+    let cc = p.insert(K::ClassComp, 0).unwrap().module;
+    let sp = p.insert(K::Splitter, 1).unwrap().module;
+    let key = cc.key_in().unwrap();
+    let before = p;
+    assert_eq!(p.connect(sp.output(1), key), Err(PatchError::Cycle));
+    assert_eq!(p, before);
+    p.disconnect_output(cc.output(0));
+    assert_eq!(p.connect(cc.output(0), key), Err(PatchError::Cycle));
+    // from before the compressor it is none
+    p.insert(K::Splitter, 0).unwrap();
+    let first = ModuleRef::new(K::Splitter, 1);
+    assert_eq!(p.connect(first.output(1), key), Ok(()));
+}
+
+/// A KEY IN is cabled by hand only: no drop, move, reorder or removal plugs one or opens its
+/// cable, and it goes with its module, unless from the new place it would close a loop.
+#[test]
+fn the_key_in_is_cabled_by_hand_and_stays_with_its_module() {
+    let key808 = ModuleRef::MASTER_IN.output(MASTER_IN_KEY808);
+    let mut s = RackSettings::default();
+    let cc = ModuleRef::new(K::ClassComp, 0);
+    let key = cc.key_in().unwrap();
+    assert_eq!(s.patch.source(key), None);
+    s.patch.connect(key808, key).unwrap();
+    let was = RackPatch::default();
+    assert!(s.follow_key_ins(&was) && s.banks[0].classcomp.key_in);
+    for k in [K::Eq, K::Splitter, K::Mixer, K::ClassComp] {
+        for pos in 0..=s.patch.len() {
+            let mut t = s;
+            let r = t.insert(k, pos).unwrap();
+            assert_eq!(t.patch.source(key), Some(key808), "{k:?} at {pos}");
+            let mine = r.module.key_in().and_then(|i| t.patch.source(i));
+            assert_eq!(mine, None, "{k:?} at {pos}");
+            t.remove(r.module).unwrap();
+            assert_eq!(t.patch.modules(), s.patch.modules(), "{k:?} at {pos}");
+            assert_eq!(cables(&t.patch), cables(&s.patch), "{k:?} at {pos}");
+        }
+    }
+    for pos in 0..s.patch.len() {
+        for up in [false, true] {
+            let mut t = s;
+            if up {
+                t.reorder(cc, pos).unwrap();
+            } else {
+                assert!(!t.move_to(cc, pos).unwrap().skipped_key);
+            }
+            assert_eq!(t.patch.source(key), Some(key808), "to {pos}");
+            assert!(t.banks[0].classcomp.key_in);
+        }
+    }
+    // away with it, its cable goes; the KEY goes back
+    let mut t = s;
+    t.remove(cc).unwrap();
+    assert_eq!(t.patch.target(key808), None);
+    assert!(!t.banks[0].classcomp.key_in);
+
+    // a splitter above feeds the KEY IN; moved above it, the compressor feeds the splitter
+    let mut t = RackSettings {
+        patch: RackPatch::empty(),
+        ..RackSettings::default()
+    };
+    let sp = t.insert(K::Splitter, 0).unwrap().module;
+    let cc = t.insert(K::ClassComp, 1).unwrap().module;
+    let was = t.patch;
+    t.patch.connect(sp.output(1), key).unwrap();
+    t.follow_key_ins(&was);
+    let r = t.move_to(cc, 0).unwrap();
+    assert!(r.skipped_key && !r.skipped_in && !r.skipped_out);
+    assert_eq!(t.patch.source(key), None);
+    assert!(!t.banks[0].classcomp.key_in);
+    assert_eq!(t.patch.target(cc.output(0)), Some(sp.input(0)));
+    assert!(t.patch.is_heard(ModuleRef::MASTER_IN));
+}
+
+/// Around cables that only listen, no drop, move or removal leaves a module silent without a
+/// word: a splitter with one output in a KEY IN and the other free, in the module below, in
+/// another one, and with a module on the way to the KEY IN.
+#[test]
+fn the_auto_route_goes_around_the_key_cables() {
+    let mi = ModuleRef::MASTER_IN;
+    let mo = ModuleRef::MASTER_OUT.input(0);
+    // MASTER IN > splitter, then ORB-ClassComp, an EQ and a STEREO, without cables between them
+    let mut p = RackPatch::empty();
+    let sp = p.insert(K::Splitter, 0).unwrap().module;
+    let cc = p.insert(K::ClassComp, 1).unwrap().module;
+    let eq = p.insert(K::Eq, 2).unwrap().module;
+    let st = p.insert(K::Stereo, 3).unwrap().module;
+    for to in [cc.input(0), eq.input(0), st.input(0), mo] {
+        p.disconnect(to);
+    }
+    let key = cc.key_in().unwrap();
+    let (a, b) = (sp.output(0), sp.output(1));
+    let with = |new: &[(PortRef, PortRef)]| {
+        let mut p = p;
+        for &(from, to) in new {
+            p.connect(from, to).unwrap();
+        }
+        p
+    };
+    let drop = |p: &RackPatch, pos| {
+        let mut p = *p;
+        let r = p.insert(K::Vinyl, pos).unwrap();
+        (p, r, r.module)
+    };
+
+    // OUT A in the KEY IN and OUT B in a module that is not the one below: no output is free, so
+    // nothing changes, and it is said
+    let far = with(&[(a, key), (b, st.input(0)), (st.output(0), mo)]);
+    let (q, r, m) = drop(&far, 1);
+    assert!(r.no_output && !r.skipped_in && !r.skipped_out && r.opened.is_none());
+    assert_eq!(cables(&q), cables(&far));
+    assert_eq!((q.source(m.input(0)), q.target(m.output(0))), (None, None));
+    // the same with a move
+    let mut q = far;
+    let loose = q.insert(K::Vinyl, 4).unwrap().module;
+    let r = q.move_to(loose, 1).unwrap();
+    assert!(r.no_output);
+    assert_eq!(cables(&q), cables(&far));
+
+    // OUT B in the module below: into that cable
+    let near = with(&[(a, key), (b, cc.input(0)), (cc.output(0), mo)]);
+    let (q, r, m) = drop(&near, 1);
+    assert_eq!(r.opened, Some((b, cc.input(0))));
+    assert!(!r.no_output && q.is_heard(m) && q.is_heard(mi));
+
+    // OUT B free: the splitter only feeds the KEY IN, and the module takes that output
+    let free = with(&[(a, key), (cc.output(0), mo)]);
+    let (q, r, m) = drop(&free, 1);
+    assert!(!r.no_output && r.opened.is_none());
+    assert_eq!(q.source(m.input(0)), Some(b));
+    assert_eq!(q.target(m.output(0)), Some(cc.input(0)));
+    assert!(q.is_heard(mi) && q.source(key) == Some(a));
+    // also through a module on the way to the KEY IN, whose cable is not opened
+    let through = with(&[(a, eq.input(0)), (eq.output(0), key), (cc.output(0), mo)]);
+    let (q, r, m) = drop(&through, 1);
+    assert!(!r.no_output && r.opened.is_none());
+    assert_eq!(q.source(m.input(0)), Some(b));
+    assert_eq!(q.source(eq.input(0)), Some(a));
+
+    // the mix straight in the KEY IN: the KEY OUTs are no way out for it
+    let mut mix = RackPatch::empty();
+    let cc = mix.insert(K::ClassComp, 0).unwrap().module;
+    mix.disconnect(cc.input(0));
+    mix.connect(mi.output(0), key).unwrap();
+    let (q, r, _) = drop(&mix, 0);
+    assert!(r.no_output);
+    assert_eq!(cables(&q), cables(&mix));
+
+    // the splitter goes, or moves: its input takes the audio's cable, not the KEY IN's
+    for (what, p, to) in [
+        ("far", &far, st.input(0)),
+        ("near", &near, cc.input(0)),
+        ("the KEY IN alone", &free, key),
+    ] {
+        let mut q = *p;
+        q.remove(sp).unwrap();
+        assert_eq!(q.source(to), Some(mi.output(0)), "{what}");
+        assert_eq!(q.is_heard(mi), !to.is_key(), "{what}");
+        if !to.is_key() {
+            let mut q = *p;
+            let r = q.move_to(sp, 3).unwrap();
+            assert!(!r.no_output && q.is_heard(mi), "{what}");
+        }
+    }
+    let both = with(&[
+        (a, eq.input(0)),
+        (eq.output(0), key),
+        (b, cc.input(0)),
+        (cc.output(0), mo),
+    ]);
+    let mut q = both;
+    q.remove(sp).unwrap();
+    assert_eq!(q.source(cc.input(0)), Some(mi.output(0)));
+}
+
+/// Over many racks with hand-made cables, key ones too: a module that comes in or moves has its
+/// input and output cabled, or what is missing is said; one that comes in takes no other input's
+/// cable; and none closes a loop.
+#[test]
+fn the_auto_route_says_every_cable_that_is_missing() {
+    let kinds = [K::Splitter, K::ClassComp, K::Eq, K::Mixer, K::Splitter];
+    let mut seed = 1u32;
+    let mut rnd = |n: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as usize % n
+    };
+    let (mut none, mut keyed) = (0, 0);
+    for run in 0..60 {
+        let mut p = RackPatch::empty();
+        for k in kinds {
+            p.insert(k, rnd(p.len() + 1)).unwrap();
+        }
+        let mut outs = vec![ModuleRef::MASTER_IN.output(0)];
+        let mut ins = vec![ModuleRef::MASTER_OUT.input(0)];
+        outs.extend((0..2).map(|k| ModuleRef::machine(k).output(0)));
+        for &m in p.modules() {
+            outs.extend((0..p.outputs(m)).map(|i| m.output(i as u8)));
+            ins.extend((0..p.inputs(m)).map(|i| m.input(i as u8)));
+        }
+        for &to in &ins {
+            p.disconnect(to);
+        }
+        for _ in 0..40 {
+            let _ = p.connect(outs[rnd(outs.len())], ins[rnd(ins.len())]);
+        }
+        keyed += usize::from(p.cables().any(|(_, to)| to.is_key()));
+        let mut said = |r: Routed, q: &RackPatch| {
+            let m = r.module;
+            none += usize::from(r.no_output);
+            let input = q.source(m.input(0)).is_some() || r.skipped_in || r.no_output;
+            let out = (0..q.outputs(m)).any(|i| q.target(m.output(i as u8)).is_some());
+            assert!(input, "{run}: {r:?} {:?}", cables(q));
+            assert!(
+                out || r.skipped_out || r.no_output,
+                "{run}: {r:?} {:?}",
+                cables(q)
+            );
+            RunPlan::compile(q).unwrap();
+        };
+        for pos in 0..=p.len() {
+            for k in [K::Vinyl, K::Splitter, K::ClassComp] {
+                let mut q = p;
+                let r = q.insert(k, pos).unwrap();
+                said(r, &q);
+                if r.no_output {
+                    assert_eq!(cables(&q), cables(&p), "{run}");
+                }
+                for &to in &ins {
+                    assert!(p.source(to).is_none() || q.source(to).is_some(), "{run}");
+                }
+            }
+        }
+        for &m in p.modules() {
+            for pos in 0..p.len() {
+                let mut q = p;
+                let r = q.move_to(m, pos).unwrap();
+                said(r, &q);
+            }
+            let mut q = p;
+            q.remove(m).unwrap();
+            RunPlan::compile(&q).unwrap();
+        }
+    }
+    assert!(none > 20 && keyed > 30, "{none} {keyed}");
+}
+
+/// A mixer of machines goes: the mix takes its place, by the splitter's free output if the other
+/// one only listens, and no machine is lost.
+#[test]
+fn a_removed_mixer_gives_its_place_to_the_mix_past_a_key_cable() {
+    let mi = ModuleRef::MASTER_IN;
+    let mo = ModuleRef::MASTER_OUT.input(0);
+    let mut p = RackPatch::empty();
+    let sp = p.insert(K::Splitter, 0).unwrap().module;
+    let cc = p.insert(K::ClassComp, 1).unwrap().module;
+    let mx = p.insert(K::Mixer, 2).unwrap().module;
+    p.disconnect(cc.input(0));
+    p.disconnect(mx.input(0));
+    p.connect(sp.output(0), cc.key_in().unwrap()).unwrap();
+    for k in 0..2 {
+        let from = ModuleRef::machine(k).output(0);
+        p.connect(from, mx.input(k as u8)).unwrap();
+    }
+    p.remove(mx).unwrap();
+    assert_eq!(p.source(mo), Some(sp.output(1)));
+    assert!(p.is_heard(mi));
+    assert_eq!(p.machines(), [false; MACHINES]);
+}
+
+/// The KEY follows the cable: IN when it comes, the position from before when it goes; a hand on
+/// the selector in between stays until then.
+#[test]
+fn the_key_selector_follows_the_cable() {
+    let mut s = RackSettings::default();
+    let key = ModuleRef::new(K::ClassComp, 0).key_in().unwrap();
+    let plug = |s: &mut RackSettings, from: Option<PortRef>| {
+        let was = s.patch;
+        s.patch.disconnect(key);
+        if let Some(from) = from {
+            s.patch.connect(from, key).unwrap();
+        }
+        s.follow_key_ins(&was)
+    };
+    let at = |s: &RackSettings| (s.banks[0].classcomp.key_in, s.banks[0].classcomp.key);
+    s.banks[0].classcomp.key = KeySource::Tr909;
+    assert!(plug(&mut s, Some(ModuleRef::machine(0).output(0))));
+    assert_eq!(at(&s), (true, KeySource::Tr909));
+    // the cable from another machine
+    s.banks[0].classcomp.key_in = false;
+    assert!(!plug(&mut s, Some(ModuleRef::machine(1).output(0))));
+    assert_eq!(at(&s), (false, KeySource::Tr909));
+    s.banks[0].classcomp.key_in = true;
+    assert!(plug(&mut s, None));
+    assert_eq!(at(&s), (false, KeySource::Tr909));
+}
+
 /// docs/modular_rack.md 4, rule 4, its example as written: ORB-EQ1 above ORB-LIMAX,
 /// `limiter.out -> splitter.in` and `splitter.out_a -> eq.in` by hand, the limiter's input
 /// free. SATURATION inserted between ORB-EQ1 and ORB-LIMAX gets `eq.out -> saturation.in`, and

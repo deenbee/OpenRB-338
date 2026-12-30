@@ -311,10 +311,13 @@ impl PatchUi {
     }
 
     /// Drops the cable end in the hand on `target` (`None`: on no jack). True when the cables
-    /// changed. A moved end takes its cable's chosen color along.
+    /// changed. A moved end takes its cable's chosen color along, and a cable that goes into or
+    /// out of an ORB-ClassComp's KEY IN turns its KEY.
     pub(super) fn drop(&mut self, s: &mut RackSettings, g: Grab, target: Option<Jack>) -> bool {
         let old = g.moving.and_then(|m| cable_of(s, m));
+        let before = s.patch;
         let changed = self.plug_or_pull(s, g, target);
+        s.follow_key_ins(&before);
         if changed {
             let new = target.and_then(|t| cable_of(s, t));
             if let (Some(old), Some(new)) = (old, new) {
@@ -388,7 +391,9 @@ impl PatchUi {
 
     /// The right click's Disconnect: pulls out the cable of `jack`. True when there was one.
     pub(super) fn disconnect(&mut self, s: &mut RackSettings, jack: Jack) -> bool {
+        let before = s.patch;
         let changed = self.pull(s, jack);
+        s.follow_key_ins(&before);
         self.chosen.retain(s);
         changed
     }
@@ -522,6 +527,7 @@ pub(super) fn port_label(p: PortRef, output: bool) -> String {
             }
         }
         (ModuleKind::Mixer, false) => return format!("IN {}", p.port + 1),
+        (_, false) if p.is_key() => "KEY IN",
         (_, true) => "AUDIO OUT",
         (_, false) => "AUDIO IN",
     };
@@ -535,6 +541,16 @@ pub(super) fn port_name(p: PortRef, output: bool) -> String {
 
 /// The text of an audio jack's tooltip: where its cable goes or comes from.
 pub(super) fn audio_tip(s: &RackSettings, jack: Jack) -> String {
+    let tip = cable_tip(s, jack);
+    match jack {
+        Jack::AudioIn(p) if p.is_key() => {
+            tip + "\nThe compressor listens to it (KEY on IN) and does not play it."
+        }
+        _ => tip,
+    }
+}
+
+fn cable_tip(s: &RackSettings, jack: Jack) -> String {
     match jack {
         // a machine's says where the machine is heard, as its light on the front
         Jack::AudioOut(p) if p.module.kind == ModuleKind::Machine => {

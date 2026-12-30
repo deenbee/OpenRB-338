@@ -31,11 +31,12 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use common::{kit, manifest, samples, send, song, tables};
+use orb_engine::frame::Route;
 use orb_engine::master_rack::params::ParamId;
 use orb_engine::master_rack::{
-    CvCable, CvOutput, CvPatch, ExtFault, ExtId, ExtInfo, ExtIo, ExtModule, ExtSettings, ExtShape,
-    ExtSlot, ExtSlots, ExtStatus, MASTER_IN_KEY909, MIXER_OFF_DB, MasterRackSettings, ModuleKind,
-    ModuleRef, RackSettings, RackUpdate, SPLITTER_OUT_B,
+    CLASSCOMP_KEY_IN, CvCable, CvOutput, CvPatch, ExtFault, ExtId, ExtInfo, ExtIo, ExtModule,
+    ExtSettings, ExtShape, ExtSlot, ExtSlots, ExtStatus, MASTER_IN_KEY909, MIXER_OFF_DB,
+    MasterRackSettings, ModuleKind, ModuleRef, RackSettings, RackUpdate, SPLITTER_OUT_B,
 };
 use orb_engine::samples::Sample;
 use orb_engine::song::Device;
@@ -340,21 +341,45 @@ fn the_callback_does_not_allocate() {
     }
     assert!(p.set_rack(rs).is_ok());
     events += render(&mut a, &mut buf, 5);
-    assert_eq!(a.master_rack().direct(), [true, false, true, false]);
+    let (inm, own) = (Route::Mix, Route::Direct);
+    assert_eq!(a.master_rack().direct(), [own, inm, own, inm]);
     rs.patch.disconnect(mx.input(2)).unwrap();
     assert!(p.set_rack(rs).is_ok());
     events += render(&mut a, &mut buf, 5);
-    assert_eq!(a.master_rack().direct(), [true, false, false, false]);
+    assert_eq!(a.master_rack().direct(), [own, inm, inm, inm]);
+    // a KEY IN (task-283): the 909 into it from the mix, from there into the mixer and back,
+    // then pulled
+    let before = rs;
+    let key_in = ModuleRef::new(ModuleKind::ClassComp, 0).input(CLASSCOMP_KEY_IN);
+    for (to, want) in [
+        (key_in, [own, inm, inm, Route::Tap]),
+        (mx.input(2), [own, inm, inm, own]),
+        (key_in, [own, inm, inm, Route::Tap]),
+    ] {
+        let (from, was) = (ModuleRef::machine(3).output(0), rs.patch);
+        rs.patch.disconnect_output(from);
+        rs.patch.connect(from, to).unwrap();
+        rs.follow_key_ins(&was);
+        assert_eq!(rs.banks[0].classcomp.key_in, to == key_in);
+        assert!(p.set_rack(rs).is_ok());
+        events += render(&mut a, &mut buf, 5);
+        assert_eq!(a.master_rack().direct(), want);
+    }
+    rs = before;
+    assert!(p.set_rack(rs).is_ok());
+    events += render(&mut a, &mut buf, 5);
+    assert_eq!(a.master_rack().direct(), [own, inm, inm, inm]);
     for on in [false, true] {
         rs.active = on;
         assert!(p.set_rack(rs).is_ok());
         events += render(&mut a, &mut buf, 5);
-        assert_eq!(a.master_rack().direct(), [on, false, false, false]);
+        let first = if on { own } else { inm };
+        assert_eq!(a.master_rack().direct(), [first, inm, inm, inm]);
     }
     rs.remove(mx).unwrap();
     assert!(p.set_rack(rs).is_ok());
     events += render(&mut a, &mut buf, 5);
-    assert_eq!(a.master_rack().direct(), [false; 4]);
+    assert_eq!(a.master_rack().direct(), [inm; 4]);
     rs.remove(sp).unwrap();
     rs.remove(lim3).unwrap();
     assert!(p.set_rack(rs).is_ok());

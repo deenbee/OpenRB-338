@@ -284,7 +284,11 @@ fn check_route(before: &RackPatch, after: &RackPatch, r: Routed, what: &str) {
     let x = r.module;
     let pos = after.position(x).unwrap();
     let mods = after.modules();
-    let a = mods[..pos].iter().rev().find(|m| m.kind.outputs() > 0);
+    // (a module that only feeds KEY INs is no neighbor)
+    let a = mods[..pos]
+        .iter()
+        .rev()
+        .find(|&&m| m.kind.outputs() > 0 && !before.only_feeds_keys(m));
     let a = a.map_or(ModuleRef::MASTER_IN, |&m| m);
     let b = mods[pos + 1..].iter().find(|m| m.kind.inputs() > 0);
     let b = b.map_or(ModuleRef::MASTER_OUT, |&m| m);

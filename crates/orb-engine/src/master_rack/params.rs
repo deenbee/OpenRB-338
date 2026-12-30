@@ -293,8 +293,10 @@ pub const CV_STEP_HYSTERESIS: f64 = 0.1;
 /// The fields of [`MasterRackSettings`] that are not CV targets, as paths of its `Debug`
 /// form (a path covers the fields under it): `active`, the rack's POWER (bypass is the
 /// original's sound bit for bit, and a cable cannot switch the rack in and out of the signal),
-/// and `cables`, the patch itself.
-pub const NOT_CV_TARGETS: &[&str] = &["active", "cables"];
+/// `cables`, the patch itself, and `classcomp.key_in`, the KEY's position IN, which follows the
+/// cable in the KEY IN: the CV of KEY moves over the other three, as before there was a fourth,
+/// and moves nothing while IN is on.
+pub const NOT_CV_TARGETS: &[&str] = &["active", "cables", "classcomp.key_in"];
 
 /// Whether the settings field at `path` (a path of the `Debug` form) is in
 /// [`NOT_CV_TARGETS`], itself or under one of them.

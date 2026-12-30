@@ -23,8 +23,8 @@ pub mod export;
 #[cfg(test)]
 mod tests;
 
-use direct::Direct;
-pub use direct::{CHANNELS, DIRECT_FADE, MachineOut};
+pub use direct::{CHANNELS, DIRECT_FADE, MachineOut, Route};
+use direct::{Direct, Gains};
 
 use std::sync::Arc;
 
@@ -1068,8 +1068,10 @@ impl Frame {
         let bus = &mut self.bus;
         for (c, ch) in self.state.channels.iter_mut().enumerate() {
             self.devices.channels[c].process(bus, &ctx);
-            // not in the original: the machine's own output takes its bus before the inserts
-            let share = self.direct.begin(c, bus);
+            // not in the original: the machine's own output and its tap take its bus before the
+            // inserts
+            let share = self.direct.outs.begin(c, bus);
+            let tap = self.direct.taps.begin(c, bus);
             // the word the audio slot leaves at its esp0 - 0x1C (the 303s leave the slot as it
             // was); the distortion (0x10010A50: no local there, calls only below its esp) leaves
             // it for the PCF after it
@@ -1133,19 +1135,17 @@ impl Frame {
                 gl += dl;
                 gr += dr;
             }
-            // not in the original: the machine's own output, by the same gains
+            // not in the original: the machine's own output and its tap, by the same gains
+            let g = Gains {
+                left: old_l,
+                right: old_r,
+                step: [dl, dr],
+            };
             if let Some(w) = &share {
-                let [ol, or] = &mut self.direct.out[c];
-                let (mut gl, mut gr) = (old_l, old_r);
-                for i in (0..BLOCK).step_by(2) {
-                    for j in i..i + 2 {
-                        let b = ol[j] as f64 * w[j];
-                        ol[j] = st(b * gl);
-                        or[j] = st(b * gr);
-                    }
-                    gl += dl;
-                    gr += dr;
-                }
+                self.direct.outs.gain(c, w, g);
+            }
+            if let Some(w) = &tap {
+                self.direct.taps.gain(c, w, g);
             }
         }
         // 0x10013844: the send effect
@@ -1430,13 +1430,13 @@ impl Engine {
         self.render_routed(buf, n, key, None);
     }
 
-    /// Not in the original: takes the channels of `direct` out of the mix, onto outputs of
-    /// their own, and the others back into it ([`Engine::render_routed`]). Each crosses in
-    /// [`DIRECT_FADE`] samples from the next block; an engine that has not rendered yet starts
-    /// there.
-    pub fn set_direct(&mut self, direct: [bool; CHANNELS]) {
+    /// Not in the original: takes the channels that go [`Route::Direct`] out of the mix, onto
+    /// outputs of their own, and the others back into it ([`Engine::render_tapped`]); all but
+    /// those on [`Route::Mix`] go on their taps too. Each crosses in [`DIRECT_FADE`] samples
+    /// from the next block; an engine that has not rendered yet starts there.
+    pub fn set_direct(&mut self, routes: [Route; CHANNELS]) {
         let new = self.frame.blocks == 0;
-        self.frame.direct.set(direct, new);
+        self.frame.direct.set(routes, new);
     }
 
     /// [`Engine::render_keyed`] that also writes the clean outputs of the channels that are off
@@ -1448,23 +1448,35 @@ impl Engine {
         &mut self,
         buf: &mut [i16],
         n: usize,
-        mut key: Option<[&mut [f32]; 2]>,
-        mut machines: Option<MachineOut>,
+        key: Option<[&mut [f32]; 2]>,
+        machines: Option<MachineOut>,
     ) -> [bool; CHANNELS] {
+        let [wrote, _] = self.render_tapped(buf, n, key, [machines, None]);
+        wrote
+    }
+
+    /// [`Engine::render_routed`] of the outputs (`outs[0]`) and of the taps (`outs[1]`), the
+    /// clean sound of the channels that are not on [`Route::Mix`], in the mix or out of it.
+    /// Returns the channels it wrote of each.
+    pub fn render_tapped(
+        &mut self,
+        buf: &mut [i16],
+        n: usize,
+        mut key: Option<[&mut [f32]; 2]>,
+        mut outs: [Option<MachineOut>; 2],
+    ) -> [[bool; CHANNELS]; 2] {
         let n = n.min(MAX_FRAMES);
         let direct = &self.frame.direct;
-        let mut wrote = direct.live();
-        if self.output.leftover_pos > 0 {
-            for (w, s) in wrote.iter_mut().zip(direct.leftover_sounding) {
-                *w |= s;
-            }
-        }
+        let leftover = self.output.leftover_pos > 0;
+        let wrote = [&direct.outs, &direct.taps].map(|o| o.wrote(leftover));
         // copies `from`'s frames into the written channels' buffers at `at`
-        let mut take = |blocks: &[[Block; 2]; CHANNELS], from: std::ops::Range<usize>, at| {
-            let Some(ms) = machines.as_mut() else { return };
-            for ((out, block), _) in ms.iter_mut().zip(blocks).zip(wrote).filter(|m| m.1) {
-                for (o, b) in out.iter_mut().zip(block) {
-                    o[at..at + from.len()].copy_from_slice(&b[from.clone()]);
+        let mut take = |blocks: [&[[Block; 2]; CHANNELS]; 2], from: std::ops::Range<usize>, at| {
+            for ((to, blocks), wrote) in outs.iter_mut().zip(blocks).zip(wrote) {
+                let Some(ms) = to.as_mut() else { continue };
+                for ((out, block), _) in ms.iter_mut().zip(blocks).zip(wrote).filter(|m| m.1) {
+                    for (o, b) in out.iter_mut().zip(block) {
+                        o[at..at + from.len()].copy_from_slice(&b[from.clone()]);
+                    }
                 }
             }
         };
@@ -1489,7 +1501,8 @@ impl Engine {
                     o[..BLOCK - lp].copy_from_slice(&lo[lp..]);
                 }
             }
-            take(&self.frame.direct.leftover, lp..BLOCK, 0);
+            let d = &self.frame.direct;
+            take([&d.outs.leftover, &d.taps.leftover], lp..BLOCK, 0);
             pos = BLOCK - lp;
             rem -= pos as i32;
         }
@@ -1524,7 +1537,8 @@ impl Engine {
                         o[pos..pos + BLOCK].copy_from_slice(k);
                     }
                 }
-                take(&self.frame.direct.out, 0..BLOCK, pos);
+                let d = &self.frame.direct;
+                take([&d.outs.out, &d.taps.out], 0..BLOCK, pos);
             } else {
                 self.key_leftover = self.frame.key;
                 self.frame.direct.keep_leftover();
@@ -1548,7 +1562,8 @@ impl Engine {
                     o[pos..pos + k].copy_from_slice(&lo[..k]);
                 }
             }
-            take(&self.frame.direct.leftover, 0..k, pos);
+            let d = &self.frame.direct;
+            take([&d.outs.leftover, &d.taps.leftover], 0..k, pos);
         }
         for i in 0..n {
             buf[2 * i] = to_i16(ol[i]);
@@ -1675,7 +1690,7 @@ impl Engine {
         s.master_peak = [0.0; 2];
         s.send = [GUARD; BLOCK];
         self.output.leftover = [[0.0; BLOCK]; 2];
-        self.frame.direct.leftover = [[[0.0; BLOCK]; 2]; CHANNELS];
+        self.frame.direct.clear_leftover();
         self.frame.devices.reset_all();
     }
 }

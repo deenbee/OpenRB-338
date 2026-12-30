@@ -51,6 +51,12 @@
 //! `machine_303b.out`, `machine_808.out`, `machine_909.out`. The machines are in every rack, so
 //! `rack` does not list them, and an older app drops their cables with its notice.
 //!
+//! ORB-ClassComp's KEY IN (task-283) is a `to` of `[[audio]]`, `classcomp.key_in`, and the KEY's
+//! position IN is `key_in = true` in its table, beside `key`, the position to go back to. Both
+//! are written only when used, so the version stays: an older app drops the cable and ignores
+//! the key, both with its notice, and its KEY is on `key`. A new name in `key` would have made
+//! it refuse the whole file.
+//!
 //! What a file holds that is not read as it is (a clamped number, a value of the wrong type, an
 //! unknown key or color name) is counted in [`CableReport`] for the status bar (task-221,
 //! `check.rs`).
@@ -245,6 +251,10 @@ fn bank_tables(settings: &MasterRackSettings) -> Table {
             KeySource::Tr909 => "tr909",
         };
         w.0.insert("key".into(), Value::String(key.into()));
+        // only when on: a rack that does not use it is written as before there was a KEY IN
+        if cc.key_in {
+            w.flag("key_in", true);
+        }
         w.flag("sidechain", cc.sidechain);
         w.flag("solo", cc.solo);
         w.num("output_db", cc.output_db);
@@ -781,6 +791,7 @@ fn read_bank(
         Some("tr909") => KeySource::Tr909,
         Some(other) => return Err(format!("unknown ORB-ClassComp key {other:?}")),
     };
+    cc.flag("key_in", &mut cs.key_in);
     cc.flag("sidechain", &mut cs.sidechain);
     cc.flag("solo", &mut cs.solo);
     cc.num("output_db", &mut cs.output_db, -12.0, 24.0);
@@ -1326,6 +1337,7 @@ fn port_names(kind: ModuleKind, output: bool) -> &'static [&'static str] {
         (ModuleKind::MasterIn, true) => &["mix", "key808", "key909"],
         (ModuleKind::Splitter, true) => &["out_a", "out_b"],
         (ModuleKind::Mixer, false) => &["in1", "in2", "in3", "in4"],
+        (ModuleKind::ClassComp, false) => &["in", "key_in"],
         (k, true) if k.outputs() == 1 => &["out"],
         (k, false) if k.inputs() == 1 => &["in"],
         _ => &[],
@@ -2154,6 +2166,54 @@ mod tests {
         let q = |k: &str| ParamRef::from_key(k).unwrap();
         assert_eq!(read.get(q("eq.band2.q")), 0.125);
         assert_eq!(read.get(q("eq#2.band2.q")), -0.75);
+    }
+
+    /// task-283: a rack with KEY INs goes around, one per copy, with the position the KEY goes
+    /// back to; one that uses none has no trace of them in its text.
+    #[test]
+    fn the_key_in_goes_around_and_is_written_only_when_used() {
+        let (mut s, trims) = modular();
+        s.insert(ModuleKind::ClassComp, 0).unwrap();
+        let plain = to_text_rack(&s, &trims);
+        assert!(!plain.contains("key_in"), "{plain}");
+        let [cc, cc2] = [0, 1].map(|n| ModuleRef::new(ModuleKind::ClassComp, n));
+        let was = s.patch;
+        let mut plug = |from: PortRef, m: ModuleRef| {
+            s.patch.connect(from, m.key_in().unwrap()).unwrap();
+        };
+        plug(ModuleRef::machine(3).output(0), cc);
+        plug(ModuleRef::MASTER_IN.output(2), cc2);
+        s.follow_key_ins(&was);
+        let text = to_text_rack(&s, &trims);
+        let t: Table = text.parse().unwrap();
+        assert_eq!(t["version"].as_integer(), Some(4));
+        for m in ["classcomp", "classcomp#2"] {
+            assert_eq!(t[m]["key_in"].as_bool(), Some(true));
+            let to = format!("{m}.key_in");
+            let audio = t["audio"].as_array().unwrap();
+            assert!(audio.iter().any(|c| c["to"].as_str() == Some(&to)));
+        }
+        assert_eq!(t["classcomp"]["key"].as_str(), Some("tr909"));
+        let (back, read, report) = from_text_rack(&text).unwrap();
+        assert_eq!(report, CableReport::default(), "{text}");
+        assert_eq!((back.patch, back.cv), (s.patch, s.cv));
+        for n in 0..2 {
+            assert_eq!(back.banks[n].classcomp, s.banks[n].classcomp);
+        }
+        assert_eq!(to_text_rack(&back, &read), text);
+        // the file without its new lines, which is what an app before the KEY IN takes of it:
+        // the same rack, the KEYs on their old positions
+        let mut old = t.clone();
+        for m in ["classcomp", "classcomp#2"] {
+            old[m].as_table_mut().unwrap().remove("key_in");
+        }
+        let kept = |c: &Value| !c["to"].as_str().unwrap().ends_with(".key_in");
+        old["audio"].as_array_mut().unwrap().retain(kept);
+        assert_eq!(old.to_string(), plain.parse::<Table>().unwrap().to_string());
+        // a value of the wrong type is counted, a loop is dropped
+        let bad = text.replacen("key_in = true", "key_in = 1", 1);
+        let (_, _, report) = from_text_rack(&bad).unwrap();
+        assert_eq!(report.values_ignored, 1);
     }
 
     /// Files of versions 1 and 2 are the default patch with their tables in bank #1.

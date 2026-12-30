@@ -3895,6 +3895,65 @@ mod tests {
             .collect()
     }
 
+    /// Task-283: a machine's cable dropped on ORB-ClassComp's KEY IN turns its KEY to IN and
+    /// leaves the machine in the mix; moved to an audio input or pulled out, the KEY is where it
+    /// was. The KEY IN is at the right of AUDIO IN and at the left of AUDIO OUT, and MASTER IN's
+    /// KEY OUT goes there too; a loop is refused.
+    #[test]
+    fn a_cable_in_the_key_in_turns_the_key() {
+        use orb_engine::master_rack::{KeySource, MASTER_IN_KEY808, ModuleKind, ModuleRef};
+        use patch::Jack;
+        let kinds = [ModuleKind::ClassComp, ModuleKind::Mixer];
+        let (ctx, mut rack) = back_rack_with(&kinds);
+        let [comp, mix] = kinds.map(|k| ModuleRef::new(k, 0));
+        rack.settings.banks[0].classcomp.key = KeySource::Tr808;
+        let key = Jack::AudioIn(comp.key_in().unwrap());
+        let out = Jack::AudioOut(ModuleRef::machine(3).output(0));
+        let at = |rack: &MasterRack, j| screen_pos(&ctx, rack, j);
+        let state = |r: &MasterRack| {
+            let c = &r.settings.banks[0].classcomp;
+            (c.key_in, c.key, machine::is_direct(&r.settings, 3))
+        };
+        let x = |j| at(&rack, j).x;
+        assert!(x(Jack::AudioIn(comp.input(0))) < x(key));
+        assert!(x(key) < x(Jack::AudioOut(comp.output(0))));
+        // from the mix to the KEY IN
+        let (a, b) = (at(&rack, out), at(&rack, key));
+        assert!(drag(&ctx, &mut rack, a, b));
+        assert_eq!(state(&rack), (true, KeySource::Tr808, false));
+        assert_eq!(rack.settings.patch.machines(), [false, false, false, true]);
+        // on to the mixer
+        let to = at(&rack, Jack::AudioIn(mix.input(1)));
+        assert!(drag(&ctx, &mut rack, b, to));
+        assert_eq!(state(&rack), (false, KeySource::Tr808, true));
+        // back, and pulled out onto nothing
+        assert!(drag(&ctx, &mut rack, to, b));
+        assert_eq!(state(&rack), (true, KeySource::Tr808, false));
+        let mut cv = std::mem::take(&mut rack.cv);
+        assert!(cv.disconnect(&mut rack.settings, key));
+        rack.cv = cv;
+        step(&ctx, &mut rack, vec![]);
+        assert_eq!(state(&rack), (false, KeySource::Tr808, false));
+        assert_eq!(rack.settings.patch.machines(), [false; 4]);
+        // MASTER IN's KEY OUT, then the mixer's output, which the compressor feeds
+        let from = at(
+            &rack,
+            Jack::AudioOut(ModuleRef::MASTER_IN.output(MASTER_IN_KEY808)),
+        );
+        assert!(drag(&ctx, &mut rack, from, b));
+        assert_eq!(state(&rack), (true, KeySource::Tr808, false));
+        assert!(drag(&ctx, &mut rack, b, from + vec2(0.0, -40.0)));
+        assert!(!state(&rack).0);
+        let end = at(&rack, Jack::AudioIn(ModuleRef::MASTER_OUT.input(0)));
+        assert!(!drag(&ctx, &mut rack, end, b));
+        assert!(!state(&rack).0);
+        let told = rack.notice.take().unwrap_or_default();
+        assert!(
+            told.contains("MIXER AUDIO OUT to ORB-ClassComp KEY IN would close a loop"),
+            "{told}"
+        );
+    }
+
     /// Task-239: audio cables made by hand with the pointer stay through the editing of the
     /// modules. A module inserted goes into one cable and moves around in one, and the rack
     /// without it stays the same (task-259); removing a cabled module takes only its own

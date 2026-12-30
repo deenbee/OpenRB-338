@@ -93,7 +93,7 @@ use orb_engine::frame::edit::PatternShape;
 use orb_engine::frame::export::REALTIME_FRAMES;
 use orb_engine::frame::{Devices, Engine, LoadRefused, MasterMeters, MixerParams};
 use orb_engine::master_rack::{
-    MACHINES, MasterRack, MasterRackMeters, MasterRackSettings, RackSettings, RackUpdate,
+    MACHINES, MachineIn, MasterRack, MasterRackMeters, MasterRackSettings, RackSettings, RackUpdate,
 };
 use orb_engine::process::ProcessState;
 use orb_engine::samples::{Retired, STARTUP_ID, Sample, SampleSet};
@@ -468,6 +468,8 @@ pub struct Audio {
     /// The clean outputs of the machines that are out of the mix ([`MasterRack::direct`]), left
     /// and right.
     machines: Box<[[[f32; CALL_FRAMES]; 2]; MACHINES]>,
+    /// The same of the machines that something in the rack listens to, in the mix or out of it.
+    taps: Box<[[[f32; CALL_FRAMES]; 2]; MACHINES]>,
     /// ReBirth's master meters over what is heard: the Master Rack's output by the engine's
     /// meter rule while the rack is active, the engine's own meters while it is in bypass
     /// ([`Snapshot::master_meters`]).
@@ -510,6 +512,7 @@ impl Player {
             master_r: Box::new([0.0; CALL_FRAMES]),
             key: [Box::new([0.0; CALL_FRAMES]), Box::new([0.0; CALL_FRAMES])],
             machines: Box::new([[[0.0; CALL_FRAMES]; 2]; MACHINES]),
+            taps: Box::new([[[0.0; CALL_FRAMES]; 2]; MACHINES]),
             master_meters,
         };
         audio.publish();
@@ -681,6 +684,11 @@ impl Player {
     }
 }
 
+/// The buffers of the machines the engine wrote in this call.
+fn written(outs: &[[[f32; CALL_FRAMES]; 2]; MACHINES], wrote: [bool; MACHINES]) -> MachineIn<'_> {
+    std::array::from_fn(|m| wrote[m].then(|| outs[m].each_ref().map(|b| &b[..])))
+}
+
 impl Audio {
     /// Fills `out` (interleaved stereo int16 at 44.1 kHz, `out.len() / 2` frames) with the
     /// engine's output, running an engine call whenever the last one is used up.
@@ -729,20 +737,22 @@ impl Audio {
         let (song_tempo, song_ticks) = (seq.globals.tempo, seq.pos);
         // the master meters' block clock before the call, to measure the rack's output with it
         let clock = self.current.meter_clock();
-        // the machines with a cable of their own leave the mix, by the engine's fade
+        // the machines with a cable of their own leave the mix, by the engine's fade, unless
+        // the rack only listens to them
         self.current.set_direct(self.master_rack.direct());
         let [k808, k909] = &mut self.key;
-        let machines = self.machines.each_mut();
-        let wrote = self.current.render_routed(
+        let outs = [&mut self.machines, &mut self.taps]
+            .map(|outs| Some(outs.each_mut().map(|m| m.each_mut().map(|b| &mut b[..]))));
+        let wrote = self.current.render_tapped(
             &mut self.buf[..],
             CALL_FRAMES,
             Some([&mut k808[..], &mut k909[..]]),
-            Some(machines.map(|m| m.each_mut().map(|b| &mut b[..]))),
+            outs,
         );
         let faulted = self.faults() != faults;
         if faulted {
             self.buf.fill(0);
-            for b in self.machines.iter_mut().flatten() {
+            for b in self.machines.iter_mut().chain(&mut *self.taps).flatten() {
                 b.fill(0.0);
             }
         }
@@ -761,14 +771,12 @@ impl Audio {
             // the sidechain key: the 808's and the 909's channel of this call (none after a
             // fault, whose output is silence)
             let key = (!faulted).then(|| [&self.key[0][..], &self.key[1][..]]);
-            let machines = std::array::from_fn(|m| {
-                wrote[m].then(|| self.machines[m].each_ref().map(|b| &b[..]))
-            });
-            self.master_rack.process_stereo_routed(
+            self.master_rack.process_stereo_tapped(
                 &mut self.master_l[..],
                 &mut self.master_r[..],
                 key,
-                machines,
+                written(&self.machines, wrote[0]),
+                written(&self.taps, wrote[1]),
             );
             // the update that waited, if this call took it: the slot of its command
             self.throw_spent();

@@ -803,8 +803,10 @@ published, as the built-in keys are.
 printed at the jack). The first input and the first output are the **main** ones: auto-routing
 cables them (`docs/modular_rack.md` 4), and with the module off the main input, aligned with the
 others (2.5), goes to the main output. A sidechain is an input like any other: the user cables
-MASTER IN's 808 or 909 key output to it, and orb keeps it in time. A module without
-inputs is a source; off, it is silent.
+MASTER IN's 808 or 909 key output to it, and orb keeps it in time. The manifest does not say that
+an input is a key, so orb takes every input as audio: a machine cabled to one leaves ReBirth's mix,
+also where the module only listens to it. Only the KEY IN of ORB-ClassComp leaves it there
+(`docs/modular_rack.md` 15). A module without inputs is a source; off, it is silent.
 
 The four fixed machine modules (303 A, 303 B, 808, 909; `docs/modular_rack.md` 13) are orb's own and
 no third-party module can be or replace one. Their outputs go into any module's input like another

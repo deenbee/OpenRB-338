@@ -1,12 +1,16 @@
 //! The ORB-ClassComp unit's front: a stereo compressor laid out after the classic mastering
 //! rack compressors. Left to right: the unit's name, INPUT GAIN, THRESHOLD with SOFT KNEE,
 //! RATIO (1:1 to ∞:1, its scale printed around the knob), the GAIN reduction meter, the
-//! SIDECHAIN (the key: MIX, or the whole 808 or 909 channel; the ACTIVE light while a drum
-//! machine is the key; HPF, the key filter; SOLO, listen to the key), ATTACK, RELEASE with
-//! ADAPT RELEASE, and OUTPUT GAIN, the sections parted by engraved lines.
+//! SIDECHAIN (the key: MIX, the whole 808 or 909 channel, or IN, the cable in the KEY IN on the
+//! back; the ACTIVE light while one of the last three is the key; HPF, the key filter; SOLO,
+//! listen to the key), ATTACK, RELEASE with ADAPT RELEASE, and OUTPUT GAIN, the sections parted
+//! by engraved lines.
 
 use eframe::egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
-use orb_engine::master_rack::{CLASSCOMP_KEY_HZ, CLASSCOMP_RATIO_INF, KeySource};
+use orb_engine::master_rack::{
+    CLASSCOMP_KEY_HZ, CLASSCOMP_KEY_IN, CLASSCOMP_RATIO_INF, ClassCompSettings, KeySource,
+    ModuleKind, ModuleRef,
+};
 
 use super::{
     AMBER, CELL, CREAM, KNOB_SIZE, LABEL, MasterRack, PLATE_LIGHT, Spec, UNDER_KNOBS_GAP, choice,
@@ -132,9 +136,53 @@ fn gain_meter(ui: &mut Ui, gr_db: f32, on: bool) {
     );
 }
 
-/// The sidechain's ACTIVE light: red while a drum machine's channel is the key (the external
-/// sidechain is "connected").
-fn active_light(ui: &mut Ui, on: bool) {
+/// The positions of the KEY selector: [`KeySource::ALL`], and IN after them.
+pub(super) const KEYS: [&str; 4] = ["MIX", "808", "909", "IN"];
+
+/// The position of the KEY selector.
+fn key_position(c: &ClassCompSettings) -> usize {
+    if c.key_in {
+        return KeySource::ALL.len();
+    }
+    KeySource::ALL.iter().position(|k| *k == c.key).unwrap_or(0)
+}
+
+/// Turns the KEY selector to position `k`; IN keeps `key`, the position a pulled cable goes
+/// back to.
+fn set_key_position(c: &mut ClassCompSettings, k: usize) {
+    let key = KeySource::ALL.get(k);
+    c.key_in = key.is_none();
+    if let Some(key) = key {
+        c.key = *key;
+    }
+}
+
+/// What the line under the KEY selector says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyLight {
+    /// The compressor listens to the mix, or it is off.
+    Off,
+    /// Something else than the mix drives the compressor.
+    Active,
+    /// On IN with no cable in the KEY IN: the compressor hears nothing.
+    NoCable,
+}
+
+impl KeyLight {
+    fn of(c: &ClassCompSettings, cabled: bool) -> Self {
+        match (c.key_in, c.key) {
+            (true, _) if !cabled => Self::NoCable,
+            (false, KeySource::Mix) => Self::Off,
+            _ if c.enabled => Self::Active,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// The sidechain's ACTIVE light: red while a drum machine's channel or the cable in the KEY IN
+/// is the key (the external sidechain is "connected"). On IN without a cable the line says so.
+fn active_light(ui: &mut Ui, light: KeyLight) {
+    let on = light == KeyLight::Active;
     let (r, resp) = ui.allocate_exact_size(vec2(90.0, 14.0), Sense::hover());
     let p = ui.painter();
     let c = pos2(r.left() + 7.0, r.center().y);
@@ -146,11 +194,23 @@ fn active_light(ui: &mut Ui, on: bool) {
     p.text(
         pos2(r.left() + 16.0, r.center().y),
         Align2::LEFT_CENTER,
-        "ACTIVE",
+        if light == KeyLight::NoCable {
+            "NO CABLE"
+        } else {
+            "ACTIVE"
+        },
         FontId::proportional(10.0),
-        if on { CREAM } else { LABEL },
+        match light {
+            KeyLight::Off => LABEL,
+            KeyLight::Active => CREAM,
+            KeyLight::NoCable => AMBER,
+        },
     );
-    resp.on_hover_text("Lit while the 808 or the 909 drives the compressor");
+    resp.on_hover_text(if light == KeyLight::NoCable {
+        "No cable in KEY IN, on the back: the compressor hears nothing and does not compress"
+    } else {
+        "Lit while the 808, the 909 or the cable in KEY IN drives the compressor"
+    });
 }
 
 /// The RATIO knob: the knob over its position, the ratio scale printed around it.
@@ -190,6 +250,8 @@ fn ratio_knob(ui: &mut Ui, ratio: &mut f32) -> bool {
 pub(super) fn classcomp_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) -> bool {
     let mut changed = false;
     let gr = rack.meters.modules.classcomp_gr_db[inst];
+    let key_in = ModuleRef::new(ModuleKind::ClassComp, inst as u8).input(CLASSCOMP_KEY_IN);
+    let cabled = rack.settings.patch.source(key_in).is_some();
     let c = &mut rack.settings.banks[inst].classcomp;
     let mut enabled = c.enabled;
     let db_fmt: fn(f32) -> String = fmt_db;
@@ -219,17 +281,16 @@ pub(super) fn classcomp_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) ->
                 ui.add_space(2.0);
                 ui.label(RichText::new("SIDECHAIN").size(10.0).color(LABEL));
                 ui.add_space(4.0);
-                // the key: the mix itself, or every instrument of the 808 or of the 909
-                let cur = KeySource::ALL.iter().position(|k| *k == c.key).unwrap_or(0);
-                let picked = ui
-                    .horizontal(|ui| choice(ui, &["MIX", "808", "909"], cur))
-                    .inner;
+                // the key: the mix itself, every instrument of the 808 or of the 909, or the
+                // cable in the KEY IN
+                let cur = key_position(c);
+                let picked = ui.horizontal(|ui| choice(ui, &KEYS, cur)).inner;
                 if let Some(k) = picked {
-                    c.key = KeySource::ALL[k];
+                    set_key_position(c, k);
                     changed = true;
                 }
                 ui.add_space(6.0);
-                active_light(ui, c.key != KeySource::Mix && c.enabled);
+                active_light(ui, KeyLight::of(c, cabled));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     let hpf = format!(
@@ -275,6 +336,32 @@ pub(super) fn classcomp_unit(ui: &mut Ui, rack: &mut MasterRack, inst: usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The selector's four positions, and what the line under it says of each.
+    #[test]
+    fn the_key_selector_has_four_positions_and_in_says_when_it_has_no_cable() {
+        let mut c = ClassCompSettings {
+            enabled: true,
+            ..ClassCompSettings::default()
+        };
+        for (k, name) in KEYS.iter().enumerate() {
+            set_key_position(&mut c, k);
+            assert_eq!(key_position(&c), k, "{name}");
+            let light = [false, true].map(|cabled| KeyLight::of(&c, cabled));
+            let want = match k {
+                0 => [KeyLight::Off; 2],
+                3 => [KeyLight::NoCable, KeyLight::Active],
+                _ => [KeyLight::Active; 2],
+            };
+            assert_eq!(light, want, "{name}");
+        }
+        // IN keeps the position from before
+        assert_eq!(c.key, KeySource::Tr909);
+        // off, it still says that there is no cable
+        c.enabled = false;
+        assert_eq!(KeyLight::of(&c, false), KeyLight::NoCable);
+        assert_eq!(KeyLight::of(&c, true), KeyLight::Off);
+    }
 
     #[test]
     fn the_ratio_knob_hits_its_printed_marks_and_maps_both_ways() {

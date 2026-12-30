@@ -709,6 +709,108 @@ fn the_light_says_where_the_machine_is_heard() {
     s.active = true;
     s.patch.disconnect(ModuleRef::MASTER_OUT.input(0));
     assert!(light_tip(&s, 2).contains("it is not heard"));
+    // only listened to (task-283): in the mix, whatever is between
+    s.patch = RackPatch::empty();
+    let comp = s.patch.insert(ModuleKind::ClassComp, 0).unwrap().module;
+    let key = comp.key_in().unwrap();
+    s.patch.connect(m.output(0), key).unwrap();
+    let eq = ModuleRef::new(ModuleKind::Eq, 0);
+    for through in [false, true] {
+        if through {
+            s.patch.place_unrouted(eq).unwrap();
+            s.patch.disconnect(key).unwrap();
+            s.patch.connect(m.output(0), eq.input(0)).unwrap();
+            s.patch.connect(eq.output(0), key).unwrap();
+        }
+        let tip = light_tip(&s, 2);
+        assert!(
+            !is_direct(&s, 2) && tip.starts_with("MASTER: 808 is in"),
+            "{tip}"
+        );
+        let to = if through {
+            "ORB-EQ1 AUDIO IN"
+        } else {
+            "ORB-ClassComp KEY IN"
+        };
+        assert!(
+            tip.contains(&format!("to {to} leads only to a KEY IN")),
+            "{tip}"
+        );
+        assert!(!tip.contains("not heard"), "{tip}");
+        s.active = false;
+        assert!(light_tip(&s, 2).contains("in bypass"));
+        s.active = true;
+    }
+}
+
+/// ORB-ClassComp's KEY (task-283): its four positions, the line under them and what is beside
+/// them are whole, in the plate and clear of each other at every skin and zoom, and the line
+/// says when IN has no cable.
+#[test]
+fn the_four_key_positions_are_clear_at_every_skin_and_zoom() {
+    let comp = ModuleRef::new(ModuleKind::ClassComp, 0);
+    let key = comp.key_in().unwrap();
+    for texture in [RackTexture::Off, RackTexture::Grain, RackTexture::Desk] {
+        for zoom in [0.75, 1.0, 1.5] {
+            for cabled in [false, true] {
+                let run = format!("{texture:?} {zoom} {cabled}");
+                let ctx = egui::Context::default();
+                let mut rack = MasterRack {
+                    texture,
+                    zoom,
+                    ..Default::default()
+                };
+                rack.settings.active = true;
+                rack.settings.banks[0].classcomp.enabled = true;
+                rack.settings.banks[0].classcomp.key_in = true;
+                if cabled {
+                    let from = ModuleRef::machine(0).output(0);
+                    rack.settings.patch.connect(from, key).unwrap();
+                }
+                let width = 944.0 * zoom;
+                rack.content_size.x = 944.0;
+                rack_frame(&ctx, &mut rack, width);
+                rack_frame(&ctx, &mut rack, width);
+                let all = texts(&rack_frame(&ctx, &mut rack, width));
+                let of = |p| rack.plates.iter().find(|(q, _)| *q == p).unwrap().1;
+                let id = control_id(0, Control::Pan);
+                let layer = ctx.read_response(id).unwrap().layer_id;
+                let t = ctx.layer_transform_to_global(layer).unwrap_or_default();
+                let plate = t * of(Plate::Module(comp));
+                let ink = |s: &str| {
+                    let mut found = all.iter().filter(|(t, r)| t == s && plate.intersects(*r));
+                    let r = found.next().unwrap_or_else(|| panic!("{run}: no {s}")).1;
+                    assert!(plate.contains_rect(r), "{run}: {s} {r:?} {plate:?}");
+                    r
+                };
+                let row = [
+                    "GAIN",
+                    "MIX",
+                    "808",
+                    "909",
+                    "IN",
+                    "ATTACK",
+                    "RELEASE",
+                    "OUTPUT GAIN",
+                ];
+                for w in row.windows(2) {
+                    let (a, b) = (ink(w[0]), ink(w[1]));
+                    assert!(
+                        a.right() + 2.0 * zoom < b.left(),
+                        "{run}: {w:?} {a:?} {b:?}"
+                    );
+                }
+                // the line under the selector; the module's own switch says ACTIVE too
+                let under = Rect::from_min_max(
+                    pos2(ink("MIX").left(), ink("IN").bottom()),
+                    pos2(ink("ATTACK").left(), ink("SOLO").top()),
+                );
+                let says = |s: &str| all.iter().any(|(t, r)| t == s && under.contains_rect(*r));
+                assert_eq!(says("ACTIVE"), cabled, "{run}");
+                assert_eq!(says("NO CABLE"), !cabled, "{run}");
+            }
+        }
+    }
 }
 
 /// AC #1, #8: the machines are in every rack, in their order, without a cable: the default one,

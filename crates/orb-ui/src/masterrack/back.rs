@@ -21,8 +21,8 @@
 use eframe::egui::epaint::CubicBezierShape;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, vec2};
 use orb_engine::master_rack::{
-    MASTER_IN_KEY808, MASTER_IN_KEY909, MASTER_IN_MIX, ModuleKind, ModuleRef, RackPatch,
-    SPLITTER_OUT_A, SPLITTER_OUT_B,
+    CLASSCOMP_KEY_IN, MASTER_IN_KEY808, MASTER_IN_KEY909, MASTER_IN_MIX, ModuleKind, ModuleRef,
+    RackPatch, SPLITTER_OUT_A, SPLITTER_OUT_B,
 };
 
 use super::arrows;
@@ -73,8 +73,8 @@ const fn inp(port: u8, label: &'static str, x: f32) -> Group {
 pub(super) const IN_X: f32 = 0.30;
 /// The column of the audio outputs, at the right: short of the longest names.
 const OUT_X: f32 = 0.68;
-/// Between the outputs of a plate that has several (the last is on [`OUT_X`]), and between the
-/// mixer's inputs (the first is on [`IN_X`]).
+/// Between the outputs of a plate that has several (the last is on [`OUT_X`]), and between its
+/// inputs (the first is on [`IN_X`]).
 const OUT_STEP: f32 = 0.12;
 const IN_STEP: f32 = 0.09;
 
@@ -104,6 +104,11 @@ fn groups(plate: Plate) -> &'static [Group] {
     ];
     const MACHINE: [Group; 1] = [out(0, "AUDIO OUT", OUT_X)];
     const PROCESSOR: [Group; 2] = [inp(0, "AUDIO IN", IN_X), out(0, "AUDIO OUT", OUT_X)];
+    const CLASSCOMP: [Group; 3] = [
+        inp(0, "AUDIO IN", IN_X),
+        inp(CLASSCOMP_KEY_IN, "KEY IN", IN_X + IN_STEP),
+        out(0, "AUDIO OUT", OUT_X),
+    ];
     const SPLITTER: [Group; 3] = [
         inp(0, "AUDIO IN", IN_X),
         out(SPLITTER_OUT_A, "OUT A", OUT_X - OUT_STEP),
@@ -125,6 +130,7 @@ fn groups(plate: Plate) -> &'static [Group] {
         Plate::Module(m) => match m.kind {
             // ORB-LFO2000 has no audio: its plate has CV outputs instead (`patch`)
             ModuleKind::Lfo => &[],
+            ModuleKind::ClassComp => &CLASSCOMP,
             ModuleKind::Splitter => &SPLITTER,
             ModuleKind::Mixer => &MIXER,
             _ => &PROCESSOR,

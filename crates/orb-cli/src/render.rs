@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use orb_engine::frame::export;
-use orb_engine::frame::{CHANNELS, Devices, Engine};
+use orb_engine::frame::{CHANNELS, Devices, Engine, Route};
 use orb_engine::samples::SampleSet;
 use orb_engine::song::{DrumPattern, Song};
 use orb_engine::tables::Tables;
@@ -188,17 +188,17 @@ impl Renderer {
         })
     }
 
-    /// [`Renderer::render_keyed`] with the machines of `direct` out of the mix, on outputs of
-    /// their own (`export::export_song_routed`).
+    /// [`Renderer::render_keyed`] with each machine where `routes` has it, in the mix or out of
+    /// it, and their clean sound (`export::export_song_routed`).
     pub fn render_routed(
         &mut self,
         label: &str,
         song: &Song,
         idle_blocks: u32,
-        direct: [bool; CHANNELS],
+        routes: [Route; CHANNELS],
     ) -> Result<(Vec<i16>, export::Stems), Fail> {
         self.render_with(label, song, |engine| {
-            export::export_song_routed(engine, song, idle_blocks, direct)
+            export::export_song_routed(engine, song, idle_blocks, routes)
         })
     }
 

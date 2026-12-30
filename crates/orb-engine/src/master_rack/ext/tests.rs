@@ -506,6 +506,16 @@ fn a_path_over_the_limit_is_refused() {
     let joined = p.connect(a.output(0), b.input(0));
     assert_eq!(joined, Err(PatchError::LatencyFull));
     assert_eq!(p, before);
+    // nor one into the KEY IN of an ORB-ClassComp before the other: its audio would wait
+    let cc = p.insert(ModuleKind::ClassComp, 0).unwrap().module;
+    p.connect(cc.output(0), b.input(0)).unwrap_or_else(|_| {
+        p.disconnect_output(cc.output(0));
+        p.connect(cc.output(0), b.input(0)).unwrap();
+    });
+    let before = p;
+    let keyed = p.connect(a.output(0), cc.key_in().unwrap());
+    assert_eq!(keyed, Err(PatchError::LatencyFull));
+    assert_eq!(p, before);
     // the longest path there can be, through the longest lines
     let x = tone(20_000);
     let (sa, sb) = (big(1), shape(3, 1, 1, 3904));
