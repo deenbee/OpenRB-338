@@ -23,3 +23,4 @@
 *.gz binary
 *.dmg binary
 *.ogg binary
+*.wasm binary

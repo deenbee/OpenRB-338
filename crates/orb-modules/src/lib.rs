@@ -1,5 +1,6 @@
-//! Third-party Master Rack modules (docs/third_party_modules.md), the part without WebAssembly:
-//! what a module folder contains and whether it is valid.
+//! Third-party Master Rack modules (docs/third_party_modules.md): what a module folder contains,
+//! whether it is valid, and, with the Cargo feature `host`, the WebAssembly runtime that runs it
+//! ([`host`]). Without the feature nothing here knows WebAssembly.
 //!
 //! - [`scan`] lists the modules folder into a [`Registry`]: it reads every `module.toml` and looks
 //!   at the sizes of the other files (section 6.2).
@@ -16,6 +17,8 @@
 #![deny(unsafe_code)]
 
 mod files;
+#[cfg(feature = "host")]
+pub mod host;
 pub mod license;
 pub mod manifest;
 mod preset;

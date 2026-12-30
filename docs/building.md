@@ -63,6 +63,17 @@ Sizes on this Mac (2026-10-28, bytes; release profile with `strip = symbols`, th
 
 The Linux packages were not built (Docker was not running).
 
+**The WebAssembly host** (task-249) is the Cargo feature `host` of orb-modules, off by default, and
+no crate turns it on yet: nothing of it is in `orb` or the app. What it will add, measured on
+x86_64 Windows with the `dist` profile (2026-12-26, bytes):
+
+| Binary | Before | As it is now | With a temporary call that links the host |
+|---|---|---|---|
+| `orb` | 7,004,672 | 7,004,672 | 18,689,536 (+11,684,864) |
+| `OpenRB-338` | 24,864,768 | 24,864,768 | 36,453,376 (+11,588,608) |
+
+The feature needs a C compiler on Linux and macOS (wasmtime compiles one small C file).
+
 ### The version is the build time
 
 Decided by the user (2026-10-28): no package, file name, plist or text shows the `version` of
@@ -334,7 +345,9 @@ Actions are pinned to a commit SHA (the version in a comment). No workflow uses 
     Build, clippy and tests use the stable toolchain pinned in `rust-toolchain.toml`.
   - `test` on `ubuntu-latest`, `windows-latest` and `macos-latest`:
     `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-    `cargo test --workspace --locked --no-fail-fast` (one run shows every failure). Some tests
+    `cargo test --workspace --locked --no-fail-fast` (one run shows every failure), then both for
+    `-p orb-modules --features host` (the WebAssembly host, which no crate turns on yet). It needs
+    a C compiler on Linux and macOS, as other crates do, and no WebAssembly tool. Some tests
     run `tools/*.py` with Python 3 (every runner has it): `ORB_PYTHON` if set, else the first of
     `python3`, `python`, `py -3` on PATH that is Python 3 (`tests/common/python.rs`); none found
     fails the test with a message naming `ORB_PYTHON`. The tests that need `ORB_CD_ISO`,

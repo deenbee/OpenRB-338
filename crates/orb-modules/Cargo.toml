@@ -5,10 +5,28 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The WebAssembly runtime that runs a module's dsp.wasm (docs/third_party_modules.md 1.4). Off by
+# default: the crates that run modules turn it on. On Linux and macOS it needs a C compiler.
+host = ["dep:orb-engine", "dep:sha2", "dep:wasmtime"]
+
 [dependencies]
 # Both are in Cargo.lock already (MIT OR Apache-2.0).
 toml = "=0.9.12"
 roxmltree = "0.21.2"
+
+# The feature `host`. orb-engine declares the trait that the host implements.
+orb-engine = { path = "../orb-engine", optional = true }
+sha2 = { version = "0.10", optional = true }
+# The LTS branch (Apache-2.0 WITH LLVM-exception): each release of orb takes the newest 48.0.x.
+# No WASI, component model, GC, threads, async or cache. `reexport-wasmparser` adds no code: it
+# names the parser wasmtime already has, for the checks before a compile.
+wasmtime = { version = "=48.0.12", default-features = false, features = [
+    "runtime",
+    "std",
+    "cranelift",
+    "reexport-wasmparser",
+], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 # In Cargo.lock already (MIT OR Apache-2.0): for O_NOFOLLOW.
@@ -16,3 +34,21 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# The host's test modules are WebAssembly text.
+wat = "=1.264.0"
+
+[[test]]
+name = "host"
+required-features = ["host"]
+
+[[test]]
+name = "host_no_alloc"
+required-features = ["host"]
+
+[[test]]
+name = "host_handlers"
+required-features = ["host"]
+
+[[test]]
+name = "host_compile"
+required-features = ["host"]

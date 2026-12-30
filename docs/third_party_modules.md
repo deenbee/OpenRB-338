@@ -193,7 +193,7 @@ Settings [D], each measured or explained above:
 
 | `wasmtime::Config` | Why |
 |---|---|
-| crate features `runtime`, `std`, `cranelift` only | no WASI, component model, GC, threads, async, cache |
+| crate features `runtime`, `std`, `cranelift`, `reexport-wasmparser` only | no WASI, component model, GC, threads, async, cache. The last one adds no crate: it names wasmtime's own parser, which orb uses for check 1 of 3.4 |
 | `signals_based_traps(false)` | no process-wide signal or exception handler, which would meet the crash hook (`crates/orb-ui/src/crash.rs`) and a plugin host's own (m-7); 3 to 5 % (1.2) |
 | `consume_fuel(true)`, the default `operator_cost` | the instruction budget (2.3); bulk memory costs 1 unit per byte |
 | `memory_reservation(16 MiB)`, `memory_guard_size(0)`, `memory_may_move(false)`, `memory_reservation_for_growth(0)` | 16 MiB of address space per instance instead of 4 GiB, never moved |
@@ -214,18 +214,25 @@ a module's output as a fault (2.4), so canonical NaNs would buy little.
   that text. While `orb_init` runs, a `memory.grow` or `table.grow` over the limit returns -1.
 - **After `orb_init`** the limiter refuses every growth: both return -1, the module goes on, and
   nothing is allocated. It is not a fault. A module that cannot live with it traps by itself.
+  (`table.grow` costs a unit of fuel for each element it asks for, also when it is refused, so
+  asking for more elements than the call has fuel is a fault.)
 - After `orb_init` the worker reads and writes back one byte of every page. Otherwise the first
   touch of new memory would cost the audio thread: filling 16 MiB took 2.1 to 2.4 ms the first
   time and 0.7 ms afterwards.
 
-The runtime lives in a new crate, `orb-modules`, behind a trait of orb-engine (2.1). orb-engine
-gets no dependency.
+The runtime lives in the crate `orb-modules`, behind its Cargo feature `host` (off by default) and a
+trait of orb-engine (2.1). orb-engine gets no dependency. Every setting, budget and limit is in
+`crates/orb-modules/src/host/settings.rs`.
 
 ### 1.5 No compiled code on disk [D]
 
 A cache of compiled modules is a file of machine code that orb would run without any check. Whoever
-can write to the cache leaves the sandbox. Compiling takes tens of milliseconds, so orb compiles
-in memory and keeps the result until the app closes:
+can write to the cache leaves the sandbox. Compiling a module like those of 1.2 takes tens of
+milliseconds, and orb's own rack as one module 0.6 s; the slowest code the limits of 3.1 let through
+took 14 s. So orb compiles in memory. It remembers the last 64 modules by the hash of `dsp.wasm`, and
+at most 128 MiB of compiled code; the one asked for longest ago goes first, and never one that an
+instance or a running load uses. Of a refused module only the problem is kept. If the system had no
+thread or memory for the load, that is not remembered, and the next one tries again.
 
 - At start only the manifests are read (6.2). Nothing is compiled.
 - A module is compiled on a worker thread the first time a rack needs it. Until it is ready it
@@ -235,7 +242,7 @@ in memory and keeps the result until the app closes:
 
 Sections 2.1 to 2.5 are in the engine since task-250: `crates/orb-engine/src/master_rack/ext.rs`,
 with `patch.rs`, `params.rs` and `master_rack.rs`. What needs wasmtime (the fuel, the threads'
-set-up) is task-249's and task-251's.
+set-up) is in orb-modules since task-249 (`Host` and `Instance`); the player calls it from task-251.
 
 ### 2.1 Slots and the trait [D]
 
@@ -307,7 +314,24 @@ set, then `process`, with `controls` before it only when a value changed (once p
 - **Without the player**: `MasterRack::with_ext`, and `process_interleaved_f32_ext` and `_i16_ext`
   for an export, which return the audio and each slot's last `ExtMeter`.
 - **Once per thread**: wasmtime prepares some state on a thread's first call. The audio thread
-  runs `Engine::tls_eager_initialize()` in its first callback, before any module.
+  runs `Host::prepare_audio_thread()` (`Engine::tls_eager_initialize()`) in its first callback,
+  before any module.
+- **A bug of the compiler** that panics becomes a problem of the module: the host compiles and
+  prepares on threads of its own, named `LOAD_THREAD`, and joins them. The app's crash hook
+  (`crates/orb-ui/src/crash.rs`) ends the process on a panic of any thread, so it must let that
+  one pass; the task that first loads modules in the app (task-251 or 253) changes it.
+- **What no code of orb can catch**: if the compiler runs out of memory or overflows its stack, the
+  whole process ends, and work that was not saved is lost. The limits of 3.1, checked before the
+  compile, are the only protection. The worst that passes them, of what was tried: 1.3 GB for one
+  compile (and as much again for each one that runs beside it, so the app should load one module at
+  a time), on a thread with 16 MiB of stack. If a module ends the app each time a song or a rack
+  that has it is opened, the user takes its folder out of the modules folder (6.1): the module is
+  then missing (5.4) and the file opens.
+- **A load cannot be cancelled.** At worst it takes about 14 s to compile and 13 s more to start
+  (2.3; the start again for each copy). `Host::begin` runs it on a thread of its own and returns a
+  `Loading`, which the caller asks (`poll`, `wait`) or drops. Dropping it only stops the waiting: the
+  thread goes on, what it made is freed, and what it compiled stays in the cache. Closing the app
+  does not wait for it.
 - `no_alloc.rs` has a module written in Rust in the rack: entering, playing, moving, failing, POWER,
   a song change, leaving (and orb-engine's `ext_no_alloc.rs` every kind of stop). task-251 adds a
   real one.
@@ -328,9 +352,13 @@ after 0.08 ms [0.06-0.17].
 | `orb_process(frames)` | 10,000 + 20,000 x frames (650,000 for 32 frames) |
 | `orb_controls` | 500,000 |
 | `orb_reset` | 2,000,000 |
-| start function, `_initialize`, `orb_abi`, `orb_init`, `orb_layout` together | 4,000,000,000 (worker thread) |
+| start function, `_initialize`, `orb_abi`, `orb_init`, `orb_layout` together | 1,000,000,000 (worker thread) |
 
-For scale: the EQ of 1.2 uses 860 units per frame, about a 23rd of the budget.
+For scale: the EQ of 1.2 uses 860 units per frame, about a 23rd of the budget. The
+load of the example (3.6) uses 1,552 units, and that of orb's whole rack as one module, one of each
+kind and a first block of 256 frames, 6.5 million: a 154th of its budget. A start function that
+spends all of that budget in loads that each miss the cache took 10.8 to 12.6 s before it was stopped
+(three runs, on a worker; `the_longest_start` in `crates/orb-modules/tests/host_compile.rs`).
 
 **Bulk memory is inside the budget.** wasmtime 48 charges `memory.fill`, `memory.copy` and
 `memory.init` 1 unit per byte, and the table versions 1 per element, **before** doing the work
@@ -439,7 +467,7 @@ The plate also shows the module's share of the call's time (**LOAD**, in percent
 There are two kinds of **fault**:
 
 - **Its own**: a trap (a bad memory access, `unreachable`, a division by zero, a stack overflow), an
-  exhausted budget of fuel, a negative return from `orb_process`, `orb_controls` or `orb_reset`, or
+  exhausted budget of fuel, a negative return from `orb_process` (the other two return nothing), or
   a sample that is not finite. A sample beyond the largest 32-bit float (3.4e38) counts as not
   finite: it would become infinite in a module after it.
 - **A guard stop**: the overload guard of 2.3 took the module out. The module did nothing wrong, and
@@ -469,8 +497,13 @@ What follows is the same for both, except where it says otherwise:
   the output's error callback. The value is freed on the UI thread with the instance. A guard stop
   allocates nothing.
   The rack's own part is tested: with modules in Rust, a fault makes 0 events (`ext_no_alloc.rs`,
-  `no_alloc.rs`). The test of the exception, at most 4 events in the faulting call and 0 after it,
-  needs wasmtime and comes with the host (task-249).
+  `no_alloc.rs`). With a WebAssembly module in a slot (`crates/orb-modules/tests/host_no_alloc.rs`)
+  every kind of trap makes 3 events in the faulting call and 0 in every call after it; the test
+  allows 4.
+- **What the module says.** The meters carry a number only. `Instance::fault_note`, taken before
+  the instance goes into its slot, is where the host writes the trap's name and the module's
+  message (3.3), through atomics and without a lock; any thread reads it. A sample that is not
+  finite is found by the rack, so there is no text for it.
 
 ### 2.5 Latency and several inputs [D]
 
@@ -514,14 +547,36 @@ nothing from the SDK. **Must** is checked; a module that breaks it is not loaded
 - `dsp.wasm` is a core WebAssembly module (not a component) of at most 8 MiB.
 - It **must not** import anything: no WASI, no functions, no memory.
 - Allowed beyond WebAssembly 1.0: mutable globals, sign extension, saturating float-to-int, multiple
-  values, bulk memory, reference types and fixed 128-bit SIMD. Not allowed: threads, relaxed
-  SIMD, 64-bit memory, several memories, tail calls, exceptions, garbage collection.
+  values, bulk memory, reference types (`funcref` only) and fixed 128-bit SIMD. Not allowed:
+  `externref` anywhere, threads, relaxed SIMD, 64-bit memory, several memories, tail calls,
+  exceptions, garbage collection, and what is not named here (for example extended constant
+  expressions and typed function references).
 - It **must** export its linear memory as `memory`: one, 32-bit, not shared. Its size, now and at
   any later time, is at most **16 MiB** (256 pages). It may grow until `orb_init` returns. After
   that `memory.grow` returns -1.
-- Its tables hold at most 10,000 elements.
+- Its tables hold at most 10,000 elements, all of them together.
+- Its code is within the limits of the table below, which bound the time and the memory of the
+  compiler. A compiled module does not come near them: the code of orb's own rack, all kinds
+  together, uses a fifth of the work and 54 KB for its largest function.
 - Numbers in memory are little-endian. A **pointer** is a byte offset into `memory`, as `i32`
   (unsigned).
+
+| Limit on the code [D] | |
+|---|---|
+| Functions / function types | 20,000 / 5,000 |
+| Data segments / element segments | 5,000 / 5,000 |
+| Bytes / parameters and locals of one function | 128 KiB / 2,000 |
+| Units of work of one function / of all | 5,000,000 / 16,000,000 |
+
+The size of the file does not bound the compiler. Before these limits 8 MB of loops in each
+other, or of loads that each use the one before, took about two minutes, and the loads 1.6 GB.
+So orb estimates the **work** before it compiles (`crates/orb-modules/src/host/check.rs`): 256
+units for a function and 24 for an instruction; 1 for each local, operand and result; 8 instead of
+1 for each value a call moves; every local again for each branch, block or `br_table` target; and
+16 times the locals, the values and the depth of nesting for each loop. Of the modules
+tried that pass, the slowest to compile (chained loads) took 14.4 s, with a peak of 583 MB, and the
+one with the highest peak (chained conversions) took 1.27 GB and 12.7 s (x86_64 Windows, on a worker,
+measured with `crates/orb-modules/tests/host_compile.rs`); orb's own rack as one module took 0.6 s.
 
 ### 3.2 Exports
 
@@ -623,9 +678,11 @@ bytes, and bytes that are not UTF-8 are replaced.
 
 In this order; the first failure stops the load, and its reason goes to the module's cell (4.5):
 
-1. The file's size, the WebAssembly validation, the allowed features, no imports.
-2. The exports and their types, the limits of the memory and the tables (1.4), and the start
-   function ends within the budget.
+1. The file's size, the WebAssembly validation, the allowed features, no imports, and the limits
+   of 3.1 on the code. All of this before anything is compiled; then the compile.
+2. The exports and their types, the limits of the memory and the tables (1.4), the data and element
+   segments fit in them, and the start function ends within the budget. (An access out of bounds
+   here is reported as `segments or start function`: the runtime does not say which it was.)
 3. `orb_abi`: the same major as orb's, a minor not above orb's, and equal to the manifest's `abi`.
 4. `orb_init(44100.0, 32)` returns 0, within its budget and the memory limit.
 5. The layout: `size` at least 48, alignment, regions inside the memory and apart from each other,
@@ -652,6 +709,16 @@ small host with the settings of 1.4. The host checked the exports and their type
 major version, the refusal of a wrong sample rate, and the layout (alignment, limits, no overlap).
 With blocks of 32, 7, 1 and 25 frames an impulse came back after 350 ms, and a frame cost at most
 371 units of fuel. The manifest is in 4.4.
+
+The `dsp.wasm` in the repository (`crates/orb-modules/tests/fixtures/acme.tapedelay`), which the
+tests of the host run, was made from this code (`tapedelay.rs` beside that folder) by rustc 1.99.1
+alone, without cargo:
+
+```text
+rustc --edition 2024 --target wasm32-unknown-unknown --crate-type cdylib \
+    --crate-name tapedelay -C opt-level=3 -C panic=abort -C lto=fat -C codegen-units=1 \
+    -C strip=symbols -o acme.tapedelay/dsp.wasm tapedelay.rs
+```
 
 ```rust
 //! acme.tapedelay: ABI 1.0 by hand, no SDK.
@@ -1227,6 +1294,7 @@ small, the name, the author and the count, dragged like any other.
 | Modules in the rack | 24 in all, third-party ones included |
 | Modules in the folder | 256; the rest are reported |
 | `dsp.wasm` / `module.toml` / `panel.svg` / each part | 8 MiB / 64 KiB / 512 KiB / 128 KiB |
+| The code of `dsp.wasm` | the table of 3.1 |
 | Memory per copy | 16 MiB, so 384 MiB for a full rack at worst |
 | Inputs / outputs / controls / meters | 4 / 2 / 64 / 8 |
 | Panel parts / presets (of 64 KiB each) | 256 / 64 |
@@ -1377,7 +1445,8 @@ import nothing. It cannot tell on which computer it runs.
 | Reads or writes outside its memory | the sandbox: every access is checked; a trap (2.4) |
 | Never returns, or is too slow | fuel ends each call; the overload guard stops the module that used the most time in a rack that cannot keep up (2.3) |
 | Takes all the memory or the disk | the limits of 6.4; it writes no file |
-| Takes a long time to compile | the size limit; compiled on a worker, so the app keeps running |
+| Takes a long time or much memory to compile | the limits on the code (3.1), checked before the compile, and nothing else. On a worker, so the window works meanwhile and need not wait for it, but a load cannot be cancelled. **If the compiler runs out of memory or overflows its stack, the app ends** (2.2, with the worst cases and what the user can do) |
+| Makes the compiler panic | a problem of that module (2.2) |
 | A bug in wasmtime | the LTS branch, updated with each release; no signal handler, few features (1.4) |
 | Tampered compiled code | never on disk (1.5) |
 | Hostile SVG or TOML | the subset and limits of 4 and 7.2, checked before resvg sees the file |
@@ -1386,7 +1455,7 @@ import nothing. It cannot tell on which computer it runs.
 | Misleading names | the id and the author are on the back and in the tooltip; `orb` and built-in names are reserved |
 
 orb hands pointers to nothing: it copies. It reads the module's memory only at the places checked in
-3.4. The unsafe code is in one file of orb-modules. This is a sandbox against careless and
+3.4. orb-modules has no unsafe code of its own. This is a sandbox against careless and
 ordinary hostile modules, not a promise against every attack on the processor (Spectre).
 
 ## 9. The SDK and the tools
@@ -1544,13 +1613,19 @@ use, study, change and share, not about the price.
 ## 12. Not verified
 
 - Nothing was measured on Linux, macOS or ARM (1.3). The six-target numbers are task-247's.
-- The size was measured against a small program, not the app, which shares some crates with
-  wasmtime and may grow a little less.
+- The size of 1.2 was measured against a small program. The app grows by 11.6 MB (3.7 MB compressed)
+  and `orb` by 11.7 MB (3.8 MB) when they link the host (task-249, docs/building.md), on x86_64
+  Windows only.
 - Why the times fall into two groups (1.1) is not known. task-247 repeats them on other machines.
 - The effect of the hardened runtime on wasmtime comes from its source and issue 11989, not from a
   signed build.
 - The budgets and the slow loops of 2.3 come from one processor. task-247 repeats them on each
   target.
+- The host (task-249) ran on x86_64 Windows only. What task-247 may change is in one file,
+  `crates/orb-modules/src/host/settings.rs`: the budgets of fuel, the stack of 64 KiB, and the
+  limits on the code of 3.1, whose units were weighed on that machine. That the limits bound every
+  module's compile is not proved: they were set against the slowest kinds of code that were tried.
+  CI has steps for the feature on Linux, Windows and macOS, but they have not run yet.
 - The overload guard ran only with a test clock and modules in Rust (task-250), not in real time
   with a slow module. Its 200 ms and 100 ms are judgment, like the limits of 2.5 and 6.4.
 - The SDK, the commands and the panel rules are designs: only the ABI and the manifest of the

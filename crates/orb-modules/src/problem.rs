@@ -130,9 +130,14 @@ impl Problems {
 
 /// `text` short and on one line: what comes from a file goes to a terminal and a tooltip.
 pub(crate) fn clip(text: &str) -> String {
+    clip_to(text, 80)
+}
+
+/// [`clip`] after `max` characters.
+pub(crate) fn clip_to(text: &str, max: usize) -> String {
     let mut out = String::new();
     for (i, c) in text.chars().enumerate() {
-        if i == 80 {
+        if i == max {
             out.push_str("...");
             break;
         }

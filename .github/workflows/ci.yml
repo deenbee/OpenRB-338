@@ -68,3 +68,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
+      # the WebAssembly host (task-249): a feature that no crate turns on yet
+      - run: cargo clippy -p orb-modules --features host --all-targets --locked -- -D warnings
+      - run: cargo test -p orb-modules --features host --locked --no-fail-fast
